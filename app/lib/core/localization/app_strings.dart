@@ -342,8 +342,8 @@ class AppStrings {
       : 'Type your own lyrics or poem here...\n(e.g. Luc Bat, four-word verse or an antiphonal song)';
   String get creationEmptyTunesTitle => isVi ? 'Chưa có bài bản di sản nào trong cơ sở dữ liệu' : 'No heritage pieces in the database yet';
   String get creationEmptyTunesDesc => isVi
-      ? 'Hãy chạy lệnh "python -m app.database.seed_heritage" trên máy chủ hoặc tải lên bài bản mới từ mục Kho di sản.'
-      : 'Run "python -m app.database.seed_heritage" on the server or upload new pieces from the Heritage Archive.';
+      ? 'Chưa có bài bản nào được đồng bộ từ máy chủ. Quản trị viên có thể bổ sung trực tiếp trong Kho di sản.'
+      : 'No heritage pieces synced from the server yet. Administrators can add works directly in the Heritage Archive.';
   String get creationReloadData => isVi ? 'Tải lại dữ liệu' : 'Reload data';
   String creationPollLost(int attempts) => isVi
       ? 'Mất kết nối máy chủ khi chờ kết quả (đã thử $attempts lần). Tác vụ vẫn chạy phía máy chủ.'
@@ -401,8 +401,8 @@ class AppStrings {
   String get taskStatusLabel => isVi ? 'Trạng thái tác vụ:' : 'Task status:';
   String taskNotice(String reason) => isVi ? 'Thông báo: $reason' : 'Notice: $reason';
   String get taskBlockedNote => isVi
-      ? 'Máy chủ AI đang ở chế độ chờ kiểm thử trọng số. Tác phẩm AI cần HuếMusic-LoRA được nạp từ các checkpoint đã huấn luyện.'
-      : 'The AI server is on standby for checkpoint testing. AI works require the trained HueMusic-LoRA checkpoints to be loaded.';
+      ? 'Máy chủ AI đang tạm thời sẵn sàng chờ mô hình di sản. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.'
+      : 'The AI server is waiting for the heritage music model to become ready. Please try again shortly or contact an administrator.';
   String get taskAiGenerated => isVi ? 'TÁC PHẨM ĐƯỢC AI TẠO MỚI (AI_GENERATED)' : 'AI-GENERATED WORK (AI_GENERATED)';
   String get taskFailedGeneric => isVi ? 'Tác vụ thất bại.' : 'Task failed.';
 
@@ -521,10 +521,13 @@ class AppStrings {
       : 'Enter the invite code issued by the admin (e.g. QHH2026)';
   String get authLoginBtn => isVi ? 'Đăng nhập' : 'Sign In';
   String get authRegisterBtn => isVi ? 'Đăng ký tài khoản' : 'Create Account';
-  String get authGuestBtn => isVi ? 'Trải nghiệm ngay (Chế độ Khách)' : 'Try now (Guest Mode)';
+  String get authGuestBtn => isVi ? 'Tiếp tục với tài khoản Khách' : 'Continue as Guest';
+  String get authEntrySubtitle => isVi
+      ? 'Đăng nhập, đăng ký tài khoản bằng mã mời hoặc trải nghiệm ngay với tài khoản Khách.'
+      : 'Sign in, register with an invite code, or explore right away as a Guest.';
   String get authGuestNote => isVi
-      ? '* Chế độ khách cho phép trải nghiệm trực tiếp nhưng không lưu lại dữ liệu sau khi thoát ứng dụng.'
-      : '* Guest mode lets you explore instantly, but nothing is saved after you exit the app.';
+      ? '* Tài khoản Khách cho phép nghe nhạc, học hát và thử tính năng mở nhưng không lưu lịch sử cá nhân.'
+      : '* Guest mode lets you listen, practice, and explore open features without saving personal history.';
   String get authNoResetNote => isVi
       ? 'Quên mật khẩu? Liên hệ quản trị viên để được đặt lại (bạn sẽ nhận mật khẩu tạm).'
       : 'Forgot your password? Contact the administrator for a reset (you will receive a temporary password).';
@@ -670,8 +673,8 @@ class AppStrings {
   String get accountDeleted => isVi ? 'Đã xóa tài khoản' : 'Account deleted';
   String get onboardingTitle => isVi ? 'Kết nối máy chủ AI' : 'Connect to AI Server';
   String get onboardingHint => isVi
-      ? 'Nhập địa chỉ máy chủ HUE HERITAGE MUSIC trong mạng nội bộ (bạn có thể thay đổi sau trong Cài đặt).'
-      : 'Enter the HUE HERITAGE MUSIC server address on your local network (changeable later in Settings).';
+      ? 'Nhập địa chỉ máy chủ HUE HERITAGE MUSIC (bạn có thể thay đổi sau trong Cài đặt).'
+      : 'Enter the HUE HERITAGE MUSIC server address (changeable later in Settings).';
   String get onboardingUrlLabel => isVi ? 'Địa chỉ máy chủ' : 'Server address';
   String get onboardingConnect => isVi ? 'Kết nối' : 'Connect';
   String get onboardingLater => isVi ? 'Để sau' : 'Later';
@@ -709,7 +712,7 @@ class AppStrings {
   String get adminTabDashboard => isVi ? 'Tổng quan' : 'Dashboard';
   String get adminTabUsers => isVi ? 'Người dùng' : 'Users';
   String get adminTabInvites => isVi ? 'Mã mời' : 'Invites';
-  String get adminTabStorage => isVi ? 'Kho lưu trữ' : 'Storage';
+  String get adminTabStorage => isVi ? 'Thư viện bài hát' : 'Song Library';
   String get adminStatUsers => isVi ? 'Tài khoản' : 'Accounts';
   String get adminStatActive => isVi ? 'Đang hoạt động' : 'Active';
   String get adminStatInvites => isVi ? 'Mã mời' : 'Invites';
@@ -834,6 +837,9 @@ class AppStrings {
       'invite_deleted': 'Xóa mã mời',
       'invite_code_conflict': 'Mã mời bị trùng dùng',
       'heavy_rate_limited': 'Chặn yêu cầu nặng quá hạn mức',
+      'admin_features_updated': 'Cập nhật trạng thái bảo trì tính năng',
+      'heritage_youtube_created': 'Thêm bài hát di sản từ YouTube',
+      'heritage_updated': 'Cập nhật thông tin bài hát di sản',
     };
     final en = <String, String>{
       'login_success': 'Login success',
@@ -863,6 +869,9 @@ class AppStrings {
       'invite_deleted': 'Invite deleted',
       'invite_code_conflict': 'Invite code reuse conflict',
       'heavy_rate_limited': 'Heavy request rate-limited',
+      'admin_features_updated': 'Feature maintenance toggles updated',
+      'heritage_youtube_created': 'YouTube heritage track added',
+      'heritage_updated': 'Heritage track metadata updated',
     };
     if (isVi) {
       return vi[event] ?? event;
@@ -883,4 +892,78 @@ class AppStrings {
       : '$note (${hz.toStringAsFixed(0)} Hz) · ${cents >= 0 ? '+' : ''}${cents}c';
   String practiceLiveCoachNoteOnly(String note, double hz) =>
       '$note (${hz.toStringAsFixed(0)} Hz)';
+
+  String get featureMaintenanceTitle => isVi ? 'Tính năng đang bảo trì' : 'Feature Under Maintenance';
+  String get featureMaintenanceBody => isVi
+      ? 'Tính năng này hiện được quản trị viên tạm đóng để bảo trì và nâng cấp. Bạn vẫn có thể khám phá Kho di sản, Học hát Ca Huế và Phân tích âm thanh.'
+      : 'This feature is temporarily closed by the administrator for maintenance and upgrades. You can still explore the Heritage Archive, Singing Practice, and Audio Analysis.';
+  String get featureMaintenanceCheckBtn => isVi ? 'Kiểm tra lại trạng thái' : 'Check availability';
+  String get featureToggleTitle => isVi ? 'Quản lý bảo trì tính năng' : 'Feature Maintenance Controls';
+  String get featureToggleSubtitle => isVi
+      ? 'Khi tắt, người dùng thường, tài khoản Khách và cộng tác viên sẽ thấy thông báo "Tính năng đang bảo trì". Chỉ quản trị trưởng được phép truy cập để kiểm tra.'
+      : 'When disabled, standard users, guests, and workers will see a maintenance notice. Only the head administrator can still access the feature.';
+  String get featureToggleCreationLabel => isVi ? 'Sáng tạo cùng AI' : 'Create with AI';
+  String get featureToggleTranscriptionLabel => isVi ? 'Ký âm' : 'Transcription';
+  String get featureTogglePublicAudioLabel => isVi ? 'Công khai audio gốc trên Web' : 'Public Server Audio on Web';
+  String get featureToggleUpdated => isVi ? 'Đã cập nhật trạng thái tính năng' : 'Feature status updated';
+  String get featureStatusActive => isVi ? 'Đang mở' : 'Active';
+  String get featureStatusMaintenance => isVi ? 'Đang bảo trì' : 'Maintenance';
+  String get featureStatusPublic => isVi ? 'Đang công khai' : 'Public';
+  String get featureStatusHiddenCopyright => isVi
+      ? 'Đang ẩn trên Web (chỉ phát YouTube & lời bài hát)'
+      : 'Hidden on Web (YouTube & lyrics only)';
+  String get youtubeTabLabel => isVi ? 'Nghe qua YouTube' : 'Play on YouTube';
+  String get localAudioTabLabel => isVi ? 'Bản thu máy chủ' : 'Server Audio';
+  String get youtubeOpenBtn => isVi ? 'Mở trên YouTube' : 'Open on YouTube';
+  String get youtubeCopyLinkBtn => isVi ? 'Chép liên kết' : 'Copy link';
+  String get youtubeCopiedNotice => isVi ? 'Đã sao chép liên kết YouTube' : 'YouTube link copied';
+  String get youtubeNoAudioYet => isVi
+      ? 'Tác phẩm đã có thông tin & lời bài hát (GHM V1 Preview), đang chờ gắn liên kết YouTube. File âm thanh được lưu nội bộ trên máy chủ và ẩn khỏi Web để bảo vệ bản quyền.'
+      : 'Metadata and lyrics are ready (GHM V1 Preview), awaiting a YouTube link. Source audio stays private on the server for copyright protection.';
+  String get youtubeAddTitle => isVi ? 'Thêm bài từ YouTube' : 'Add YouTube Track';
+  String get youtubeEditTitle => isVi ? 'Gắn / Sửa YouTube & Lời' : 'Edit YouTube & Lyrics';
+  String get youtubeUrlLabel => isVi ? 'Đường dẫn YouTube' : 'YouTube URL';
+  String get youtubeUrlHint => 'https://www.youtube.com/watch?v=...';
+  String get youtubeUrlInvalid => isVi ? 'Liên kết YouTube không hợp lệ.' : 'Invalid YouTube URL.';
+  String get youtubeBadgeLabel => 'YouTube';
+  String get youtubeWaitingBadge => isVi ? 'Chờ link YouTube' : 'Pending YouTube';
+  String get lyricsTabPlain => isVi ? 'Lời bài hát' : 'Standard Lyrics';
+  String get lyricsTabOrnament => isVi ? 'Lời luyến láy (GHM V1 Preview)' : 'Ornamented Lyrics (GHM V1 Preview)';
+  String get youtubeTypeLabel => isVi ? 'Thể loại' : 'Category';
+  String get youtubeDefaultType => 'Ca Huế';
+  String get youtubePresetCaHue => 'Ca Huế';
+  String get youtubePresetNhaNhac => isVi ? 'Nhã nhạc cung đình Huế' : 'Hue Royal Court Music';
+  String get youtubePresetSolo => isVi ? 'Nhạc cụ truyền thống Huế' : 'Hue Traditional Instruments';
+  String youtubePreviewIdValid(String id) => isVi ? 'Hợp lệ · ID: $id' : 'Valid · ID: $id';
+  String get libraryFilterAll => isVi ? 'Tất cả' : 'All';
+  String get libraryFilterMissingYoutube => isVi ? 'Chưa có YouTube' : 'Missing YouTube';
+  String get libraryFilterHasYoutube => isVi ? 'Đã có YouTube' : 'Has YouTube';
+  String get libraryFilterHasAudio => isVi ? 'Có file máy chủ' : 'Server Audio';
+  String libraryStatsSummary(int total, int withYt, int missingYt) => isVi
+      ? '$total bài trong thư viện · $withYt đã gắn YouTube · $missingYt chưa gắn'
+      : '$total tracks · $withYt linked to YouTube · $missingYt pending';
+  String get libraryAttachYoutubeBtn => isVi ? 'Gắn link YouTube' : 'Attach YouTube';
+  String get libraryEditYoutubeBtn => isVi ? 'Sửa YouTube & Lời' : 'Edit YouTube & Lyrics';
+  String get librarySavedNotice => isVi ? 'Đã lưu liên kết và thông tin bài hát' : 'Track link and details saved';
+  String get libraryHasAudioChip => isVi ? 'Có audio nội bộ máy chủ (ẩn trên Web)' : 'Internal server audio (hidden on Web)';
+  String get lyricsCopyBtn => isVi ? 'Sao chép lời' : 'Copy lyrics';
+  String get lyricsCopiedNotice => isVi ? 'Đã sao chép lời bài hát' : 'Lyrics copied';
+  String get lyricsDownloadBtn => isVi ? 'Tải lời (.txt)' : 'Download lyrics (.txt)';
+  String lyricsDownloadedNotice(String name) => isVi ? 'Đã tải lời bài hát: $name' : 'Downloaded lyrics: $name';
+  String lyricsSavedNotice(String path) => isVi ? 'Đã lưu lời bài hát tại $path' : 'Saved lyrics to $path';
+  String get heritageFilterAll => isVi ? 'Tất cả' : 'All';
+  String get heritageFilterCaHue => isVi ? 'Ca Huế' : 'Ca Hue';
+  String get heritageFilterNhaNhac => isVi ? 'Nhã nhạc' : 'Nha Nhac';
+  String get heritageFilterInstrumental => isVi ? 'Khí nhạc & Độc tấu' : 'Instrumental';
+  String get lyricsFontDecrease => isVi ? 'Thu nhỏ chữ' : 'Smaller text';
+  String get lyricsFontIncrease => isVi ? 'Phóng to chữ' : 'Larger text';
+  String get homeFeaturedTitle => isVi ? 'Khám phá nổi bật từ Kho di sản' : 'Featured Heritage Works';
+  String get homeFeaturedViewAll => isVi ? 'Xem tất cả' : 'View all';
+  String homeGreeting(String name) => isVi ? 'Xin chào, $name' : 'Hello, $name';
+  String get homeLoginPromptBtn => isVi ? 'Đăng nhập' : 'Sign in';
+  String get featureBadgeMaintenance => isVi ? 'Bảo trì' : 'Maintenance';
+  String get authEntryBadge => isVi ? 'Di sản Âm nhạc Cố đô Huế' : 'Hue Royal & Folk Music Archive';
+  String get heritageLyricsBadge => isVi ? 'Có lời' : 'Lyrics';
+  String get analysisMeanF0Label => isVi ? 'Tần số F0 trung bình' : 'Mean F0';
+  String get analysisFramesCount => isVi ? 'Số khung phân tích' : 'Frames';
 }

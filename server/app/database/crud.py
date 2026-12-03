@@ -8,14 +8,14 @@ from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
-from .models import HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess
+from .models import HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess, SystemSetting
 
 
 METADATA_FIELDS = [
     "genre", "composer", "performers", "artisans", "collector", "recorded_time",
     "location", "source", "license", "lyrics", "instruments", "tonal", "description", "notes",
     "mode_system", "verse_structure", "rhyme_guide", "lyrics_with_ornaments",
-    "is_instrumental", "audio_backing_path", "featured_in_creation",
+    "is_instrumental", "audio_backing_path", "featured_in_creation", "youtube_url",
 ]
 
 SEARCH_FIELDS = [
@@ -701,3 +701,28 @@ def task_to_dict(task: Task):
         "created_at": str(task.created_at),
         "finished_at": str(task.finished_at) if task.finished_at else None,
     }
+
+
+def get_system_setting(db: Session, key: str, default: str = "") -> str:
+    row = db.get(SystemSetting, key)
+    if row is None:
+        return default
+    return row.value if row.value is not None else default
+
+
+def set_system_setting(db: Session, key: str, value: str) -> str:
+    row = db.get(SystemSetting, key)
+    val = str(value)
+    if row is None:
+        row = SystemSetting(key=key, value=val)
+        db.add(row)
+    else:
+        row.value = val
+    db.commit()
+    db.refresh(row)
+    return row.value
+
+
+def get_system_settings(db: Session, keys: list[str]) -> dict[str, str]:
+    rows = db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()
+    return {r.key: r.value for r in rows}

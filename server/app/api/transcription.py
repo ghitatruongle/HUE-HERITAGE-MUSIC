@@ -11,7 +11,7 @@ from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 from ..database.session import get_db, SessionLocal
 from ..database import crud
 from ..ai import basic_pitch_amt
-from ..services import amt_eval, media_pipeline, user_inflight
+from ..services import amt_eval, feature_flags, media_pipeline, user_inflight
 from ..storage import manager
 from ..audio_access import require_sha_audio_access, sha_viewable
 from .auth import require_user, resolve_bearer_user
@@ -69,6 +69,7 @@ async def transcribe(
     heritage_id: str = Form(""),
     engine: str = Form("basic_pitch"),
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("transcription_enabled")),
 ):
     if engine not in media_pipeline.VALID_ENGINES:
         raise HTTPException(status_code=400, detail="bad engine")
@@ -185,6 +186,7 @@ async def evaluate_transcription(
     bpm: float = Form(60.0),
     engine: str = Form("basic_pitch"),
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("transcription_enabled")),
 ):
     if engine not in media_pipeline.VALID_ENGINES:
         raise HTTPException(status_code=400, detail="bad engine")

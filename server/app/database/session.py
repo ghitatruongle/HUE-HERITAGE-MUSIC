@@ -76,6 +76,7 @@ MIGRATION_COLUMNS = {
         "is_instrumental": "BOOLEAN DEFAULT 0 NOT NULL",
         "audio_backing_path": "VARCHAR(512) DEFAULT '' NOT NULL",
         "featured_in_creation": "BOOLEAN DEFAULT 1 NOT NULL",
+        "youtube_url": "VARCHAR(512) DEFAULT '' NOT NULL",
         "owner_user_id": "VARCHAR(64)",
         "visibility": "VARCHAR(16) DEFAULT 'public' NOT NULL",
     },

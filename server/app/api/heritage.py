@@ -1,19 +1,23 @@
 from typing import Optional
 from pathlib import Path
 import asyncio
+import hashlib
+import uuid
 
 from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 
-from ..database.session import SessionLocal, get_db, write_slot
+from ..database.session import SessionLocal, acquire_write_slot, get_db, write_slot
 from ..database import crud
 from ..config import settings
-from ..services import heritage_service, user_inflight
+from .. import security_log
+from ..services import feature_flags, heritage_service, user_inflight
 from ..storage import manager
 from ..audio_access import require_audio_access, sign_path
-from .auth import require_user, resolve_bearer_user
+from .auth import require_admin_fresh, require_user, resolve_bearer_user
 
 router = APIRouter(prefix="/heritage", tags=["heritage"])
 
@@ -39,7 +43,8 @@ def list_heritage(
     lim = max(1, min(limit, 200))
     items = crud.list_items(db, q, lim, offset=offset, viewer=viewer)
     total = crud.count_items(db, q, viewer=viewer)
-    return {"items": [heritage_service.item_to_dict(i) for i in items], "total": total}
+    expose_audio = feature_flags.is_heritage_audio_public(db)
+    return {"items": [heritage_service.item_to_dict(i, expose_audio=expose_audio) for i in items], "total": total}
 
 
 def _check_upload_permission_and_quota(user_id: Optional[str], request: Request, data_len: int):
@@ -154,13 +159,183 @@ async def upload_heritage(
         user_inflight.release(user_inflight.user_key("heritage-upload", user_id))
 
 
+class YoutubeHeritageRequest(BaseModel):
+    title: str
+    youtube_url: str
+    type: str = ""
+    genre: str = ""
+    artist: str = ""
+    composer: str = ""
+    performers: str = ""
+    artisans: str = ""
+    collector: str = ""
+    recorded_time: str = ""
+    location: str = ""
+    source: str = ""
+    license: str = ""
+    lyrics: str = ""
+    lyrics_with_ornaments: str = ""
+    mode_system: str = ""
+    verse_structure: str = ""
+    rhyme_guide: str = ""
+    instruments: str = ""
+    tonal: str = ""
+    description: str = ""
+    notes: str = ""
+    bpm: Optional[float] = None
+    is_instrumental: bool = False
+    featured_in_creation: bool = True
+    visibility: str = "public"
+
+
+class HeritageUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    type: Optional[str] = None
+    genre: Optional[str] = None
+    artist: Optional[str] = None
+    composer: Optional[str] = None
+    performers: Optional[str] = None
+    artisans: Optional[str] = None
+    collector: Optional[str] = None
+    recorded_time: Optional[str] = None
+    location: Optional[str] = None
+    source: Optional[str] = None
+    license: Optional[str] = None
+    lyrics: Optional[str] = None
+    lyrics_with_ornaments: Optional[str] = None
+    mode_system: Optional[str] = None
+    verse_structure: Optional[str] = None
+    rhyme_guide: Optional[str] = None
+    instruments: Optional[str] = None
+    tonal: Optional[str] = None
+    description: Optional[str] = None
+    notes: Optional[str] = None
+    bpm: Optional[float] = None
+    youtube_url: Optional[str] = None
+    is_instrumental: Optional[bool] = None
+    featured_in_creation: Optional[bool] = None
+    visibility: Optional[str] = None
+
+
+@router.post("/youtube")
+def create_youtube_heritage(
+    req: YoutubeHeritageRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    title = req.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title required")
+    normalized_url = heritage_service.normalize_youtube_url(req.youtube_url)
+    if not normalized_url:
+        raise HTTPException(status_code=400, detail="invalid youtube url")
+    vis = (req.visibility or "public").strip()
+    if vis not in ("public", "admin_only"):
+        raise HTTPException(status_code=400, detail="visibility must be public or admin_only")
+    if req.bpm is not None and not (0.0 < req.bpm <= 300.0):
+        raise HTTPException(status_code=400, detail="bad bpm")
+    yt_id = heritage_service.extract_youtube_id(normalized_url)
+    digest = hashlib.sha256(f"yt:{yt_id}:{uuid.uuid4().hex}".encode("utf-8")).hexdigest()
+    item = crud.create_item(
+        db,
+        title=title,
+        type=req.type.strip(),
+        sha256=digest,
+        filename="",
+        size=0,
+        artist=req.artist.strip(),
+        owner_user_id=admin_id,
+        visibility=vis,
+        genre=req.genre.strip(),
+        composer=req.composer.strip(),
+        performers=req.performers.strip(),
+        artisans=req.artisans.strip(),
+        collector=req.collector.strip(),
+        recorded_time=req.recorded_time.strip(),
+        location=req.location.strip(),
+        source=req.source.strip(),
+        license=req.license.strip(),
+        lyrics=req.lyrics,
+        lyrics_with_ornaments=req.lyrics_with_ornaments,
+        mode_system=req.mode_system.strip(),
+        verse_structure=req.verse_structure.strip(),
+        rhyme_guide=req.rhyme_guide.strip(),
+        instruments=req.instruments.strip(),
+        tonal=req.tonal.strip(),
+        description=req.description.strip(),
+        notes=req.notes.strip(),
+        bpm=req.bpm,
+        youtube_url=normalized_url,
+        is_instrumental=bool(req.is_instrumental),
+        featured_in_creation=bool(req.featured_in_creation),
+    )
+    from .admin import invalidate_stats_cache
+
+    invalidate_stats_cache()
+    security_log.security_event("heritage_youtube_created", admin=admin_id, item_id=item.id, youtube_id=yt_id)
+    return heritage_service.item_to_dict(item, expose_audio=feature_flags.is_heritage_audio_public(db))
+
+
+@router.patch("/{item_id}")
+def update_heritage(
+    item_id: str,
+    req: HeritageUpdateRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    item = crud.get_item(db, item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="not found")
+    updates: dict = {}
+    if req.title is not None:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="title required")
+        updates["title"] = title
+    if req.youtube_url is not None:
+        raw_yt = req.youtube_url.strip()
+        if not raw_yt:
+            updates["youtube_url"] = ""
+        else:
+            normalized = heritage_service.normalize_youtube_url(raw_yt)
+            if not normalized:
+                raise HTTPException(status_code=400, detail="invalid youtube url")
+            updates["youtube_url"] = normalized
+    if req.visibility is not None:
+        vis = req.visibility.strip()
+        if vis not in ("public", "admin_only"):
+            raise HTTPException(status_code=400, detail="visibility must be public or admin_only")
+        updates["visibility"] = vis
+    if req.bpm is not None:
+        if not (0.0 < req.bpm <= 300.0):
+            raise HTTPException(status_code=400, detail="bad bpm")
+        updates["bpm"] = req.bpm
+    for field in (
+        "type", "genre", "artist", "composer", "performers", "artisans", "collector",
+        "recorded_time", "location", "source", "license", "lyrics", "lyrics_with_ornaments",
+        "mode_system", "verse_structure", "rhyme_guide", "instruments", "tonal",
+        "description", "notes", "is_instrumental", "featured_in_creation",
+    ):
+        val = getattr(req, field)
+        if val is not None:
+            updates[field] = val
+    updated = crud.update_item_metadata(db, item_id, **updates) if updates else item
+    from .admin import invalidate_stats_cache
+
+    invalidate_stats_cache()
+    security_log.security_event("heritage_updated", admin=admin_id, item_id=item_id)
+    return heritage_service.item_to_dict(updated, expose_audio=feature_flags.is_heritage_audio_public(db))
+
+
 @router.get("/{item_id}")
 def get_heritage(request: Request, item_id: str, db: Session = Depends(get_db)):
     viewer = resolve_bearer_user(request, db)
     item = crud.get_item(db, item_id)
     if not item or not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="not found")
-    return heritage_service.item_to_dict(item)
+    return heritage_service.item_to_dict(item, expose_audio=feature_flags.is_heritage_audio_public(db))
 
 
 @router.get("/{item_id}/audio")
@@ -168,6 +343,10 @@ def download_audio(item_id: str, db: Session = Depends(get_db), access: Optional
     item = crud.get_item(db, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="not found")
+    if not feature_flags.is_heritage_audio_public(db):
+        raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
+    if not item.filename:
+        raise HTTPException(status_code=404, detail="no local audio for item")
     if not manager.safe_original_name(item.filename):
         raise HTTPException(status_code=400, detail="bad filename")
     path = manager.original_dir() / item.filename
@@ -182,5 +361,9 @@ def issue_audio_url(request: Request, item_id: str, db: Session = Depends(get_db
     item = crud.get_item(db, item_id)
     if not item or not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="not found")
+    if not feature_flags.is_heritage_audio_public(db):
+        raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
+    if not heritage_service.has_local_audio(item):
+        raise HTTPException(status_code=404, detail="no local audio for item")
     token = sign_path(f"/api/heritage/{item_id}/audio", scope=f"vis:{getattr(item, 'visibility', None) or 'public'}")
     return {"url": token["url"], "expires": token["expires"]}

@@ -57,6 +57,7 @@ class AuthService extends ChangeNotifier {
   bool get isStaff => !_isGuest && (_role == 'admin' || _role == 'worker');
   bool get isGuest => _isGuest;
   bool get isLoggedIn => _token != null && _token!.isNotEmpty && !_isGuest;
+  bool get needsEntryChoice => !isLoggedIn && !_isGuest;
   bool get isLoaded => _loaded;
   bool get secureStorageBroken => _secureStorageBroken;
   bool get mustChangePassword => _mustChangePassword;

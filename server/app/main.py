@@ -63,9 +63,10 @@ class SecurityHeadersMiddleware:
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; "
+        "img-src 'self' data: blob: https://i.ytimg.com; "
         "font-src 'self' data: https://fonts.gstatic.com; "
         "connect-src 'self' https://www.gstatic.com https://fonts.gstatic.com; "
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; "
         "worker-src 'self' blob:; "
         "object-src 'none'; "
         "base-uri 'self'; "
@@ -84,11 +85,14 @@ class SecurityHeadersMiddleware:
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
+                path = scope.get("path", "")
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                if path.startswith("/api/") or path == "/health":
+                    headers.setdefault("Referrer-Policy", "no-referrer")
+                else:
+                    headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
                 headers.setdefault("Content-Security-Policy", self.CSP)
-                path = scope.get("path", "")
                 if path.startswith("/api/auth/") or path.startswith("/api/admin/"):
                     headers.setdefault("Cache-Control", "no-store")
                     headers.setdefault("Pragma", "no-cache")
@@ -447,7 +451,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.5-beta2",
+        version="0.0.5-beta3",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -499,8 +503,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.5-beta2",
-            "stage": "0.0.5-beta2",
+            "version": "0.0.5-beta3",
+            "stage": "0.0.5-beta3",
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio

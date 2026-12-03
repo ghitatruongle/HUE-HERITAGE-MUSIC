@@ -419,7 +419,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Đăng nhập'), findsWidgets);
-    expect(find.text('Trải nghiệm ngay (Chế độ Khách)'), findsOneWidget);
+    expect(find.text('Tiếp tục với tài khoản Khách'), findsOneWidget);
     expect(find.textContaining('Liên hệ quản trị viên'), findsOneWidget);
   });
 

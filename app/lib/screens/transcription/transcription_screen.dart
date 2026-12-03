@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +13,8 @@ import 'package:provider/provider.dart';
 import '../../api/api_client.dart';
 import '../../api/endpoints/transcription_api.dart';
 import '../../models/transcribe_result.dart';
+import '../../services/auth_service.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/download_helper.dart';
@@ -21,6 +25,7 @@ import '../../widgets/common_button.dart';
 import '../../widgets/feature_header.dart';
 import '../../widgets/hue_button.dart';
 import '../../widgets/hue_chip.dart';
+import '../../widgets/maintenance_banner.dart';
 import '../../widgets/sheet_music_view.dart';
 import '../../widgets/waveform_view.dart';
 import '../../widgets/error_panel.dart';
@@ -169,6 +174,17 @@ class _TranscriptionScreenState extends State<TranscriptionScreen> {
       }
     } catch (e) {
       if (mounted) {
+        if (e is DioException && e.response?.statusCode == 503) {
+          final data = e.response?.data;
+          if (data is Map && data['detail'] == 'feature under maintenance') {
+            final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
+            flags?.applyLocal(transcriptionEnabled: false);
+            if (flags != null) {
+              final server = context.read<ServerConfig>();
+              unawaited(flags.refresh(server.api.dio, serverUrl: server.baseUrl));
+            }
+          }
+        }
         setState(() {
           _error = ApiClient.describe(e);
           _retryAction = _run;
@@ -282,10 +298,39 @@ class _TranscriptionScreenState extends State<TranscriptionScreen> {
     return AppTheme.featureAccent(context, (midi % 12) % 8);
   }
 
+  bool _isAdminViewer(BuildContext context) {
+    try {
+      return context.watch<AuthService>().isAdmin;
+    } on ProviderNotFoundException {
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
     final scheme = Theme.of(context).colorScheme;
+    final features = FeatureFlagsProvider.maybeOf(context);
+    final isAdmin = _isAdminViewer(context);
+    if (features != null && !features.transcriptionEnabled && !isAdmin) {
+      return ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          FeatureHeader(
+            title: strings.featTranscriptionTitle,
+            subtitle: strings.transcriptionHeaderSubtitle,
+            icon: HueIcons.musicNote,
+          ),
+          MaintenanceBanner(
+            featureName: strings.featTranscriptionTitle,
+            onRefresh: () {
+              final server = context.read<ServerConfig>();
+              unawaited(features.refresh(server.api.dio, serverUrl: server.baseUrl));
+            },
+          ),
+        ],
+      );
+    }
     return ListView(
       padding: EdgeInsets.zero,
       children: [

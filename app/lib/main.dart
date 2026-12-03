@@ -9,9 +9,11 @@ import 'package:provider/provider.dart';
 
 import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
+import 'screens/auth/login_screen.dart';
 import 'screens/home/home_screen.dart';
 import 'services/auth_service.dart';
 import 'services/crash_log.dart';
+import 'services/feature_flags_provider.dart';
 import 'services/history_service.dart';
 import 'services/locale_provider.dart';
 import 'services/server_config.dart';
@@ -33,6 +35,7 @@ Future<void> main() async {
   final history = HistoryService();
   final locale = LocaleProvider();
   final auth = AuthService();
+  final featureFlags = FeatureFlagsProvider();
   await Future.wait([
     config.load(),
     theme.load(),
@@ -52,7 +55,11 @@ Future<void> main() async {
     history: history,
     locale: locale,
     auth: auth,
+    featureFlags: featureFlags,
   ));
+  if (config.hasServer) {
+    unawaited(featureFlags.refresh(config.api.dio, serverUrl: config.baseUrl));
+  }
   if (auth.isLoggedIn && config.hasServer) {
     unawaited(CrashLog.flushToServer(config.api.dio, AppConstants.appVersion, defaultTargetPlatform.name));
     unawaited(auth.validateSession(config.baseUrl));
@@ -65,6 +72,7 @@ class HueHeritageApp extends StatelessWidget {
   final HistoryService history;
   final LocaleProvider locale;
   final AuthService auth;
+  final FeatureFlagsProvider? featureFlags;
 
   const HueHeritageApp({
     super.key,
@@ -73,6 +81,7 @@ class HueHeritageApp extends StatelessWidget {
     required this.history,
     required this.locale,
     required this.auth,
+    this.featureFlags,
   });
 
   @override
@@ -84,17 +93,23 @@ class HueHeritageApp extends StatelessWidget {
         ChangeNotifierProvider<HistoryService>.value(value: history),
         ChangeNotifierProvider<LocaleProvider>.value(value: locale),
         ChangeNotifierProvider<AuthService>.value(value: auth),
+        if (featureFlags != null)
+          ChangeNotifierProvider<FeatureFlagsProvider>.value(value: featureFlags!)
+        else
+          ChangeNotifierProvider<FeatureFlagsProvider>(create: (_) => FeatureFlagsProvider()),
         ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
       ],
-      child: Consumer2<ThemeProvider, LocaleProvider>(
-        builder: (context, themeProvider, localeProvider, _) {
+      child: Consumer3<ThemeProvider, LocaleProvider, AuthService>(
+        builder: (context, themeProvider, localeProvider, authService, _) {
           return MaterialApp(
             title: localeProvider.strings.appTitle,
             theme: AppTheme.lightTheme,
             darkTheme: AppTheme.darkTheme,
             themeMode: themeProvider.mode,
             locale: localeProvider.currentLocale,
-            home: const OfflineBanner(child: HomeScreen()),
+            home: authService.needsEntryChoice
+                ? const OfflineBanner(child: LoginScreen(entryGate: true))
+                : const OfflineBanner(child: HomeScreen()),
           );
         },
       ),

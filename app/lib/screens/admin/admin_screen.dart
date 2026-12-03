@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -16,17 +17,27 @@ import '../../core/theme/app_theme.dart';
 import '../../models/lesson.dart';
 import '../../services/admin_reauth.dart';
 import '../../services/auth_service.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/heritage_motif.dart';
+import '../../widgets/heritage_youtube_dialog.dart';
 import '../../widgets/error_panel.dart';
 import '../../widgets/skeleton_loader.dart';
 import '../auth/account_manager_section.dart';
 import '../auth/invite_manager_section.dart';
 import 'security_section.dart';
 import '../../widgets/hue_icons.dart';
+
+bool _isAdminViewer(BuildContext context, {bool listen = true}) {
+  try {
+    return Provider.of<AuthService>(context, listen: listen).isAdmin;
+  } on ProviderNotFoundException {
+    return false;
+  }
+}
 
 String formatBytes(num bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -151,6 +162,10 @@ class _DashboardTab extends StatefulWidget {
 class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveClientMixin {
   late Future<AdminStats> _future;
   AdminStats? _last;
+  bool _togglingFeature = false;
+  bool _fallbackCreationEnabled = true;
+  bool _fallbackTranscriptionEnabled = true;
+  bool _fallbackHeritageAudioPublic = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -163,7 +178,59 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
 
   Future<AdminStats> _load() async {
     final dio = context.read<ServerConfig>().api.dio;
+    final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
+    if (flags != null) {
+      unawaited(flags.refresh(dio));
+    }
     return AdminEndpoints(dio).stats();
+  }
+
+  Future<void> _toggleFeature({
+    bool? creationEnabled,
+    bool? transcriptionEnabled,
+    bool? heritageAudioPublic,
+  }) async {
+    if (_togglingFeature) return;
+    final strings = context.read<LocaleProvider>().strings;
+    final dio = context.read<ServerConfig>().api.dio;
+    final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
+    setState(() => _togglingFeature = true);
+    try {
+      final updated = await runWithAdminReauth(
+        context,
+        () => AdminEndpoints(dio).updateFeatures(
+          creationEnabled: creationEnabled,
+          transcriptionEnabled: transcriptionEnabled,
+          heritageAudioPublic: heritageAudioPublic,
+        ),
+      );
+      if (!mounted) return;
+      final cVal = updated['creation_enabled'] ?? true;
+      final tVal = updated['transcription_enabled'] ?? true;
+      final pVal = updated['heritage_audio_public'] ?? false;
+      flags?.applyLocal(
+        creationEnabled: cVal,
+        transcriptionEnabled: tVal,
+        heritageAudioPublic: pVal,
+      );
+      setState(() {
+        _fallbackCreationEnabled = cVal;
+        _fallbackTranscriptionEnabled = tVal;
+        _fallbackHeritageAudioPublic = pVal;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.featureToggleUpdated)),
+      );
+    } on AdminReauthCancelled {
+      return;
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ApiClient.describe(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _togglingFeature = false);
+    }
   }
 
   void _reload() {
@@ -231,6 +298,10 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
           ),
         ),
         const SizedBox(height: 12),
+        if (_isAdminViewer(context)) ...[
+          _buildFeatureMaintenanceCard(context, strings),
+          const SizedBox(height: 12),
+        ],
         GridView.count(
           crossAxisCount: MediaQuery.of(context).size.width >= AppBreakpoints.medium ? 4 : 2,
           shrinkWrap: true,
@@ -281,6 +352,113 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
         const SizedBox(height: 10),
         _TaskGroupCard(title: strings.adminStatTasksKind, counts: s.tasksByKind),
       ],
+    );
+  }
+
+  Widget _buildFeatureMaintenanceCard(BuildContext context, dynamic strings) {
+    final flags = FeatureFlagsProvider.maybeOf(context);
+    final creationOn = flags?.creationEnabled ?? _fallbackCreationEnabled;
+    final transcriptionOn = flags?.transcriptionEnabled ?? _fallbackTranscriptionEnabled;
+    final publicAudioOn = flags?.heritageAudioPublic ?? _fallbackHeritageAudioPublic;
+    final scheme = Theme.of(context).colorScheme;
+    final okColor = AppTheme.emeraldReadable(context);
+    final warnColor = AppTheme.statusReadable(context, AppStatusKind.warning);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                HueIcon(HueIcons.build, size: 18, color: scheme.primary),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    strings.featureToggleTitle,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.md),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              strings.featureToggleSubtitle,
+              style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant, height: 1.4),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: HueIcon(
+                HueIcons.autoAwesome,
+                size: 20,
+                color: creationOn ? okColor : warnColor,
+              ),
+              title: Text(
+                strings.featureToggleCreationLabel,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.md),
+              ),
+              subtitle: Text(
+                creationOn ? strings.featureStatusActive : strings.featureStatusMaintenance,
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  fontWeight: FontWeight.w600,
+                  color: creationOn ? okColor : warnColor,
+                ),
+              ),
+              value: creationOn,
+              onChanged: _togglingFeature ? null : (v) => _toggleFeature(creationEnabled: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: HueIcon(
+                HueIcons.musicNote,
+                size: 20,
+                color: transcriptionOn ? okColor : warnColor,
+              ),
+              title: Text(
+                strings.featureToggleTranscriptionLabel,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.md),
+              ),
+              subtitle: Text(
+                transcriptionOn ? strings.featureStatusActive : strings.featureStatusMaintenance,
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  fontWeight: FontWeight.w600,
+                  color: transcriptionOn ? okColor : warnColor,
+                ),
+              ),
+              value: transcriptionOn,
+              onChanged: _togglingFeature ? null : (v) => _toggleFeature(transcriptionEnabled: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: HueIcon(
+                publicAudioOn ? HueIcons.audioFile : HueIcons.musicOff,
+                size: 20,
+                color: publicAudioOn ? warnColor : okColor,
+              ),
+              title: Text(
+                strings.featureTogglePublicAudioLabel,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.md),
+              ),
+              subtitle: Text(
+                publicAudioOn ? strings.featureStatusPublic : strings.featureStatusHiddenCopyright,
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  fontWeight: FontWeight.w600,
+                  color: publicAudioOn ? warnColor : okColor,
+                ),
+              ),
+              value: publicAudioOn,
+              onChanged: _togglingFeature ? null : (v) => _toggleFeature(heritageAudioPublic: v),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -606,6 +784,20 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
   bool _hasError = false;
   bool _cleaning = false;
   String _query = '';
+  String _filter = 'all';
+
+  List<StorageEntry> get _filteredItems {
+    switch (_filter) {
+      case 'missing_yt':
+        return _items.where((e) => !e.hasYoutube).toList();
+      case 'has_yt':
+        return _items.where((e) => e.hasYoutube).toList();
+      case 'has_audio':
+        return _items.where((e) => e.hasAudio).toList();
+      default:
+        return _items;
+    }
+  }
 
   @override
   bool get wantKeepAlive => true;
@@ -630,7 +822,7 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
     });
     try {
       final dio = context.read<ServerConfig>().api.dio;
-      final page = await AdminEndpoints(dio).storage(q: _query, limit: 50);
+      final page = await AdminEndpoints(dio).storage(q: _query, limit: 200);
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
       setState(() {
         _items
@@ -855,6 +1047,33 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.xs),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final entry in <(String, String)>[
+                    ('all', strings.libraryFilterAll),
+                    ('missing_yt', strings.libraryFilterMissingYoutube),
+                    ('has_yt', strings.libraryFilterHasYoutube),
+                    ('has_audio', strings.libraryFilterHasAudio),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: AppSpacing.sm),
+                      child: ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _filter == entry.$1,
+                        onSelected: (_) => setState(() => _filter = entry.$1),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
         Expanded(
           child: _buildList(strings),
         ),
@@ -869,21 +1088,37 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
     if (_hasError && _items.isEmpty) {
       return Center(child: ErrorPanel(message: strings.adminLoadFail, onRetry: _loading ? null : _reload));
     }
+    final isAdmin = _isAdminViewer(context);
     if (_items.isEmpty) {
-      return Center(child: EmptyState(icon: HueIcons.libraryMusic, title: strings.adminStorageEmpty));
+      return Center(
+        child: EmptyState(
+          icon: HueIcons.libraryMusic,
+          title: strings.adminStorageEmpty,
+          ctaLabel: isAdmin ? strings.youtubeAddTitle : null,
+          onCta: isAdmin ? () => _showYoutubeDialog() : null,
+        ),
+      );
     }
-    final hasMore = _items.length < _total;
+    final visible = _filteredItems;
+    final hasMore = _items.length < _total && _filter == 'all';
     final list = ListView.separated(
       padding: const EdgeInsets.all(AppSpacing.lg),
-      itemCount: _items.length + 1 + (hasMore ? 1 : 0),
+      itemCount: visible.length + 1 + (hasMore ? 1 : 0),
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
         if (index == 0) {
-          return _buildCleanupCard(strings);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildAddYoutubeCard(strings),
+              const SizedBox(height: AppSpacing.sm),
+              _buildCleanupCard(strings),
+            ],
+          );
         }
         final rowIndex = index - 1;
-        if (rowIndex < _items.length) {
-          return _buildStorageRow(_items[rowIndex], strings);
+        if (rowIndex < visible.length) {
+          return _buildStorageRow(visible[rowIndex], strings);
         }
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
@@ -915,6 +1150,73 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
       );
     }
     return list;
+  }
+
+  Widget _buildAddYoutubeCard(dynamic strings) {
+    final scheme = Theme.of(context).colorScheme;
+    final isAdmin = _isAdminViewer(context);
+    final withYt = _items.where((e) => e.hasYoutube).length;
+    final missingYt = _items.length - withYt;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: scheme.primaryContainer.withValues(alpha: 0.35),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                HueIcon(HueIcons.libraryMusic, color: scheme.primary, size: 20),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    strings.libraryStatsSummary(_items.length, withYt, missingYt),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.md),
+                  ),
+                ),
+              ],
+            ),
+            if (isAdmin) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => _showYoutubeDialog(),
+                    icon: const HueIcon(HueIcons.addCircle, size: 18, decorative: true),
+                    label: Text(strings.youtubeAddTitle),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showYoutubeDialog({StorageEntry? existing}) async {
+    final strings = context.read<LocaleProvider>().strings;
+    final saved = await showHeritageYoutubeEditDialog(
+      context,
+      id: existing?.id,
+      initialTitle: existing?.title ?? '',
+      initialYoutubeUrl: existing?.youtubeUrl ?? '',
+      initialType: existing?.type ?? '',
+      initialLyrics: existing?.lyrics ?? '',
+      initialLyricsWithOrnaments: existing?.lyricsWithOrnaments ?? '',
+    );
+    if (saved != null && mounted) {
+      await _reload();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.librarySavedNotice)),
+        );
+      }
+    }
   }
 
   Widget _buildCleanupCard(dynamic strings) {
@@ -950,6 +1252,15 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
     final scheme = Theme.of(context).colorScheme;
     final adminOnly = entry.adminOnly;
     final rowBusy = _busyIds.contains(entry.id);
+    final isAdmin = _isAdminViewer(context);
+    final subtitleText = entry.filename.isNotEmpty
+        ? '${entry.filename} · ${formatBytes(entry.size)}'
+            '${entry.derivedBytes > 0 ? ' + ${formatBytes(entry.derivedBytes)}' : ''}'
+        : [
+            if (entry.type.isNotEmpty) entry.type else 'GHM V1 Preview',
+            entry.hasYoutube ? entry.youtubeUrl : strings.youtubeWaitingBadge,
+          ].join(' · ');
+
     return Card(
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
@@ -971,8 +1282,7 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.md),
                       ),
                       Text(
-                        '${entry.filename} · ${formatBytes(entry.size)}'
-                        '${entry.derivedBytes > 0 ? ' + ${formatBytes(entry.derivedBytes)}' : ''}',
+                        subtitleText,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: AppFontSize.sm),
@@ -980,10 +1290,21 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
                     ],
                   ),
                 ),
-                if (!entry.originalExists)
+                if (entry.hasYoutube)
                   Tooltip(
-                    message: strings.adminStorageOriginalMissing,
-                    child: HueIcon(HueIcons.warning, color: AppTheme.statusReadable(context, AppStatusKind.warning), size: 20),
+                    message: entry.youtubeUrl,
+                    child: HueIcon(HueIcons.smartDisplay, color: AppTheme.goldReadable(context), size: 20),
+                  )
+                else if (!entry.originalExists)
+                  Tooltip(
+                    message: strings.youtubeWaitingBadge,
+                    child: HueIcon(HueIcons.link, color: scheme.onSurfaceVariant, size: 20),
+                  ),
+                if (isAdmin)
+                  IconButton(
+                    tooltip: strings.youtubeEditTitle,
+                    icon: HueIcon(HueIcons.edit, size: 20, color: scheme.primary),
+                    onPressed: rowBusy ? null : () => _showYoutubeDialog(existing: entry),
                   ),
                 IconButton(
                   tooltip: strings.adminDelete,
@@ -992,6 +1313,38 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
                 ),
               ],
             ),
+            if (isAdmin || entry.hasAudio) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (entry.hasAudio)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        HueIcon(HueIcons.audioFile, size: 14, color: scheme.onSurfaceVariant, decorative: true),
+                        const SizedBox(width: AppSpacing.xs),
+                        Text(
+                          strings.libraryHasAudioChip,
+                          style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  if (isAdmin)
+                    FilledButton.tonalIcon(
+                      onPressed: rowBusy ? null : () => _showYoutubeDialog(existing: entry),
+                      icon: HueIcon(
+                        entry.hasYoutube ? HueIcons.edit : HueIcons.smartDisplay,
+                        size: 16,
+                        decorative: true,
+                      ),
+                      label: Text(entry.hasYoutube ? strings.libraryEditYoutubeBtn : strings.libraryAttachYoutubeBtn),
+                    ),
+                ],
+              ),
+            ],
             Row(
               children: [
                 HueIcon(

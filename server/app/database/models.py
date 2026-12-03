@@ -48,6 +48,7 @@ class HeritageItem(Base):
     is_instrumental: Mapped[bool] = mapped_column(Boolean, default=False)
     audio_backing_path: Mapped[str] = mapped_column(String(512), default="")
     featured_in_creation: Mapped[bool] = mapped_column(Boolean, default=True)
+    youtube_url: Mapped[str] = mapped_column(String(512), default="")
     owner_user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     visibility: Mapped[str] = mapped_column(String(16), default="public")
     sha256: Mapped[str] = mapped_column(String(64), unique=True)
@@ -134,3 +135,10 @@ class ArtifactAccess(Base):
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(32), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(256), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

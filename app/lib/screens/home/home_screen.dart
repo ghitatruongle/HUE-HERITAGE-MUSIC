@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../api/endpoints/heritage_api.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
+import '../../models/heritage_item.dart';
 import '../../services/auth_service.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/practice_resume.dart';
@@ -20,6 +23,7 @@ import '../../widgets/server_onboarding_dialog.dart';
 import '../../widgets/staggered_entrance.dart';
 import '../../widgets/status_colors.dart';
 import '../../widgets/responsive_layout.dart';
+import '../../widgets/youtube_thumbnail.dart';
 import '../analysis/analysis_screen.dart';
 import '../admin/admin_screen.dart';
 import '../auth/login_screen.dart';
@@ -45,9 +49,83 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _mcpDialogShown = false;
   String? _trackedUser;
   String? _trackedServer;
+  String? _flagsAttemptedServer;
+  String? _featuredAttemptedServer;
+  List<HeritageItem> _featured = const [];
   bool _didInitDeps = false;
 
+  Future<void> _loadFeatured(ServerConfig server) async {
+    try {
+      final page = await HeritageApi(server.api.dio).list(limit: 30);
+      final picks = _pickFeatured(page.items);
+      if (mounted) {
+        setState(() => _featured = picks);
+      }
+    } catch (_) {}
+  }
+
+  List<HeritageItem> _pickFeatured(List<HeritageItem> items) {
+    if (items.isEmpty) return const [];
+    final ordered = [...items]
+      ..sort((a, b) => (b.hasYoutube ? 1 : 0).compareTo(a.hasYoutube ? 1 : 0));
+    final nhaNhac = <HeritageItem>[];
+    final caHue = <HeritageItem>[];
+    final instrumental = <HeritageItem>[];
+    for (final it in ordered) {
+      switch (it.categoryBucket) {
+        case 'nhanhac':
+          nhaNhac.add(it);
+        case 'khinhac':
+          instrumental.add(it);
+        default:
+          caHue.add(it);
+      }
+    }
+    final buckets = [caHue, nhaNhac, instrumental];
+    final picked = <HeritageItem>[];
+    final seenIds = <String>{};
+    for (var round = 0; picked.length < 6; round++) {
+      var addedInRound = false;
+      for (final b in buckets) {
+        if (round < b.length && picked.length < 6) {
+          final cand = b[round];
+          if (seenIds.add(cand.id)) {
+            picked.add(cand);
+            addedInRound = true;
+          }
+        }
+      }
+      if (!addedInRound) break;
+    }
+    for (final it in ordered) {
+      if (picked.length >= 6) break;
+      if (seenIds.add(it.id)) {
+        picked.add(it);
+      }
+    }
+    return picked;
+  }
+
   void _syncSessionBoundary(BuildContext context, AuthService auth, ServerConfig server) {
+    if (server.hasServer && _flagsAttemptedServer != server.baseUrl) {
+      _flagsAttemptedServer = server.baseUrl;
+      final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
+      if (flags != null) {
+        Future.microtask(() {
+          if (mounted) {
+            unawaited(flags.refresh(server.api.dio, serverUrl: server.baseUrl));
+          }
+        });
+      }
+    }
+    if (server.hasServer && _featuredAttemptedServer != server.baseUrl) {
+      _featuredAttemptedServer = server.baseUrl;
+      Future.microtask(() {
+        if (mounted) {
+          unawaited(_loadFeatured(server));
+        }
+      });
+    }
     final curUser = auth.isLoggedIn ? (auth.username ?? '') : null;
     final curServer = server.baseUrl;
     if (!_didInitDeps) {
@@ -147,7 +225,10 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: HueIcons.home,
         selectedIcon: HueIcons.home,
         labelKey: 'home',
-        screen: _HomeContent(onSelectTab: (idx) => setState(() => _navIndex = idx)),
+        screen: _HomeContent(
+          featured: _featured,
+          onSelectTab: (idx) => setState(() => _navIndex = idx),
+        ),
         pinnedMobile: true,
       ),
       const NavigationDestinationItem(
@@ -245,14 +326,17 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _HomeContent extends StatelessWidget {
+  final List<HeritageItem> featured;
   final void Function(int) onSelectTab;
 
-  const _HomeContent({required this.onSelectTab});
+  const _HomeContent({required this.featured, required this.onSelectTab});
 
   @override
   Widget build(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
     final server = context.watch<ServerConfig>();
+    final flags = FeatureFlagsProvider.maybeOf(context);
+    final creationMaintenance = flags != null && !flags.creationEnabled;
 
     final quickActions = [
       _QuickAction(
@@ -272,6 +356,7 @@ class _HomeContent extends StatelessWidget {
         color: AppTheme.featureAccent(context, 5),
         label: strings.featCreationTitle,
         tabIndex: 6,
+        maintenance: creationMaintenance,
       ),
       _QuickAction(
         icon: HueIcons.healing,
@@ -320,6 +405,13 @@ class _HomeContent extends StatelessWidget {
             ),
           ),
         ),
+        if (featured.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, 0),
+            sliver: SliverToBoxAdapter(
+              child: _buildFeaturedSection(context, strings),
+            ),
+          ),
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, 0),
           sliver: SliverToBoxAdapter(
@@ -340,6 +432,138 @@ class _HomeContent extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFeaturedSection(BuildContext context, dynamic strings) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                strings.homeFeaturedTitle,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => onSelectTab(1),
+              icon: const HueIcon(HueIcons.arrowForward, size: 15),
+              label: Text(strings.homeFeaturedViewAll),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                textStyle: Theme.of(context).textTheme.labelMedium,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final cols = width >= 960 ? 3 : (width >= 560 ? 2 : 1);
+            final cardWidth = (width - (cols - 1) * AppSpacing.md) / cols;
+            return Wrap(
+              spacing: AppSpacing.md,
+              runSpacing: AppSpacing.md,
+              children: [
+                for (final item in featured)
+                  SizedBox(
+                    width: cardWidth,
+                    child: Semantics(
+                      button: true,
+                      label: item.title,
+                      child: Material(
+                        color: scheme.surface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          side: BorderSide(color: scheme.outline, width: 0.85),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          onTap: () {
+                            HeritageListScreen.pendingItemId.value = item.id;
+                            onSelectTab(1);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  height: 112,
+                                  child: YoutubeThumbnail(
+                                    youtubeId: item.youtubeId,
+                                    width: double.infinity,
+                                    height: 112,
+                                    borderRadius: AppRadius.md,
+                                  ),
+                                ),
+                                const SizedBox(height: AppSpacing.sm),
+                                Text(
+                                  item.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: AppFontSize.md,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    if (item.type.isNotEmpty)
+                                      Flexible(
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: AppSpacing.sm,
+                                            vertical: AppSpacing.xs,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: scheme.surfaceContainerHighest,
+                                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                                          ),
+                                          child: Text(
+                                            item.type,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: AppFontSize.xs,
+                                              color: scheme.onSurfaceVariant,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    const Spacer(),
+                                    if (item.lyrics.trim().isNotEmpty || item.lyricsWithOrnaments.trim().isNotEmpty)
+                                      HueIcon(
+                                        HueIcons.menuBook,
+                                        size: 14,
+                                        color: scheme.primary,
+                                        decorative: true,
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -475,18 +699,84 @@ class _HomeContent extends StatelessWidget {
     final accountButton = Consumer<AuthService?>(
       builder: (context, auth, _) {
         final loggedIn = auth?.isLoggedIn ?? false;
+        final avatarUrl = auth?.avatar ?? '';
         return IconButton(
           tooltip: loggedIn ? (auth?.username ?? strings.authTooltipLoggedIn) : strings.authTooltipGuest,
-          icon: const HueIcon(
-            HueIcons.accountCircle,
-            color: Colors.white,
-            size: 26,
-          ),
+          icon: loggedIn && avatarUrl.isNotEmpty
+              ? AvatarView(
+                  url: avatarUrl,
+                  size: 28,
+                  iconColor: Colors.white,
+                )
+              : const HueIcon(
+                  HueIcons.accountCircle,
+                  color: Colors.white,
+                  size: 26,
+                ),
           onPressed: () {
             Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const LoginScreen()),
             );
           },
+        );
+      },
+    );
+
+    final accountBadge = Consumer<AuthService?>(
+      builder: (context, auth, _) {
+        final loggedIn = auth?.isLoggedIn ?? false;
+        if (loggedIn) {
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(AppRadius.xl),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+            ),
+            child: Text(
+              strings.homeGreeting(auth?.username ?? strings.authDefaultUser),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: AppFontSize.xs,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
+        }
+        return InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.xl),
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const LoginScreen()),
+            );
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(AppRadius.xl),
+              border: Border.all(color: AppTheme.gradientAccentGold.withValues(alpha: 0.65)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const HueIcon(HueIcons.login, size: 13, color: AppTheme.gradientAccentGold, decorative: true),
+                const SizedBox(width: 4),
+                Text(
+                  strings.homeLoginPromptBtn,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppTheme.gradientAccentGold,
+                    fontSize: AppFontSize.xs,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -519,7 +809,15 @@ class _HomeContent extends StatelessWidget {
                   const SizedBox(height: 8),
                   subtitleText,
                   const SizedBox(height: 10),
-                  statusPill,
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      statusPill,
+                      accountBadge,
+                    ],
+                  ),
                 ],
               );
             }
@@ -539,7 +837,18 @@ class _HomeContent extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                Flexible(child: statusPill),
+                Flexible(
+                  child: Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      statusPill,
+                      accountBadge,
+                    ],
+                  ),
+                ),
                 const SizedBox(width: 8),
                 accountButton,
               ],
@@ -556,12 +865,14 @@ class _QuickAction {
   final Color color;
   final String label;
   final int tabIndex;
+  final bool maintenance;
 
   const _QuickAction({
     required this.icon,
     required this.color,
     required this.label,
     required this.tabIndex,
+    this.maintenance = false,
   });
 }
 
@@ -573,6 +884,8 @@ class _QuickActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.read<LocaleProvider>().strings;
+    final warnColor = AppTheme.statusReadable(context, AppStatusKind.warning);
     return Semantics(
       button: true,
       label: action.label,
@@ -598,6 +911,25 @@ class _QuickActionChip extends StatelessWidget {
                         ),
                   ),
                 ),
+                if (action.maintenance) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: warnColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      border: Border.all(color: warnColor.withValues(alpha: 0.45), width: 0.8),
+                    ),
+                    child: Text(
+                      strings.featureBadgeMaintenance,
+                      style: TextStyle(
+                        fontSize: AppFontSize.xs,
+                        fontWeight: FontWeight.w700,
+                        color: warnColor,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(width: 4),
                 HueIcon(
                   HueIcons.arrowForwardIos,

@@ -24,6 +24,7 @@ class AppLogo extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.cover,
+        filterQuality: FilterQuality.high,
         errorBuilder: (_, __, ___) => HueIcon(
           HueIcons.musicNote,
           size: iconSize,

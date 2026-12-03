@@ -14,6 +14,7 @@ import '../../models/heritage_item.dart';
 import '../../models/music_task.dart';
 import '../../services/auth_service.dart';
 import '../../services/connectivity_guard.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
@@ -24,8 +25,10 @@ import '../../widgets/error_panel.dart';
 import '../../widgets/heritage_motif.dart';
 import '../../widgets/hue_button.dart';
 import '../../widgets/hue_chip.dart';
+import '../../widgets/maintenance_banner.dart';
 import '../../widgets/skeleton_loader.dart';
 import '../../widgets/hue_icons.dart';
+import '../../widgets/youtube_embed_player.dart';
 
 class CreationScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -229,6 +232,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       }
     } catch (e) {
       if (mounted) {
+        _handlePossibleMaintenanceError(e);
         setState(() => _errorTab1 = ApiClient.describe(e));
       }
     } finally {
@@ -292,6 +296,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       }
     } catch (e) {
       if (mounted) {
+        _handlePossibleMaintenanceError(e);
         setState(() => _errorTab2 = ApiClient.describe(e));
       }
     } finally {
@@ -531,9 +536,54 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     }
   }
 
+  bool _isAdminViewer(BuildContext context) {
+    try {
+      return context.watch<AuthService>().isAdmin;
+    } on ProviderNotFoundException {
+      return false;
+    }
+  }
+
+  void _handlePossibleMaintenanceError(Object error) {
+    if (error is DioException && error.response?.statusCode == 503) {
+      final data = error.response?.data;
+      if (data is Map && data['detail'] == 'feature under maintenance') {
+        final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
+        flags?.applyLocal(creationEnabled: false);
+        if (flags != null) {
+          final server = context.read<ServerConfig>();
+          unawaited(flags.refresh(server.api.dio, serverUrl: server.baseUrl));
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     _syncAuthOrServer(context);
+    final features = FeatureFlagsProvider.maybeOf(context);
+    final isAdmin = _isAdminViewer(context);
+    final strings = context.watch<LocaleProvider>().strings;
+    if (features != null && !features.creationEnabled && !isAdmin) {
+      return Scaffold(
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildHeaderBanner(context),
+              Expanded(
+                child: MaintenanceBanner(
+                  featureName: strings.featCreationTitle,
+                  onRefresh: () {
+                    final server = context.read<ServerConfig>();
+                    unawaited(features.refresh(server.api.dio, serverUrl: server.baseUrl));
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -1033,9 +1083,16 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   }
 
   Widget _buildMasterPlaybackControls(HeritageItem item, ServerConfig server) {
+    final allowServerAudio = !kIsWeb &&
+        (FeatureFlagsProvider.maybeOf(context)?.heritageAudioPublic ?? true) &&
+        item.hasAudio;
+    if (!item.hasYoutube && !allowServerAudio) {
+      return const SizedBox.shrink();
+    }
     final strings = context.watch<LocaleProvider>().strings;
     final audioUrl = '${server.baseUrl}/api/heritage/${item.id}/audio';
     final gold = AppTheme.goldReadable(context);
+    final showYoutube = item.hasYoutube;
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -1052,12 +1109,16 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
               Expanded(
                 child: OutlinedButton.icon(
                   icon: HueIcon(
-                    _showMasterPlayer ? HueIcons.stop : HueIcons.playArrow,
+                    _showMasterPlayer
+                        ? HueIcons.stop
+                        : (showYoutube ? HueIcons.smartDisplay : HueIcons.playArrow),
                     color: gold,
                     decorative: true,
                   ),
                   label: Text(
-                    _showMasterPlayer ? strings.creationCollapseMaster : strings.creationListenMaster,
+                    _showMasterPlayer
+                        ? strings.creationCollapseMaster
+                        : (showYoutube ? strings.youtubeTabLabel : strings.creationListenMaster),
                     style: TextStyle(color: gold, fontSize: AppFontSize.md),
                   ),
                   style: OutlinedButton.styleFrom(
@@ -1071,12 +1132,20 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           ),
           if (_showMasterPlayer) ...[
             const SizedBox(height: 10),
-            AudioPlayerBar(
-              key: Key(audioUrl),
-              url: audioUrl,
-              dio: server.api.dio,
-              label: strings.creationOriginalTrack(item.title),
-            ),
+            if (showYoutube)
+              YoutubeEmbedPlayer(
+                key: ValueKey('cre-yt-${item.id}'),
+                youtubeUrl: item.youtubeUrl,
+                youtubeId: item.youtubeId,
+                title: item.title,
+              )
+            else
+              AudioPlayerBar(
+                key: Key(audioUrl),
+                url: audioUrl,
+                dio: server.api.dio,
+                label: strings.creationOriginalTrack(item.title),
+              ),
           ],
         ],
       ),

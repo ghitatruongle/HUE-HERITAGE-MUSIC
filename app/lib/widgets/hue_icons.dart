@@ -15,6 +15,7 @@ class HueIcons {
   static const IconData block = Icons.block_outlined;
   static const IconData brightness = Icons.brightness_6_outlined;
   static const IconData bugReport = Icons.bug_report_outlined;
+  static const IconData build = Icons.build_outlined;
   static const IconData checkCircle = Icons.check_circle_outlined;
   static const IconData check = Icons.check;
   static const IconData chevronRight = Icons.chevron_right_outlined;
@@ -50,6 +51,7 @@ class HueIcons {
   static const IconData lightMode = Icons.light_mode_outlined;
   static const IconData libraryMusic = Icons.library_music_outlined;
   static const IconData lightbulb = Icons.lightbulb_outlined;
+  static const IconData link = Icons.link_outlined;
   static const IconData lock = Icons.lock_outlined;
   static const IconData lockReset = Icons.lock_reset_outlined;
   static const IconData login = Icons.login_outlined;
@@ -62,6 +64,7 @@ class HueIcons {
   static const IconData micOff = Icons.mic_off_outlined;
   static const IconData musicNote = Icons.music_note_outlined;
   static const IconData musicOff = Icons.music_off_outlined;
+  static const IconData openInNew = Icons.open_in_new_outlined;
   static const IconData pauseCircle = Icons.pause_circle_outlined;
   static const IconData peopleAlt = Icons.people_alt_outlined;
   static const IconData person = Icons.person_outlined;
@@ -83,6 +86,7 @@ class HueIcons {
   static const IconData settings = Icons.settings_outlined;
   static const IconData settingsSuggest = Icons.settings_suggest_outlined;
   static const IconData shuffle = Icons.shuffle_outlined;
+  static const IconData smartDisplay = Icons.smart_display_outlined;
   static const IconData stop = Icons.stop_outlined;
   static const IconData storage = Icons.storage_outlined;
   static const IconData task = Icons.task_outlined;
@@ -111,6 +115,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.block: 'Chặn',
   HueIcons.brightness: 'Độ sáng',
   HueIcons.bugReport: 'Báo lỗi',
+  HueIcons.build: 'Bảo trì',
   HueIcons.checkCircle: 'Đã xác nhận',
   HueIcons.check: 'Xác nhận',
   HueIcons.chevronRight: 'Mở rộng',
@@ -146,6 +151,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.lightMode: 'Chế độ sáng',
   HueIcons.libraryMusic: 'Thư viện nhạc',
   HueIcons.lightbulb: 'Gợi ý',
+  HueIcons.link: 'Liên kết',
   HueIcons.lock: 'Khóa',
   HueIcons.lockReset: 'Đổi khóa',
   HueIcons.login: 'Đăng nhập',
@@ -158,6 +164,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.micOff: 'Tắt micro',
   HueIcons.musicNote: 'Bản nhạc',
   HueIcons.musicOff: 'Tắt nhạc',
+  HueIcons.openInNew: 'Mở liên kết',
   HueIcons.pauseCircle: 'Tạm dừng',
   HueIcons.peopleAlt: 'Người dùng',
   HueIcons.person: 'Người dùng',
@@ -179,6 +186,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.settings: 'Cài đặt',
   HueIcons.settingsSuggest: 'Gợi ý cài đặt',
   HueIcons.shuffle: 'Ngẫu nhiên',
+  HueIcons.smartDisplay: 'YouTube',
   HueIcons.stop: 'Dừng',
   HueIcons.storage: 'Lưu trữ',
   HueIcons.task: 'Tác vụ',

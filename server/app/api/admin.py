@@ -1,4 +1,5 @@
 import time
+from typing import Optional
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from ..database.session import acquire_write_slot, get_db
 from ..database import crud
 from ..database.models import AudioFile, HeritageItem, InviteCode, Task, User
 from .. import security_log
+from ..services import feature_flags, heritage_service
 from .auth import require_admin, require_admin_fresh, require_staff
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -121,14 +123,22 @@ def admin_storage(
     for item in items:
         files = files_map.get(item.id, [])
         derived = [f for f in files if f.kind != "original"]
+        has_audio = bool(item.filename and (original_dir / item.filename).exists())
+        yt_url = getattr(item, "youtube_url", "") or ""
         rows.append(
             {
                 "id": item.id,
                 "title": item.title,
+                "type": item.type,
                 "filename": item.filename,
                 "size": item.size,
                 "created_at": str(item.created_at),
-                "original_exists": (original_dir / item.filename).exists(),
+                "original_exists": has_audio,
+                "has_audio": has_audio,
+                "youtube_url": yt_url,
+                "youtube_id": heritage_service.extract_youtube_id(yt_url) if yt_url else "",
+                "lyrics": item.lyrics or "",
+                "lyrics_with_ornaments": getattr(item, "lyrics_with_ornaments", "") or "",
                 "visibility": getattr(item, "visibility", None) or "public",
                 "owner_username": owner_map.get(getattr(item, "owner_user_id", None), ""),
                 "derived_files": [{"kind": f.kind, "size": f.size} for f in derived],
@@ -331,3 +341,28 @@ def admin_security_summary(admin_id: str = Depends(require_admin)):
         "counts": counts,
         "last_admin_login": last_admin_login,
     }
+
+
+class FeatureFlagsRequest(BaseModel):
+    creation_enabled: Optional[bool] = None
+    transcription_enabled: Optional[bool] = None
+    heritage_audio_public: Optional[bool] = None
+
+
+@router.patch("/features")
+def admin_update_features(
+    req: FeatureFlagsRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    updates = {}
+    if req.creation_enabled is not None:
+        updates["creation_enabled"] = req.creation_enabled
+    if req.transcription_enabled is not None:
+        updates["transcription_enabled"] = req.transcription_enabled
+    if req.heritage_audio_public is not None:
+        updates["heritage_audio_public"] = req.heritage_audio_public
+    result = feature_flags.set_features(db, updates)
+    security_log.security_event("admin_features_updated", admin=admin_id, **result)
+    return result

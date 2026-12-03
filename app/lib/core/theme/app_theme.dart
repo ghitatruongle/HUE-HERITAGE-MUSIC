@@ -119,6 +119,18 @@ class AppTheme {
   static const Color lightTextPrimary = Color(0xFF181126);
   static const Color lightTextSecondary = Color(0xFF5D6572);
 
+  static const Color lyricsParchmentLight = Color(0xFFFAF6EE);
+  static const Color lyricsParchmentBorderLight = Color(0xFFE5DCC6);
+  static const Color lyricsSurfaceDark = Color(0xFF1A182B);
+
+  static Color lyricsSurface(BuildContext context) {
+    return Theme.of(context).brightness == Brightness.dark ? lyricsSurfaceDark : lyricsParchmentLight;
+  }
+
+  static Color lyricsBorder(BuildContext context) {
+    return Theme.of(context).brightness == Brightness.dark ? darkBorder : lyricsParchmentBorderLight;
+  }
+
   static const List<Color> featureAccentsLight = [
     Color(0xFF00796B),
     Color(0xFF00695C),
@@ -246,7 +258,7 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.xl),
-          side: const BorderSide(color: darkBorder),
+          side: const BorderSide(color: darkBorder, width: 0.85),
         ),
       ),
       dividerTheme: const DividerThemeData(
@@ -408,7 +420,7 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.xl),
-          side: const BorderSide(color: lightBorder),
+          side: const BorderSide(color: lightBorder, width: 0.85),
         ),
       ),
       dividerTheme: const DividerThemeData(

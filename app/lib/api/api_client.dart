@@ -100,6 +100,10 @@ class ApiClient {
     'password change required': 'Tài khoản đang dùng mật khẩu tạm — cần đổi mật khẩu trước khi thao tác.',
     'admin reauth required': 'Cần mở khóa lại quyền quản trị bằng mật khẩu trước khi thực hiện thao tác này.',
     'too many compare requests': 'Đang đối chiếu âm thanh khác — vui lòng chờ giây lát.',
+    'feature under maintenance': 'Tính năng đang bảo trì. Vui lòng quay lại sau.',
+    'invalid youtube url': 'Liên kết YouTube không hợp lệ.',
+    'title required': 'Vui lòng nhập tên tác phẩm.',
+    'no local audio for item': 'Tác phẩm này chưa có bản thu âm tải lên máy chủ.',
   };
 
   static String describe(Object error) {

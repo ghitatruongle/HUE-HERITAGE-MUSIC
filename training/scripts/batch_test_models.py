@@ -316,7 +316,7 @@ def main():
     ap.add_argument("--cfg_interval_end", type=float, default=1.0)
     ap.add_argument("--inference_steps", type=int, default=32)
     ap.add_argument("--sampler_mode", choices=["euler", "heun"], default="heun")
-    ap.add_argument("--mlx_vae_chunk_size", type=int, default=1024)
+    ap.add_argument("--mlx_vae_chunk_size", type=int, default=768)
     ap.add_argument("--use_mlx_dit", action="store_true", default=False)
     ap.add_argument("--task_type", choices=["text2music", "cover"], default="text2music")
     ap.add_argument("--weights_variant", choices=["main", "ema"], default="main")

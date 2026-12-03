@@ -36,6 +36,7 @@ server/INVITATION_CODES.json
 DOC.txt
 PROJECT_STRUCTURE.md
 AGENTS.md
+GHITA.md
 KE_NHIEM_HUAN_LUYEN_AI.md
 TAI_LIEU_KE_THUA_TOAN_DIEN_AI.md
 .agents/
@@ -58,6 +59,7 @@ scratch/**
 *.swo
 *~
 *.log
+*.docx
 
 # ------------------------------------------------------------
 # 2. FILE BẢO MẬT, MÔI TRƯỜNG & KHÓA XÁC THỰC
@@ -478,6 +480,9 @@ merges.txt
 training/reports/**
 !training/reports/**/
 !training/reports/**/.gitkeep
+training/GHM V1 Preview/**
+!training/GHM V1 Preview/**/
+!training/GHM V1 Preview/**/.gitkeep
 training/exports/
 training/checkpoints/
 outputs/

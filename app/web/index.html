@@ -37,9 +37,9 @@
       transition: opacity 0.4s ease-out;
     }
     .logo-box {
-      width: 88px;
-      height: 88px;
-      border-radius: 22px;
+      width: 97px;
+      height: 97px;
+      border-radius: 24px;
       background: linear-gradient(135deg, #5B3B8C, #8B5CF6);
       box-shadow: 0 10px 30px rgba(91, 59, 140, 0.45);
       display: flex;
@@ -53,6 +53,7 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+      image-rendering: -webkit-optimize-contrast;
     }
     .brand-title {
       color: #FFFFFF;
@@ -148,14 +149,9 @@
   </script>
 </head>
 <body>
-  <picture id="splash">
-      <source srcset="splash/img/light-1x.png 1x, splash/img/light-2x.png 2x, splash/img/light-3x.png 3x, splash/img/light-4x.png 4x" media="(prefers-color-scheme: light)">
-      <source srcset="splash/img/dark-1x.png 1x, splash/img/dark-2x.png 2x, splash/img/dark-3x.png 3x, splash/img/dark-4x.png 4x" media="(prefers-color-scheme: dark)">
-      <img class="center" aria-hidden="true" src="splash/img/light-1x.png" alt="">
-  </picture>
   <div id="loading-container">
     <div class="logo-box">
-      <img src="favicon.png" alt="Hue Heritage Music Logo" onerror="this.style.display='none'">
+      <img src="splash/img/dark-4x.png" alt="Hue Heritage Music Logo" decoding="sync" fetchpriority="high" onerror="this.style.display='none'">
     </div>
     <div class="brand-title">HUE HERITAGE MUSIC</div>
     <div class="brand-subtitle">Nền tảng AI Di sản Huế</div>

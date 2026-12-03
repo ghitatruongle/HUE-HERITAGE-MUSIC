@@ -56,7 +56,7 @@ void main() {
     expect(
       images.map((f) => f.uri.pathSegments.last).toList(),
       ['app_logo.jpg', 'app_logo.png'],
-      reason: 'Logo chính thức chỉ gồm 2 file chuẩn (AGENTS.md quy tắc 3)',
+      reason: 'Logo chính thức chỉ gồm 2 file chuẩn (GHITA.md quy tắc 3)',
     );
 
     final png = images.firstWhere((f) => f.path.endsWith('.png')).readAsBytesSync();

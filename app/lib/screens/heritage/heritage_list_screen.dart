@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../api/api_client.dart';
@@ -6,6 +12,10 @@ import '../../api/endpoints/heritage_api.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/heritage_item.dart';
+import '../../services/auth_service.dart';
+import '../../services/download_helper.dart';
+import '../../services/feature_flags_provider.dart';
+import '../../services/file_saver.dart';
 import '../../services/locale_provider.dart';
 import '../../core/query_epoch.dart';
 import '../../services/server_config.dart';
@@ -14,11 +24,16 @@ import '../../widgets/empty_state.dart';
 import '../../widgets/error_panel.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/heritage_motif.dart';
+import '../../widgets/heritage_youtube_dialog.dart';
 import '../../widgets/hue_icons.dart';
 import '../../widgets/skeleton_loader.dart';
 import '../../widgets/staggered_entrance.dart';
+import '../../widgets/youtube_embed_player.dart';
+import '../../widgets/youtube_thumbnail.dart';
 
 class HeritageListScreen extends StatefulWidget {
+  static final ValueNotifier<String?> pendingItemId = ValueNotifier<String?>(null);
+
   const HeritageListScreen({super.key});
 
   @override
@@ -38,39 +53,208 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   bool _paneMounted = false;
   HeritageItem? _selectedItem;
   HeritageItem? _paneItem;
+  bool _preferYoutube = false;
+  bool _showOrnamentedLyrics = true;
+  String _categoryFilter = 'all';
+  double _lyricsFontSize = 15.0;
 
   @override
   void initState() {
     super.initState();
+    HeritageListScreen.pendingItemId.addListener(_onPendingItemChanged);
     _reload();
   }
+
+  void _onPendingItemChanged() {
+    _consumePendingSelection(openSheetOnNarrow: true);
+  }
+
+  void _consumePendingSelection({bool openSheetOnNarrow = false}) {
+    final targetId = HeritageListScreen.pendingItemId.value;
+    if (targetId == null || !mounted || _items.isEmpty) return;
+    final match = _items.where((e) => e.id == targetId).firstOrNull;
+    if (match == null) return;
+    HeritageListScreen.pendingItemId.value = null;
+    setState(() {
+      _categoryFilter = 'all';
+      _selectedItem = match;
+      _paneItem = match;
+      _preferYoutube = match.hasYoutube;
+    });
+    if (openSheetOnNarrow) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (MediaQuery.of(context).size.width < AppBreakpoints.desktop) {
+          _openItem(match, context.read<LocaleProvider>().strings);
+        }
+      });
+    }
+  }
+
+  bool _matchesCategory(HeritageItem it) {
+    if (_categoryFilter == 'all') return true;
+    return it.categoryBucket == _categoryFilter;
+  }
+
+  List<HeritageItem> get _filteredItems => _items.where(_matchesCategory).toList();
 
   final QueryEpoch _queryEpoch = QueryEpoch();
 
   Future<void> _reload() async {
     final epoch = _queryEpoch.next();
+    final prevSelectedId = _selectedItem?.id;
     setState(() {
       _loading = true;
       _hasError = false;
     });
     try {
       final dio = context.read<ServerConfig>().api.dio;
-      final page = await HeritageApi(dio).list(q: _searchCtrl.text.trim());
+      final page = await HeritageApi(dio).list(q: _searchCtrl.text.trim(), limit: 100);
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
       setState(() {
         _items
           ..clear()
           ..addAll(page.items);
         _total = page.total;
+        if (prevSelectedId != null) {
+          final updated = _items.where((e) => e.id == prevSelectedId).firstOrNull;
+          if (updated != null) {
+            _selectedItem = updated;
+            _preferYoutube = updated.hasYoutube;
+          }
+        }
         if (_selectedItem == null && _items.isNotEmpty) {
           _selectedItem = _items.first;
+          _preferYoutube = _selectedItem!.hasYoutube;
         }
       });
+      _consumePendingSelection(openSheetOnNarrow: false);
     } catch (_) {
       if (mounted && _queryEpoch.isCurrent(epoch)) setState(() => _hasError = true);
     } finally {
       if (mounted && _queryEpoch.isCurrent(epoch)) setState(() => _loading = false);
     }
+  }
+
+  bool _isAdminViewer(BuildContext context, {bool listen = true}) {
+    try {
+      return Provider.of<AuthService>(context, listen: listen).isAdmin;
+    } on ProviderNotFoundException {
+      return false;
+    }
+  }
+
+  bool _canPlayServerAudio(BuildContext context, HeritageItem item, {bool listen = true}) {
+    if (kIsWeb || !item.hasAudio) {
+      return false;
+    }
+    return FeatureFlagsProvider.maybeOf(context, listen: listen)?.heritageAudioPublic ?? true;
+  }
+
+  String _safeLyricsFilename(String title) {
+    final cleaned = title
+        .trim()
+        .replaceAll(RegExp(r'[^\w\s-]+', unicode: true), '')
+        .replaceAll(RegExp(r'\s+'), '_');
+    final stem = cleaned.isEmpty ? 'hue_heritage_lyrics' : cleaned;
+    return '${stem}_loi_bai_hat.txt';
+  }
+
+  Future<void> _copyLyrics(String lyrics, dynamic strings) async {
+    await Clipboard.setData(ClipboardData(text: lyrics));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(strings.lyricsCopiedNotice)),
+    );
+  }
+
+  Future<void> _downloadLyrics(HeritageItem item, String lyrics, dynamic strings) async {
+    final fileName = _safeLyricsFilename(item.title);
+    final payload = '${item.title}\n${item.artist.isNotEmpty ? '${item.artist}\n' : ''}\n$lyrics\n';
+    final bytes = utf8.encode(payload);
+    if (kIsWeb) {
+      final dataUri = Uri.dataFromBytes(bytes, mimeType: 'text/plain;charset=utf-8').toString();
+      triggerDownload(dataUri, fileName);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.lyricsDownloadedNotice(fileName))),
+        );
+      }
+      return;
+    }
+    var savePath = '${Directory.systemTemp.path}/$fileName';
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      try {
+        final picked = await FilePicker.platform.saveFile(
+          dialogTitle: strings.saveFileDialog(fileName),
+          fileName: fileName,
+        );
+        if (picked == null) return;
+        savePath = picked;
+      } catch (_) {}
+    }
+    await File(savePath).writeAsBytes(bytes, flush: true);
+    if (Platform.isAndroid || Platform.isIOS) {
+      await shareDownloadedFile(savePath, fileName);
+      return;
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.lyricsSavedNotice(savePath))),
+      );
+    }
+  }
+
+  Future<void> _openAdminAddYoutube() async {
+    final strings = context.read<LocaleProvider>().strings;
+    final saved = await showHeritageYoutubeEditDialog(context);
+    if (saved == null || !mounted) return;
+    await _reload();
+    if (!mounted) return;
+    setState(() {
+      final match = _items.where((e) => e.id == saved.id).firstOrNull;
+      if (match != null) {
+        _selectedItem = match;
+      } else {
+        _items.insert(0, saved);
+        _selectedItem = saved;
+      }
+      _preferYoutube = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(strings.librarySavedNotice)),
+    );
+  }
+
+  Future<void> _openAdminEditItem(HeritageItem item, {VoidCallback? onLocalStateChanged}) async {
+    final strings = context.read<LocaleProvider>().strings;
+    final saved = await showHeritageYoutubeEditDialog(
+      context,
+      id: item.id,
+      initialTitle: item.title,
+      initialYoutubeUrl: item.youtubeUrl,
+      initialType: item.type,
+      initialLyrics: item.lyrics,
+      initialLyricsWithOrnaments: item.lyricsWithOrnaments,
+    );
+    if (saved == null || !mounted) return;
+    setState(() {
+      final idx = _items.indexWhere((e) => e.id == saved.id);
+      if (idx >= 0) {
+        _items[idx] = saved;
+      }
+      if (_selectedItem?.id == saved.id) {
+        _selectedItem = saved;
+      }
+      if (_paneItem?.id == saved.id) {
+        _paneItem = saved;
+      }
+      _preferYoutube = saved.hasYoutube;
+    });
+    onLocalStateChanged?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(strings.librarySavedNotice)),
+    );
   }
 
   Future<void> _loadMore() async {
@@ -81,6 +265,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       final dio = context.read<ServerConfig>().api.dio;
       final page = await HeritageApi(dio).list(
         q: _searchCtrl.text.trim(),
+        limit: 100,
         offset: _items.length,
       );
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
@@ -103,11 +288,15 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   void _select(HeritageItem item) {
-    setState(() => _selectedItem = item);
+    setState(() {
+      _selectedItem = item;
+      _preferYoutube = item.hasYoutube;
+    });
   }
 
   @override
   void dispose() {
+    HeritageListScreen.pendingItemId.removeListener(_onPendingItemChanged);
     _panePauseSignal.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -135,6 +324,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         children: [
           _buildArchiveHeader(strings),
           _buildSearchBar(strings),
+          _buildCategoryFilterBar(strings),
           Expanded(
             child: _buildItemsFuture(
               (it, i, isSel) => _buildItemTile(it, i, strings, isMasterDetail && isSel),
@@ -241,6 +431,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   Widget _buildSearchBar(dynamic strings) {
+    final isAdmin = _isAdminViewer(context);
     return Padding(
       padding: const EdgeInsets.all(AppSpacing.md),
       child: Row(
@@ -262,7 +453,56 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
             loading: _loading,
             onPressed: _reload,
           ),
+          if (isAdmin) ...[
+            const SizedBox(width: AppSpacing.xs),
+            IconButton.filledTonal(
+              tooltip: strings.youtubeAddTitle,
+              onPressed: _openAdminAddYoutube,
+              icon: const HueIcon(HueIcons.addCircle, size: 20),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryFilterBar(dynamic strings) {
+    final options = [
+      ('all', strings.heritageFilterAll),
+      ('cahue', strings.heritageFilterCaHue),
+      ('nhanhac', strings.heritageFilterNhaNhac),
+      ('khinhac', strings.heritageFilterInstrumental),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpacing.md, 0, AppSpacing.md, AppSpacing.sm),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var i = 0; i < options.length; i++) ...[
+                if (i > 0) const SizedBox(width: AppSpacing.xs),
+                ChoiceChip(
+                  label: Text(options[i].$2),
+                  selected: _categoryFilter == options[i].$1,
+                  onSelected: (_) {
+                    final nextFilter = options[i].$1;
+                    setState(() {
+                      _categoryFilter = nextFilter;
+                      final visible = _items.where(_matchesCategory).toList();
+                      if (visible.isNotEmpty &&
+                          (_selectedItem == null || !visible.any((e) => e.id == _selectedItem!.id))) {
+                        _selectedItem = visible.first;
+                        _preferYoutube = visible.first.hasYoutube;
+                      }
+                    });
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -280,11 +520,20 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     if (_items.isEmpty) {
       return EmptyState(icon: HueIcons.libraryMusic, title: strings.noRecordings, ctaLabel: strings.learnRetry, onCta: _reload);
     }
-    final hasMore = _items.length < _total;
+    final filtered = _filteredItems;
+    if (filtered.isEmpty) {
+      return EmptyState(
+        icon: HueIcons.libraryMusic,
+        title: strings.noRecordings,
+        ctaLabel: strings.heritageFilterAll,
+        onCta: () => setState(() => _categoryFilter = 'all'),
+      );
+    }
+    final hasMore = _items.length < _total && _categoryFilter == 'all';
     final list = ListView.builder(
-      itemCount: _items.length + (hasMore ? 1 : 0),
+      itemCount: filtered.length + (hasMore ? 1 : 0),
       itemBuilder: (context, i) {
-        if (i >= _items.length) {
+        if (i >= filtered.length) {
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
             child: Center(
@@ -302,7 +551,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
             ),
           );
         }
-        final it = _items[i];
+        final it = filtered[i];
         return tileBuilder(it, i + 1, _selectedItem?.id == it.id);
       },
     );
@@ -355,37 +604,66 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         type: MaterialType.transparency,
         child: ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-        leading: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: isSelected ? scheme.primary : scheme.surfaceContainerHighest,
-          ),
-          child: Center(
-            child: Text(
-              '$index',
-              style: TextStyle(
-                fontSize: AppFontSize.sm,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? scheme.onPrimary : scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
+        leading: YoutubeThumbnail(
+          youtubeId: it.youtubeId,
+          fallbackIndex: index,
+          selected: isSelected,
+          width: 58,
+          height: 38,
         ),
-        title: Text(it.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.lg)),
-        subtitle: Text(
-          [
-            if (it.type.isNotEmpty) it.type,
-            if (it.artist.isNotEmpty) it.artist,
-            if (it.recordedTime.isNotEmpty) it.recordedTime,
-          ].join(' • '),
-          style: TextStyle(color: scheme.onSurfaceVariant, fontSize: AppFontSize.sm),
+        title: Text(
+          it.title,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.lg),
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              [
+                if (it.type.isNotEmpty) it.type,
+                if (it.artist.isNotEmpty) it.artist,
+                if (it.recordedTime.isNotEmpty) it.recordedTime,
+              ].join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: AppFontSize.sm),
+            ),
+            if (it.lyrics.trim().isNotEmpty || it.lyricsWithOrnaments.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.xs),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    HueIcon(HueIcons.menuBook, size: 12, color: scheme.primary, decorative: true),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        strings.heritageLyricsBadge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppFontSize.xs,
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ),
         onTap: () => _openItem(it, strings),
         trailing: IconButton(
           icon: HueIcon(
-            isSelected ? HueIcons.headphones : HueIcons.playArrow,
+            isSelected
+                ? HueIcons.headphones
+                : (it.hasYoutube
+                    ? HueIcons.smartDisplay
+                    : (_canPlayServerAudio(context, it) ? HueIcons.playArrow : HueIcons.menuBook)),
             color: scheme.primary,
             size: 26,
             decorative: true,
@@ -413,24 +691,263 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.85,
-        child: _buildMusicListeningPane(item, strings),
+      builder: (_) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SizedBox(
+          height: MediaQuery.of(sheetContext).size.height * 0.85,
+          child: _buildMusicListeningPane(item, strings, onLocalStateChanged: () {
+            if (sheetContext.mounted) {
+              setSheetState(() {});
+            }
+          }),
+        ),
       ),
     );
   }
 
-  Widget _buildMusicListeningPane(
+  Widget _buildPlayerCard(
     HeritageItem item,
     dynamic strings, {
+    required bool isAdmin,
+    required bool showYoutube,
+    required bool hasBothSources,
+    required bool allowServerAudio,
+    required String audioUrl,
+    required dynamic dio,
     ValueNotifier<bool>? pauseSignal,
+    VoidCallback? onLocalStateChanged,
   }) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xl),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                HueIcon(
+                  showYoutube ? HueIcons.smartDisplay : HueIcons.musicNote,
+                  size: 20,
+                  color: AppTheme.goldReadable(context),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    strings.heritageNowPlaying(item.title),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.xl),
+                  ),
+                ),
+              ],
+            ),
+            if (isAdmin) ...[
+              const SizedBox(height: AppSpacing.sm),
+              FilledButton.tonalIcon(
+                onPressed: () => _openAdminEditItem(item, onLocalStateChanged: onLocalStateChanged),
+                icon: HueIcon(item.hasYoutube ? HueIcons.edit : HueIcons.smartDisplay, size: 16, decorative: true),
+                label: Text(item.hasYoutube ? strings.libraryEditYoutubeBtn : strings.libraryAttachYoutubeBtn),
+              ),
+            ],
+            if (hasBothSources) ...[
+              const SizedBox(height: AppSpacing.md),
+              SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment<bool>(
+                    value: true,
+                    icon: const HueIcon(HueIcons.smartDisplay, size: 16, decorative: true),
+                    label: Text(strings.youtubeTabLabel),
+                  ),
+                  ButtonSegment<bool>(
+                    value: false,
+                    icon: const HueIcon(HueIcons.audioFile, size: 16, decorative: true),
+                    label: Text(strings.localAudioTabLabel),
+                  ),
+                ],
+                selected: {_preferYoutube},
+                onSelectionChanged: (sel) {
+                  setState(() => _preferYoutube = sel.first);
+                  onLocalStateChanged?.call();
+                },
+              ),
+            ],
+            const SizedBox(height: 12),
+            if (showYoutube)
+              YoutubeEmbedPlayer(
+                key: ValueKey('yt-${item.id}-${item.youtubeId}'),
+                youtubeUrl: item.youtubeUrl,
+                youtubeId: item.youtubeId,
+                title: item.title,
+              )
+            else if (allowServerAudio)
+              AudioPlayerBar(
+                key: ValueKey('aud-${item.id}'),
+                url: audioUrl,
+                label: item.title,
+                autoPlay: true,
+                dio: dio,
+                pauseSignal: pauseSignal,
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  HueIcon(
+                    HueIcons.info,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      strings.youtubeNoAudioYet,
+                      style: TextStyle(
+                        fontSize: AppFontSize.sm,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLyricsSection(
+    HeritageItem item,
+    dynamic strings, {
+    required String displayLyrics,
+    required bool hasPlain,
+    required bool hasDistinctOrnament,
+    VoidCallback? onLocalStateChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              strings.heritageLyricsTitle,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold, letterSpacing: 0.5),
+            ),
+            if (hasPlain && hasDistinctOrnament) ...[
+              ChoiceChip(
+                label: Text(strings.lyricsTabOrnament),
+                selected: _showOrnamentedLyrics,
+                onSelected: (_) {
+                  setState(() => _showOrnamentedLyrics = true);
+                  onLocalStateChanged?.call();
+                },
+              ),
+              ChoiceChip(
+                label: Text(strings.lyricsTabPlain),
+                selected: !_showOrnamentedLyrics,
+                onSelected: (_) {
+                  setState(() => _showOrnamentedLyrics = false);
+                  onLocalStateChanged?.call();
+                },
+              ),
+            ],
+            ActionChip(
+              tooltip: strings.lyricsFontDecrease,
+              label: const Text('A-'),
+              onPressed: _lyricsFontSize <= 13.0
+                  ? null
+                  : () {
+                      setState(() => _lyricsFontSize = (_lyricsFontSize - 1.5).clamp(13.0, 21.0));
+                      onLocalStateChanged?.call();
+                    },
+            ),
+            ActionChip(
+              tooltip: strings.lyricsFontIncrease,
+              label: const Text('A+'),
+              onPressed: _lyricsFontSize >= 21.0
+                  ? null
+                  : () {
+                      setState(() => _lyricsFontSize = (_lyricsFontSize + 1.5).clamp(13.0, 21.0));
+                      onLocalStateChanged?.call();
+                    },
+            ),
+            ActionChip(
+              avatar: const HueIcon(HueIcons.copy, size: 15, decorative: true),
+              label: Text(strings.lyricsCopyBtn),
+              onPressed: () => _copyLyrics(displayLyrics, strings),
+            ),
+            ActionChip(
+              avatar: const HueIcon(HueIcons.arrowDownward, size: 15, decorative: true),
+              label: Text(strings.lyricsDownloadBtn),
+              onPressed: () => _downloadLyrics(item, displayLyrics, strings),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Card(
+          color: AppTheme.lyricsSurface(context),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.xl),
+            side: BorderSide(color: AppTheme.lyricsBorder(context), width: 0.9),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            child: SelectableText(
+              displayLyrics,
+              style: TextStyle(height: 1.85, fontSize: _lyricsFontSize, fontStyle: FontStyle.normal),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMusicListeningPane(
+    HeritageItem initialItem,
+    dynamic strings, {
+    ValueNotifier<bool>? pauseSignal,
+    VoidCallback? onLocalStateChanged,
+  }) {
+    final item = _items.where((e) => e.id == initialItem.id).firstOrNull ?? initialItem;
+    final isAdmin = _isAdminViewer(context);
     final rows = item.metadataRows();
     final dio = context.read<ServerConfig>().api.dio;
     final audioUrl = HeritageApi(dio).audioUrl(item.id);
+    final screenWidth = MediaQuery.of(context).size.width;
+    final labelWidth = screenWidth > 500 ? 150.0 : 110.0;
+    final horizontalPad = screenWidth < 500 ? AppSpacing.lg : AppSpacing.xxxl;
+    final allowServerAudio = _canPlayServerAudio(context, item);
+    final hasBothSources = item.hasYoutube && allowServerAudio;
+    final showYoutube = item.hasYoutube && (_preferYoutube || !allowServerAudio);
+    final hasPlain = item.lyrics.trim().isNotEmpty;
+    final hasOrnament = item.lyricsWithOrnaments.trim().isNotEmpty;
+    final hasDistinctOrnament = hasOrnament && item.lyricsWithOrnaments.trim() != item.lyrics.trim();
+    final displayLyrics = (hasOrnament && (_showOrnamentedLyrics || !hasPlain))
+        ? item.lyricsWithOrnaments
+        : item.lyrics;
+
+    final playerCard = _buildPlayerCard(
+      item,
+      strings,
+      isAdmin: isAdmin,
+      showYoutube: showYoutube,
+      hasBothSources: hasBothSources,
+      allowServerAudio: allowServerAudio,
+      audioUrl: audioUrl,
+      dio: dio,
+      pauseSignal: pauseSignal,
+      onLocalStateChanged: onLocalStateChanged,
+    );
+    final lyricsSection = _buildLyricsSection(
+      item,
+      strings,
+      displayLyrics: displayLyrics,
+      hasPlain: hasPlain,
+      hasDistinctOrnament: hasDistinctOrnament,
+      onLocalStateChanged: onLocalStateChanged,
+    );
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.xxxl, AppSpacing.xl, AppSpacing.xxxl, AppSpacing.xxxl),
+      padding: EdgeInsets.fromLTRB(horizontalPad, AppSpacing.xl, horizontalPad, AppSpacing.xxxl),
       children: [
         Card(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xl)),
@@ -491,53 +1008,30 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           ),
         ),
         const SizedBox(height: 18),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(AppSpacing.xl),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 780 && displayLyrics.isNotEmpty) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 11, child: playerCard),
+                  const SizedBox(width: AppSpacing.xl),
+                  Expanded(flex: 9, child: lyricsSection),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    HueIcon(HueIcons.musicNote, size: 20, color: AppTheme.goldReadable(context)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        strings.heritageNowPlaying(item.title),
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.xl),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                AudioPlayerBar(
-                  url: audioUrl,
-                  label: item.title,
-                  autoPlay: true,
-                  dio: dio,
-                  pauseSignal: pauseSignal,
-                ),
+                playerCard,
+                if (displayLyrics.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  lyricsSection,
+                ],
               ],
-            ),
-          ),
+            );
+          },
         ),
-        if (item.lyrics.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          Text(
-            strings.heritageLyricsTitle,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold, letterSpacing: 0.5),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.xl),
-              child: SelectableText(
-                item.lyrics,
-                style: const TextStyle(height: 1.8, fontSize: AppFontSize.lg, fontStyle: FontStyle.italic),
-              ),
-            ),
-          ),
-        ],
         const SizedBox(height: 18),
         Text(
           strings.heritageInfoTitle,
@@ -556,28 +1050,29 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SizedBox(
-                          width: 150,
+                          width: labelWidth,
                           child: Text(e.key, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: AppFontSize.md)),
                         ),
                         Expanded(child: Text(e.value, style: const TextStyle(fontSize: AppFontSize.md, fontWeight: FontWeight.w500))),
                       ],
                     ),
                   ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: MediaQuery.of(context).size.width > 500 ? 150 : 110,
-                        child: Text('SHA-256', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: AppFontSize.md)),
-                      ),
-                      Expanded(
-                        child: SelectableText(item.sha256, style: const TextStyle(fontFamily: AppTheme.monoFontFamily, fontSize: AppFontSize.xs)),
-                      ),
-                    ],
+                if (isAdmin)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: labelWidth,
+                          child: Text('SHA-256', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: AppFontSize.md)),
+                        ),
+                        Expanded(
+                          child: SelectableText(item.sha256, style: const TextStyle(fontFamily: AppTheme.monoFontFamily, fontSize: AppFontSize.xs)),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),

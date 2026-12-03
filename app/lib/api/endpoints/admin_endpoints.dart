@@ -76,10 +76,16 @@ class AdminStats {
 class StorageEntry {
   final String id;
   final String title;
+  final String type;
   final String filename;
   final int size;
   final String createdAt;
   final bool originalExists;
+  final bool hasAudio;
+  final String youtubeUrl;
+  final String youtubeId;
+  final String lyrics;
+  final String lyricsWithOrnaments;
   final String visibility;
   final String ownerUsername;
   final List<DerivedFile> derivedFiles;
@@ -88,10 +94,16 @@ class StorageEntry {
   StorageEntry({
     required this.id,
     required this.title,
+    this.type = '',
     required this.filename,
     required this.size,
     required this.createdAt,
     required this.originalExists,
+    this.hasAudio = true,
+    this.youtubeUrl = '',
+    this.youtubeId = '',
+    this.lyrics = '',
+    this.lyricsWithOrnaments = '',
     required this.visibility,
     required this.ownerUsername,
     required this.derivedFiles,
@@ -99,14 +111,30 @@ class StorageEntry {
   });
 
   bool get adminOnly => visibility == 'admin_only';
+  bool get hasYoutube => youtubeId.isNotEmpty || youtubeUrl.trim().isNotEmpty;
 
-  StorageEntry copyWith({String? visibility}) => StorageEntry(
+  StorageEntry copyWith({
+    String? visibility,
+    String? title,
+    String? type,
+    String? youtubeUrl,
+    String? youtubeId,
+    String? lyrics,
+    String? lyricsWithOrnaments,
+  }) =>
+      StorageEntry(
         id: id,
-        title: title,
+        title: title ?? this.title,
+        type: type ?? this.type,
         filename: filename,
         size: size,
         createdAt: createdAt,
         originalExists: originalExists,
+        hasAudio: hasAudio,
+        youtubeUrl: youtubeUrl ?? this.youtubeUrl,
+        youtubeId: youtubeId ?? this.youtubeId,
+        lyrics: lyrics ?? this.lyrics,
+        lyricsWithOrnaments: lyricsWithOrnaments ?? this.lyricsWithOrnaments,
         visibility: visibility ?? this.visibility,
         ownerUsername: ownerUsername,
         derivedFiles: derivedFiles,
@@ -123,13 +151,20 @@ class StorageEntry {
         }
       }
     }
+    final orig = j['original_exists'] == true;
     return StorageEntry(
       id: j['id']?.toString() ?? '',
       title: j['title']?.toString() ?? '',
+      type: j['type']?.toString() ?? '',
       filename: j['filename']?.toString() ?? '',
       size: j['size'] is num ? (j['size'] as num).toInt() : 0,
       createdAt: j['created_at']?.toString() ?? '',
-      originalExists: j['original_exists'] == true,
+      originalExists: orig,
+      hasAudio: j.containsKey('has_audio') ? j['has_audio'] == true : orig,
+      youtubeUrl: j['youtube_url']?.toString() ?? '',
+      youtubeId: j['youtube_id']?.toString() ?? '',
+      lyrics: j['lyrics']?.toString() ?? '',
+      lyricsWithOrnaments: j['lyrics_with_ornaments']?.toString() ?? '',
       visibility: j['visibility']?.toString() ?? 'public',
       ownerUsername: j['owner_username']?.toString() ?? '',
       derivedFiles: files,
@@ -398,5 +433,23 @@ class AdminEndpoints {
       return (raw['deleted'] as num).toInt();
     }
     return 0;
+  }
+
+  Future<Map<String, bool>> updateFeatures({
+    bool? creationEnabled,
+    bool? transcriptionEnabled,
+    bool? heritageAudioPublic,
+  }) async {
+    final body = <String, dynamic>{};
+    if (creationEnabled != null) body['creation_enabled'] = creationEnabled;
+    if (transcriptionEnabled != null) body['transcription_enabled'] = transcriptionEnabled;
+    if (heritageAudioPublic != null) body['heritage_audio_public'] = heritageAudioPublic;
+    final res = await dio.patch('/api/admin/features', data: body);
+    final raw = ApiClient.requireMap(res.data, res.requestOptions);
+    return {
+      'creation_enabled': raw['creation_enabled'] != false,
+      'transcription_enabled': raw['transcription_enabled'] != false,
+      'heritage_audio_public': raw['heritage_audio_public'] == true,
+    };
   }
 }

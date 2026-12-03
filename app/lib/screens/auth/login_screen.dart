@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,14 +13,18 @@ import '../../services/locale_provider.dart';
 import '../../services/practice_resume.dart';
 import '../../services/server_config.dart';
 import '../../services/session_media.dart';
+import '../../widgets/app_logo.dart';
 import '../../widgets/avatar_view.dart';
-import '../../widgets/feature_header.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/error_panel.dart';
+import '../../widgets/heritage_motif.dart';
 import '../../widgets/hue_icons.dart';
+import '../../widgets/server_onboarding_dialog.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final bool entryGate;
+
+  const LoginScreen({super.key, this.entryGate = false});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -40,12 +45,37 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   bool _obscureLogin = true;
   bool _obscureRegister = true;
   bool _obscureDialog = true;
+  bool _onboardingShown = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.entryGate && !kIsWeb && !_onboardingShown) {
+      ServerConfig? server;
+      try {
+        server = context.read<ServerConfig>();
+      } on ProviderNotFoundException {
+        server = null;
+      }
+      if (server != null && !server.hasServer) {
+        _onboardingShown = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => const ServerOnboardingDialog(),
+          );
+        });
+      }
+    }
   }
 
   @override
@@ -201,9 +231,156 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       setState(() {
         _error = null;
       });
+      if (!widget.entryGate) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Widget _buildBrandHeroCard(BuildContext context, AppStrings strings) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
+      decoration: BoxDecoration(
+        gradient: AppTheme.brandGradientOf(context),
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        boxShadow: AppElevation.card(Theme.of(context).brightness),
+      ),
+      child: HeritageMotif(
+        color: Colors.white,
+        opacity: 0.09,
+        radius: AppRadius.xl,
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.xl),
+          child: Row(
+            children: [
+              Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white.withValues(alpha: 0.14),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+                ),
+                child: const Center(
+                  child: AppLogo(size: 52, iconSize: 28, iconColor: Colors.white),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.28),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                        border: Border.all(color: AppTheme.gradientAccentGold.withValues(alpha: 0.5)),
+                      ),
+                      child: Text(
+                        strings.authEntryBadge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppTheme.gradientAccentGold,
+                          fontSize: AppFontSize.xs,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      strings.appTitle,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: AppFontSize.headline,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: AppTheme.displayFontFamily,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.entryGate ? strings.authEntrySubtitle : strings.appSubtitle,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: AppFontSize.sm,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeSwitcher(AppStrings strings, ColorScheme scheme) {
+    final activeIndex = _tabController.index;
+    Widget segment(int index, IconData icon, String label) {
+      final selected = activeIndex == index;
+      return Expanded(
+        child: Material(
+          color: selected ? scheme.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            onTap: _busy ? null : () => _tabController.animateTo(index),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.md),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  HueIcon(
+                    icon,
+                    size: 16,
+                    color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                    decorative: true,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppFontSize.md,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
+      padding: const EdgeInsets.all(AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+      ),
+      child: Row(
+        children: [
+          segment(0, HueIcons.login, strings.authTabLogin),
+          segment(1, HueIcons.personAdd, strings.authTabRegister),
+        ],
+      ),
+    );
   }
 
   @override
@@ -212,71 +389,95 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     final strings = context.watch<LocaleProvider>().strings;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final showCleanGate = widget.entryGate && !auth.isLoggedIn;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(strings.authScreenTitle),
-        bottom: auth.isLoggedIn
-            ? null
-            : TabBar(
-                controller: _tabController,
-                tabs: [
-                  Tab(icon: const HueIcon(HueIcons.login), text: strings.authTabLogin),
-                  Tab(icon: const HueIcon(HueIcons.personAdd), text: strings.authTabRegister),
-                ],
-              ),
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxl, vertical: AppSpacing.xl),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: auth.isLoggedIn
-                ? _buildLoggedInCard(context, auth, scheme, strings)
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (auth.secureStorageBroken) ...[
-                        Card(
-                          color: scheme.tertiaryContainer,
-                          margin: const EdgeInsets.only(bottom: AppSpacing.lg),
-                          child: Padding(
-                            padding: const EdgeInsets.all(AppSpacing.md),
-                            child: Row(
-                              children: [
-                                HueIcon(HueIcons.keyOff, color: scheme.onTertiaryContainer),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    strings.authStorageWarning,
-                                    style: TextStyle(color: scheme.onTertiaryContainer, fontSize: AppFontSize.sm),
+      appBar: showCleanGate
+          ? null
+          : AppBar(
+              title: Text(strings.authScreenTitle),
+            ),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 500),
+                  child: auth.isLoggedIn
+                      ? _buildLoggedInCard(context, auth, scheme, strings)
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (auth.secureStorageBroken) ...[
+                              Card(
+                                color: scheme.tertiaryContainer,
+                                margin: const EdgeInsets.only(bottom: AppSpacing.lg),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(AppSpacing.md),
+                                  child: Row(
+                                    children: [
+                                      HueIcon(HueIcons.keyOff, color: scheme.onTertiaryContainer),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          strings.authStorageWarning,
+                                          style: TextStyle(color: scheme.onTertiaryContainer, fontSize: AppFontSize.sm),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
+                              ),
+                            ],
+                            if (_error != null) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+                                child: ErrorPanel(message: _error!),
+                              ),
+                            ],
+                            _buildBrandHeroCard(context, strings),
+                            Card(
+                              margin: EdgeInsets.zero,
+                              child: Padding(
+                                padding: const EdgeInsets.all(AppSpacing.xl),
+                                child: AnimatedBuilder(
+                                  animation: _tabController,
+                                  builder: (context, _) => Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      _buildModeSwitcher(strings, scheme),
+                                      if (_tabController.index == 0)
+                                        _buildLoginTab(strings)
+                                      else
+                                        _buildRegisterTab(strings),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
-                      if (_error != null) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.lg),
-                          child: ErrorPanel(message: _error!),
-                        ),
-                      ],
-                      FeatureHeader(
-                        title: strings.appTitle,
-                        subtitle: strings.appSubtitle,
-                        icon: HueIcons.vpnKey,
-                      ),
-                      AnimatedBuilder(
-                        animation: _tabController,
-                        builder: (context, _) => _tabController.index == 0
-                            ? _buildLoginTab(strings)
-                            : _buildRegisterTab(strings),
-                      ),
-                    ],
-                  ),
-          ),
+                ),
+              ),
+            ),
+            if (showCleanGate && !kIsWeb)
+              Positioned(
+                top: AppSpacing.xs,
+                right: AppSpacing.xs,
+                child: IconButton(
+                  icon: const HueIcon(HueIcons.dns),
+                  tooltip: strings.onboardingTitle,
+                  onPressed: () {
+                    showDialog<void>(
+                      context: context,
+                      builder: (_) => const ServerOnboardingDialog(),
+                    );
+                  },
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -494,6 +695,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           ),
         ),
       );
+      if (!widget.entryGate && mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -567,32 +771,58 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           loading: _busy,
           onPressed: _submitLogin,
         ),
-        const SizedBox(height: 16),
+        _buildGuestChoiceSection(strings),
+      ],
+    );
+  }
+
+  Widget _buildGuestChoiceSection(AppStrings strings) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: AppSpacing.lg),
         Row(
           children: [
             const Expanded(child: Divider()),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-              child: Text(strings.authOrDivider, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: AppFontSize.sm)),
+              child: Text(
+                strings.authOrDivider,
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: AppFontSize.sm),
+              ),
             ),
             const Expanded(child: Divider()),
           ],
         ),
-        const SizedBox(height: 16),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+        const SizedBox(height: AppSpacing.md),
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: scheme.outline.withValues(alpha: 0.65)),
           ),
-          onPressed: _busy ? null : _chooseGuestMode,
-          icon: const HueIcon(HueIcons.visibility),
-          label: Text(strings.authGuestBtn, style: const TextStyle(fontWeight: FontWeight.bold)),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          strings.authGuestNote,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.md, horizontal: AppSpacing.lg),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
+                ),
+                onPressed: _busy ? null : _chooseGuestMode,
+                icon: const HueIcon(HueIcons.visibility, size: 18),
+                label: Text(strings.authGuestBtn, style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                strings.authGuestNote,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant, height: 1.35),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -662,6 +892,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
+        _buildGuestChoiceSection(strings),
       ],
     );
   }

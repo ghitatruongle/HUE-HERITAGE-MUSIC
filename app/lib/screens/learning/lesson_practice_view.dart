@@ -19,6 +19,7 @@ import '../../models/lesson.dart';
 import 'scale_practice_card.dart';
 import '../../services/app_lifecycle_service.dart';
 import '../../services/download_helper.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/file_saver.dart';
 import '../../services/local_pitch.dart';
 import '../../services/practice_resume.dart';
@@ -480,9 +481,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       final api = LessonApi(dio);
       final detail = await api.detail(lesson.id);
       if (!mounted || epoch != _detailEpoch) return;
+      final allowRefAudio = !kIsWeb &&
+          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
       final sampleTargets = detail.sections.where((s) => s.hasSample && s.sampleUrl.isNotEmpty).toList();
       final signedList = await Future.wait<String?>([
-        _signPath(dio, '/api/heritage/${lesson.id}/audio'),
+        if (allowRefAudio) _signPath(dio, '/api/heritage/${lesson.id}/audio') else Future.value(null),
         for (final s in sampleTargets) _signPath(dio, s.sampleUrl),
       ]);
       if (!mounted || epoch != _detailEpoch) return;
@@ -561,19 +564,34 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         setState(() => _looping.remove(section.index));
         return;
       }
-      var url = _signedRefUrl ?? (await _signPath(dio, basePath));
+      final allowRefAudio = !kIsWeb &&
+          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
+      final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
+      if (!useSample && !allowRefAudio) {
+        if (!mounted) return;
+        setState(() => _error = context.read<LocaleProvider>().strings.youtubeNoAudioYet);
+        return;
+      }
+      final targetPath = useSample ? section.sampleUrl : basePath;
+      var url = useSample
+          ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, targetPath)))
+          : (_signedRefUrl ?? (await _signPath(dio, targetPath)));
       if (gen != _playGen) return;
-      url ??= '${dio.options.baseUrl}$basePath';
-      final clipStart = Duration(milliseconds: (section.start * 1000).round());
-      final clipEnd = Duration(milliseconds: (section.end * 1000).round());
+      url ??= '${dio.options.baseUrl}$targetPath';
+      final clipStart = useSample ? null : Duration(milliseconds: (section.start * 1000).round());
+      final clipEnd = useSample ? null : Duration(milliseconds: (section.end * 1000).round());
       try {
         await _playSegment(url, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
       } catch (_) {
         if (gen != _playGen) return;
-        final resigned = await _signPath(dio, basePath);
+        final resigned = await _signPath(dio, targetPath);
         if (gen != _playGen) return;
         if (resigned == null || resigned == url) rethrow;
-        _signedRefUrl = resigned;
+        if (useSample) {
+          _signedSampleUrls[section.index] = resigned;
+        } else {
+          _signedRefUrl = resigned;
+        }
         await _playSegment(resigned, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
       }
       if (gen != _playGen || !mounted) return;
@@ -641,12 +659,19 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     final dio = context.read<ServerConfig>().api.dio;
     final basePath = '/api/heritage/${detail.id}/audio';
     try {
+      final allowRefAudio = !kIsWeb &&
+          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
       var useSample = section.hasSample && section.sampleUrl.isNotEmpty;
       var url = useSample
           ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, section.sampleUrl)))
           : null;
       if (gen != _playGen) return;
       if (url == null) {
+        if (!allowRefAudio) {
+          if (!mounted) return;
+          setState(() => _error = context.read<LocaleProvider>().strings.youtubeNoAudioYet);
+          return;
+        }
         useSample = false;
         url = _signedRefUrl ?? (await _signPath(dio, basePath));
         if (gen != _playGen) return;

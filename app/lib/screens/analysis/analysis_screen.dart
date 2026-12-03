@@ -223,21 +223,21 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                 const SizedBox(height: AppSpacing.md),
                 Row(
                   children: [
-                    Expanded(
-                      child: StatCard(
-                        icon: HueIcons.graphicEq,
-                        label: 'Mean F0',
-                        value: '${_pitch!.meanF0.toStringAsFixed(1)} Hz',
+                      Expanded(
+                        child: StatCard(
+                          icon: HueIcons.graphicEq,
+                          label: strings.analysisMeanF0Label,
+                          value: '${_pitch!.meanF0.toStringAsFixed(1)} Hz',
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      child: StatCard(
-                        icon: HueIcons.schedule,
-                        label: 'Frames',
-                        value: '${_pitch!.frames}',
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: StatCard(
+                          icon: HueIcons.schedule,
+                          label: strings.analysisFramesCount,
+                          value: '${_pitch!.frames}',
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ],

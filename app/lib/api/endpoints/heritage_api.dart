@@ -47,4 +47,45 @@ class HeritageApi {
     );
     return Uint8List.fromList(res.data ?? <int>[]);
   }
+
+  Future<HeritageItem> createYoutube({
+    required String title,
+    required String youtubeUrl,
+    String type = 'Ca Huế',
+    String artist = '',
+    String genre = '',
+    String instruments = '',
+    String tonal = '',
+    String description = '',
+    String lyrics = '',
+    String lyricsWithOrnaments = '',
+    bool isInstrumental = false,
+    bool featuredInCreation = true,
+    String visibility = 'public',
+  }) async {
+    final res = await dio.post(
+      '/api/heritage/youtube',
+      data: {
+        'title': title,
+        'youtube_url': youtubeUrl,
+        'type': type,
+        'artist': artist,
+        'genre': genre,
+        'instruments': instruments,
+        'tonal': tonal,
+        'description': description,
+        'lyrics': lyrics,
+        'lyrics_with_ornaments': lyricsWithOrnaments,
+        'is_instrumental': isInstrumental,
+        'featured_in_creation': featuredInCreation,
+        'visibility': visibility,
+      },
+    );
+    return HeritageItem.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  Future<HeritageItem> update(String id, Map<String, dynamic> fields) async {
+    final res = await dio.patch('/api/heritage/$id', data: fields);
+    return HeritageItem.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
 }

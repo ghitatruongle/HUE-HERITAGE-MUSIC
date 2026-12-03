@@ -1,5 +1,31 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.5-beta3 (2026-12-02)
+
+> Đợt "Phát hành công khai ban đầu: Kho di sản YouTube + lời GHM V1 Preview + Entry Gate + Bật/tắt bảo trì tính năng + Logo Web sắc nét": hỗ trợ gắn & phát trực tiếp link YouTube trong Kho di sản kèm bộ 44 bài GHM V1 Preview · màn hình chào Đăng nhập / Đăng ký (mã mời) / Khách cho người chưa đăng nhập · quản trị trưởng `ghitatruongle` bật/tắt bảo trì riêng cho Sáng tạo cùng AI & Ký âm · tăng kích thước (+10%) & thay ảnh 1024px sắc nét cho logo tải Web.
+
+### 1 — Kho di sản hỗ trợ YouTube & 44 bài GHM V1 Preview
+- `HeritageItem` bổ sung cột `youtube_url` qua `MIGRATION_COLUMNS`; `/api/heritage` trả thêm `youtube_url`, `youtube_id`, `has_audio`
+- API quản trị trưởng (`require_admin_fresh`): `POST /api/heritage/youtube` tạo tác phẩm di sản mới từ link YouTube không cần file âm thanh, `PATCH /api/heritage/{id}` cập nhật link YouTube & lời bài hát; chặn tải `/audio` khi bản ghi chưa có tệp nội bộ
+- Cập nhật `seed_heritage.py` cùng `seed_data_ghm_v1_preview.py`: tổng hợp đủ 44 bài bản từ đợt huấn luyện `GHM V1 Preview` (17 bài Ca Huế kèm lời luyến láy đầy đủ, 21 bản hòa tấu Nhã nhạc cung đình & 6 bản độc tấu nhạc cụ), đồng thời vá thiếu `type` ở bản ghi cũ như `Lý Ngựa Ô`
+- `SecurityHeadersMiddleware`: mở CSP `frame-src` (`youtube.com`, `youtube-nocookie.com`) và `img-src` (`i.ytimg.com`), giữ `Referrer-Policy: no-referrer` trên `/api/*` & `/health` và dùng `strict-origin-when-cross-origin` cho trang Web SPA để nhúng YouTube ổn định
+- UI Kho di sản: widget `YoutubeEmbedPlayer` nhúng `<iframe>` trên Web và mở liên kết/sao chép trên Desktop/Mobile; bộ chuyển nguồn khi có cả file lẫn YouTube; chip chuyển "Lời luyến láy (GHM V1 Preview)" / "Lời bài hát"; hộp thoại "Thêm bài từ YouTube" & "Gắn / Sửa YouTube & Lời" trong tab Lưu trữ Admin
+
+### 2 — Logo Web sắc nét & lớn hơn 10%
+- `app/web/index.html`: thay ảnh 16×16 bị mờ bằng `splash/img/dark-4x.png` (1024×1024), phóng `.logo-box` +10% (`88px → 97px`, `border-radius: 22px → 24px`), bỏ `#splash` chồng lặp; tái tạo `app/web/favicon.png` chuẩn `64×64` từ `app_logo.png`
+- `app_logo.dart`: bật `FilterQuality.high`
+
+### 3 — Màn hình chào công khai cho người chưa đăng nhập
+- `AuthService.needsEntryChoice` & `HueHeritageApp`: người chưa đăng nhập vào thẳng `LoginScreen(entryGate: true)` với 3 lựa chọn rõ ràng — Đăng nhập, Đăng ký (giữ mã mời bắt buộc) hoặc Tiếp tục với tài khoản Khách trên cả 2 tab; đăng xuất quay lại màn hình chào
+
+### 4 — Bật/tắt bảo trì Sáng tạo cùng AI & Ký âm
+- Bảng `SystemSetting` (`system_settings`), `GET /api/system/features` công khai & `PATCH /api/admin/features` cho `ghitatruongle`
+- Backend trả HTTP `503 feature under maintenance` trên nhóm endpoint `/music/generate|cover|sing-original|sing-new-lyrics` và `/music/transcribe|evaluate` cho tài khoản Khách, `user` và `worker` khi tắt; riêng `ghitatruongle` vẫn thao tác để kiểm tra
+- Giao diện Sáng tạo & Ký âm hiển thị thẻ "Tính năng đang bảo trì"; Bảng điều khiển Admin có công tắc bật/tắt trực tiếp
+
+### 5 — Tinh chỉnh công khai & kiểm thử
+- Làm gọn câu chữ nội bộ/kiểm thử trong `app_strings.dart`, bản địa hoá nhãn `Mean F0`/`Frames` trong `analysis_screen.dart`, lọc bản ghi có âm thanh trong Phục chế, hiển thị avatar trên `HomeScreen`, thống nhất chiều rộng nhãn metadata ở `heritage_list_screen.dart`, nâng phiên bản `0.0.5-beta3+14`
+
 ## 0.0.5-beta2 (2026-11-25)
 
 > Đợt "Mã mời nhiều lượt + thời hạn · nâng/hạ vai trò · ẩn máy chủ AI với user · gates C3→C8": mã mời `max_uses` (0 = vô hạn, 1–10000) + `expires_at` theo phút/giờ, cấp cho cả admin lẫn worker · `PATCH /users/{id}/role` (admin-unlock, trần 5, epoch-revoke) · Settings ẩn máy chủ AI khỏi user thường · sửa tràn layout 320px · đóng nốt gate motion/navigation/polish · web bỏ service worker + cho phép zoom · `db_backup.sh` chống path lạ và backup hỏng · env-tunable `DB_WRITE_SLOTS` — pytest 481/481 · flutter 297/297 · parity 3.13 480+1skip · analyze 0 · battery D0→D16 CLEAN · web release ✓.

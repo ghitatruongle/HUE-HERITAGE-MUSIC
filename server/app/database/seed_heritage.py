@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import math
@@ -6,6 +7,8 @@ import wave
 from pathlib import Path
 from .session import init_db, SessionLocal
 from . import crud
+from .models import HeritageItem
+from .seed_data_ghm_v1_preview import GHM_V1_PREVIEW_CATALOG
 from ..services import heritage_service
 from ..storage import manager
 
@@ -20,6 +23,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "đàn tranh, đàn nguyệt, đàn nhị, đàn bầu, song loan",
         "bpm": 52.0,
+        "youtube_url": "https://www.youtube.com/watch?v=gpIX94R68yc",
         "lyrics": "[Intro]\nSông Hương nọ khác chi tấm can tràng lai láng,\nKhi thì mờ mịt như màn sương buổi sáng,\nKhi thì tỏ rạng dưới những áng mây chiều,\nKhi thì lờ đờ dưới vầng nguyệt trong veo.\n\n[Verse 1]\nAnh ơi, đây bạc thiếp, đó vàng gieo,\nKhiến chi anh nhớ tưởng đến mái chèo năm xưa.\n\n[Verse 2]\nYêu nhau đành chịu, xa nhau bởi vì đâu?\nLệ tình chan chứa vò võ canh thâu,\nChảy lòng như lửa thêm dầu,\nNghĩa tương giao trăm năm coi như buổi ban đầu.",
     },
     "bai_002.mp3": {
@@ -29,6 +33,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "chày cối gỗ, sanh tiền, mõ tre, đàn tranh, đàn nguyệt, đàn nhị, trống bản",
         "bpm": 100.0,
+        "youtube_url": "https://www.youtube.com/watch?v=Qy2g7vVBRjg",
         "lyrics": "[Verse 1]\nBước tới nơi đây cầm chày giã gạo,\nTôi xin chào lê, chào lựu, chào kẻ cựu người tân.\nTrước tiên, tôi xin chào anh chị nông dân,\nKẻ xa xôi tôi chào trước, kẻ gần sau tôi sẽ chào.\nMở lời em chào nam, chào bắc,\nChào người ngang vai, chào người quân tử,\nChào gái thuyền quyên trong họ ngoài làng.",
     },
     "bai_003.mp3": {
@@ -38,6 +43,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "sáo trúc, đàn tranh, đàn bầu, đàn nhị, đàn nguyệt, trống cơm, song loan",
         "bpm": 95.0,
+        "youtube_url": "https://www.youtube.com/watch?v=O0xj-JKFaag",
         "lyrics": "[Verse 1]\nMột thương tóc xõa ngang vai,\nHai thương đi đứng vẻ người có duyên.\n\n[Verse 2]\nBa thương ăn nói dịu hiền,\nBốn thương mơ mộng mắt huyền thêm xinh.\n\n[Verse 3]\nNăm thương dáng điệu thanh thanh,\nSáu thương nón Huế những vành nên thơ.\n\n[Verse 4]\nBảy thương những phút mong chờ,\nTám thương bến đợi Hương Giang hữu tình.\n\n[Verse 5]\nChín thương em bước nhẹ nhàng,\nMười thương tà áo dịu dàng bay xa.",
     },
     "bai_004.mp3": {
@@ -47,6 +53,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "trống cái, đàn nhị, mõ tre, đàn tranh, trống con",
         "bpm": 115.0,
+        "youtube_url": "https://www.youtube.com/watch?v=vrgMnha5gDU",
         "lyrics": "[Verse 1]\nNgựa ô ơi ngựa ô,\nCám cảnh dưới hồ bắt lên mà thắng.\nTính tang lông căng xinh, tính tang lông căng xinh.\nThiếp đưa chàng chinh lại về dinh,\nThiếp đưa chàng chinh lại về dinh.\n\n[Verse 2]\nNgựa ô ơi ngựa ô,\nEm sắm kiệu vàng em ra cửa Bắc,\nHồ lục làng trong ghép bộ để rước tình thăng.\nTính tang lông căng xinh, tính tang lông căng xinh.\nThiếp đưa chàng chinh lại về dinh,\nThiếp đưa chàng chinh lại về dinh.",
     },
     "bai_005.mp3": {
@@ -56,6 +63,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "đàn tranh, đàn nhị, sáo trúc, sinh tiền, trống cơm, đàn bầu",
         "bpm": 90.0,
+        "youtube_url": "https://www.youtube.com/watch?v=22Q42rp6j70",
         "lyrics": "[Verse 1]\nNón nhà bài thơ, nón xinh em tặng cho chàng,\nĐể làm kỷ niệm những ngày qua đò.\n\n[Verse 2]\nQuê em từ thuở bao giờ,\nGái Nam giao dệt lụa tơ, nón nhà bài thơ.\nNón nghiêng nghiêng chẳng nón ai,\nLá ơi lá úp thêm mềm.\n\n[Chorus]\nHồ tang hồ tang tình tang, gái Huế nhà hồ tang tình tang.\nGái Huế nhà hồ tang tình tang, tình tang hồ tang tình tang.",
     },
     "bai_006.mp3": {
@@ -65,6 +73,7 @@ DEFAULT_CATALOG = {
         "artist": "Ưng Bình Thúc Giạ Thị",
         "instruments": "đàn tranh, đàn nhị, đàn nguyệt, song loan, phách",
         "bpm": 50.0,
+        "youtube_url": "https://www.youtube.com/watch?v=EQfv1-i1X4s",
         "lyrics": "[Verse 1]\nSông Ngân Hà bao nhiêu nước,\nChim Ô Thước bắc cầu.\nSông dẫu cạn hãy sâu,\nAi xui lòng chẳng nài công phu trông mấy vạn niên thu.\n\n[Verse 2]\nĐêm Thất Tịch duyên định từ lâu,\nGhi lời hẹn với nhau,\nQua nhịp cầu Chức Nữ với Khiên Ngưu cho tỏ dạ vài câu.\n\n[Verse 3]\nCâu ly biệt ai biệt lòng ai,\nAi nhìn mặt không sai.\nMột năm ròng có một bữa mà thôi cho gặp gỡ lại vui.",
     },
     "bai_007.mp3": {
@@ -74,6 +83,7 @@ DEFAULT_CATALOG = {
         "artist": "Nghệ nhân dân gian Huế",
         "instruments": "chày gỗ, song lang, đàn tranh, đàn nguyệt, đàn nhị, sáo trúc, trống chiến",
         "bpm": 118.0,
+        "youtube_url": "https://www.youtube.com/watch?v=Qy2g7vVBRjg",
         "lyrics": "[Verse 1]\nGiữa chừ viên cỏ điêu la,\nLà có dân quê giã gạo.\nHay đâu có thiếp có chàng,\nUyên ương quân tử đối đàm gặp nhau.\n\n[Verse 2]\nChừ phen đây không có dây tơ Ba Nguyệt,\nXe duyên xe nợ không biết tính làm sao.\nThuyền quyên mới gặp anh hào,\nMột đôi câu nhân nghĩa ta hạp nhau trao gửi.",
     },
     "inst_001.mp3": {
@@ -284,7 +294,10 @@ def seed():
                     sha = manager.sha256_bytes(audio_bytes)
                     existing = crud.get_by_sha(db, sha)
 
-                    ext_meta = MUSICOLOGY_EXTENSIONS.get(audio_name, {})
+                    ext_meta = dict(MUSICOLOGY_EXTENSIONS.get(audio_name, {}))
+                    yt_fallback = DEFAULT_CATALOG.get(audio_name, {}).get("youtube_url", "")
+                    if yt_fallback and (existing is None or not (getattr(existing, "youtube_url", "") or "").strip()):
+                        ext_meta["youtube_url"] = yt_fallback
                     title = entry.get("title", audio_path.stem)
                     item_type = entry.get("type", "Ca Huế")
                     artist = entry.get("artist", "Nghệ nhân dân gian Huế")
@@ -315,12 +328,12 @@ def seed():
                         if created:
                             seeded_count += 1
                     else:
-                        crud.update_item_metadata(db, existing.id, **merged_meta)
+                        crud.update_item_metadata(db, existing.id, type=item_type, **merged_meta)
                         updated_count += 1
         else:
             sample_audio = make_placeholder_wav()
             for filename, default_info in DEFAULT_CATALOG.items():
-                ext_meta = MUSICOLOGY_EXTENSIONS.get(filename, {})
+                ext_meta = dict(MUSICOLOGY_EXTENSIONS.get(filename, {}))
                 title = default_info.get("title", filename)
                 item_type = default_info.get("type", "Ca Huế")
                 artist = default_info.get("artist", "Nghệ nhân dân gian Huế")
@@ -328,6 +341,9 @@ def seed():
                 existing_items = crud.list_items(db, q=title, limit=10)
                 matched = [i for i in existing_items if i.title == title]
                 existing = matched[0] if matched else None
+                yt_fallback = default_info.get("youtube_url", "")
+                if yt_fallback and (existing is None or not (getattr(existing, "youtube_url", "") or "").strip()):
+                    ext_meta["youtube_url"] = yt_fallback
 
                 merged_meta = {
                     "genre": default_info.get("genre", ""),
@@ -355,12 +371,67 @@ def seed():
                     if created:
                         seeded_count += 1
                 else:
-                    crud.update_item_metadata(db, existing.id, **merged_meta)
+                    crud.update_item_metadata(db, existing.id, type=item_type, **merged_meta)
                     updated_count += 1
+
+        ghm_created, ghm_updated = sync_ghm_v1_preview_catalog(db)
+        seeded_count += ghm_created
+        updated_count += ghm_updated
 
         print(f"Seeding completed: {seeded_count} newly created, {updated_count} updated.")
     finally:
         db.close()
+
+
+def sync_ghm_v1_preview_catalog(db) -> tuple[int, int]:
+    if not crud.get_system_setting(db, "heritage_audio_public", ""):
+        crud.set_system_setting(db, "heritage_audio_public", "false")
+    created_count = 0
+    updated_count = 0
+    for entry in GHM_V1_PREVIEW_CATALOG:
+        seed_sha = hashlib.sha256(f"ghm_v1_preview:{entry['seed_key']}".encode("utf-8")).hexdigest()
+        existing = crud.get_by_sha(db, seed_sha)
+        if existing is None:
+            candidates = entry.get("match_titles") or [entry["title"]]
+            existing = db.query(HeritageItem).filter(HeritageItem.title.in_(candidates)).first()
+        meta = {
+            "type": entry["type"],
+            "genre": entry.get("genre", ""),
+            "artist": entry.get("artist", "Nghệ nhân dân gian Huế"),
+            "location": "Huế",
+            "source": "GHM V1 Preview",
+            "license": "Phi thương mại / Nghiên cứu",
+            "instruments": entry.get("instruments", ""),
+            "tonal": entry.get("tonal", ""),
+            "mode_system": entry.get("mode_system", ""),
+            "description": entry.get("description", ""),
+            "notes": entry.get("notes", ""),
+            "lyrics": entry.get("lyrics", ""),
+            "lyrics_with_ornaments": entry.get("lyrics_with_ornaments", ""),
+            "is_instrumental": bool(entry.get("is_instrumental", False)),
+            "featured_in_creation": bool(entry.get("featured_in_creation", True)),
+        }
+        if existing is not None:
+            update_fields = dict(meta)
+            if not (getattr(existing, "youtube_url", "") or "").strip() and entry.get("youtube_url"):
+                update_fields["youtube_url"] = entry["youtube_url"]
+            crud.update_item_metadata(db, existing.id, **update_fields)
+            updated_count += 1
+        else:
+            crud.create_item(
+                db,
+                title=entry["title"],
+                type=entry["type"],
+                sha256=seed_sha,
+                filename="",
+                size=0,
+                artist=entry.get("artist", "Nghệ nhân dân gian Huế"),
+                visibility="public",
+                youtube_url=entry.get("youtube_url", ""),
+                **{k: v for k, v in meta.items() if k not in ("type", "artist")},
+            )
+            created_count += 1
+    return created_count, updated_count
 
 
 if __name__ == "__main__":

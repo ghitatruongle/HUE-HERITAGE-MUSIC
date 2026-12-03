@@ -371,6 +371,11 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(LoginScreen), findsOneWidget);
+    expect(find.byType(HomeScreen), findsNothing);
+
+    await tester.tap(find.text(s.authGuestBtn));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.byType(LoginScreen), findsNothing);
     expect(find.byIcon(HueIcons.adminPanel), findsNothing);

@@ -24,6 +24,9 @@ class HeritageItem {
   final bool isInstrumental;
   final String audioBackingPath;
   final bool featuredInCreation;
+  final String youtubeUrl;
+  final String youtubeId;
+  final bool hasAudio;
   final double? bpm;
   final String sha256;
   final int size;
@@ -58,8 +61,34 @@ class HeritageItem {
     this.isInstrumental = false,
     this.audioBackingPath = '',
     this.featuredInCreation = true,
+    this.youtubeUrl = '',
+    this.youtubeId = '',
+    this.hasAudio = true,
     this.bpm,
   });
+
+  bool get hasYoutube => youtubeId.isNotEmpty || youtubeUrl.trim().isNotEmpty;
+
+  String get categoryBucket {
+    final combined = '$type $genre'.toLowerCase();
+    if (combined.contains('nhã nhạc') ||
+        combined.contains('nha nhac') ||
+        combined.contains('cung đình') ||
+        combined.contains('cung dinh')) {
+      return 'nhanhac';
+    }
+    if (isInstrumental ||
+        combined.contains('độc tấu') ||
+        combined.contains('doc tau') ||
+        combined.contains('hòa tấu') ||
+        combined.contains('hoa tau') ||
+        combined.contains('khí nhạc') ||
+        combined.contains('khi nhac') ||
+        combined.contains('nhạc cụ')) {
+      return 'khinhac';
+    }
+    return 'cahue';
+  }
 
   static bool _parseBool(dynamic v, {bool fallback = false}) {
     if (v == null) return fallback;
@@ -70,6 +99,12 @@ class HeritageItem {
   }
 
   factory HeritageItem.fromJson(Map<String, dynamic> json) {
+    final ytUrl = json['youtube_url']?.toString() ?? '';
+    final fn = json['filename']?.toString() ?? '';
+    final sz = (json['size'] as num?)?.toInt() ?? 0;
+    final hasLocal = json.containsKey('has_audio')
+        ? _parseBool(json['has_audio'], fallback: false)
+        : (fn.isNotEmpty || sz > 0 || ytUrl.isEmpty);
     return HeritageItem(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -96,9 +131,12 @@ class HeritageItem {
       isInstrumental: _parseBool(json['is_instrumental'], fallback: false),
       audioBackingPath: json['audio_backing_path']?.toString() ?? '',
       featuredInCreation: _parseBool(json['featured_in_creation'], fallback: true),
+      youtubeUrl: ytUrl,
+      youtubeId: json['youtube_id']?.toString() ?? '',
+      hasAudio: hasLocal,
       bpm: (json['bpm'] as num?)?.toDouble(),
       sha256: json['sha256']?.toString() ?? '',
-      size: (json['size'] as num?)?.toInt() ?? 0,
+      size: sz,
       createdAt: json['created_at']?.toString() ?? '',
     );
   }

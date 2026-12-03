@@ -18,6 +18,7 @@ import '../../models/restore_result.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/connectivity_guard.dart';
+import '../../services/feature_flags_provider.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
@@ -96,7 +97,14 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
   Future<List<HeritageItem>> _loadItems(String q) async {
     final epoch = ++_itemsEpoch;
     final dio = context.read<ServerConfig>().api.dio;
-    final list = (await HeritageApi(dio).list(q: q, limit: 200)).items;
+    final allowServerAudio = !kIsWeb &&
+        (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
+    final list = allowServerAudio
+        ? (await HeritageApi(dio).list(q: q, limit: 200))
+            .items
+            .where((it) => it.hasAudio)
+            .toList()
+        : <HeritageItem>[];
     if (mounted && epoch == _itemsEpoch) {
       setState(() {
         if (q.trim().isEmpty || _compareTracks.isEmpty) {
@@ -701,7 +709,13 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
                   ],
                 ),
                 const SizedBox(height: 10),
-                AudioPlayerBar(url: originalUrl, label: strings.originalAudio, dio: dio),
+                if (!kIsWeb && (FeatureFlagsProvider.maybeOf(context)?.heritageAudioPublic ?? true) && item.hasAudio)
+                  AudioPlayerBar(url: originalUrl, label: strings.originalAudio, dio: dio)
+                else
+                  Text(
+                    strings.youtubeNoAudioYet,
+                    style: TextStyle(fontSize: AppFontSize.sm, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  ),
               ],
             ),
           ),

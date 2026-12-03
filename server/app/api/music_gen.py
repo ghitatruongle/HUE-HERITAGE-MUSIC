@@ -17,7 +17,7 @@ from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 from ..config import settings
 from ..database.session import get_db
 from ..database import crud
-from ..services import generator_service, heritage_service
+from ..services import feature_flags, generator_service, heritage_service
 from ..storage import manager
 from ..audio_access import require_audio_access, sha_access_scope, sha_viewable, sign_path, HERITAGE_AUDIO_RE
 from .auth import require_user, resolve_bearer_user
@@ -79,6 +79,8 @@ def issue_play_url(
         item = crud.get_item(db, m.group(1) if m else sm.group(1))
         if item is None or not crud.can_view_item(item, viewer):
             raise HTTPException(status_code=404, detail="not found")
+        if m and not feature_flags.is_heritage_audio_public(db):
+            raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
         scope = f"vis:{getattr(item, 'visibility', None) or 'public'}"
     for prefix in ("/api/music/midi/", "/api/music/musicxml/", "/api/music/restored/"):
         if cleaned.startswith(prefix):
@@ -158,6 +160,7 @@ def generate(
     mood: str = "",
     vocal: str = "",
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
     if not prompt.strip():
         raise HTTPException(status_code=400, detail="empty prompt")
@@ -182,6 +185,7 @@ def cover(
     vocal: str = "",
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
     if not heritage_id.strip() or not style.strip():
         raise HTTPException(status_code=400, detail="missing params")
@@ -221,6 +225,7 @@ def sing_original(
     seed: int = 0,
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
     if not heritage_id.strip():
         raise HTTPException(status_code=400, detail="missing heritage_id")
@@ -267,6 +272,7 @@ def sing_new_lyrics(
     body: Optional[SingNewLyricsBody] = Body(default=None),
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
     if body is not None and body.new_lyrics.strip():
         new_lyrics = body.new_lyrics
