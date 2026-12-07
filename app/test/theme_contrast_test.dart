@@ -424,23 +424,26 @@ void main() {
     }
   });
 
-  testWidgets('FeatureHeader subtitle dùng alpha >= 0.88 đạt 4.5 trên light gradient', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.lightTheme,
-        home: const Scaffold(
-          body: FeatureHeader(
-            title: 'Tiêu đề',
-            subtitle: 'Phụ đề ngắn',
-            icon: HueIcons.musicNote,
+  testWidgets('FeatureHeader title/subtitle đạt WCAG AA 4.5 trên surface cả 2 theme', (tester) async {
+    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+      final tag = theme.brightness == Brightness.dark ? 'dark' : 'light';
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey('fh-$tag'),
+          theme: theme,
+          home: const Scaffold(
+            body: FeatureHeader(
+              title: 'Tiêu đề',
+              subtitle: 'Phụ đề ngắn',
+              icon: HueIcons.musicNote,
+            ),
           ),
         ),
-      ),
-    );
-    final sub = tester.widget<Text>(find.text('Phụ đề ngắn'));
-    final fg = sub.style!.color!;
-    for (final stop in AppTheme.brandGradientColorsLight) {
-      expectAA(Color.alphaBlend(fg, stop), stop, 4.5, 'FeatureHeader subtitle on ${stop.toARGB32()}');
+      );
+      final title = tester.widget<Text>(find.text('Tiêu đề'));
+      final sub = tester.widget<Text>(find.text('Phụ đề ngắn'));
+      expectAA(title.style!.color!, theme.colorScheme.surface, 4.5, 'FeatureHeader title on $tag surface');
+      expectAA(sub.style!.color!, theme.colorScheme.surface, 4.5, 'FeatureHeader subtitle on $tag surface');
     }
   });
 

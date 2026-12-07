@@ -22,7 +22,6 @@ import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
-import '../../widgets/heritage_motif.dart';
 import '../../widgets/heritage_youtube_dialog.dart';
 import '../../widgets/error_panel.dart';
 import '../../widgets/skeleton_loader.dart';
@@ -124,10 +123,6 @@ class _AdminScreenState extends State<AdminScreen> with TickerProviderStateMixin
       appBar: AppBar(
         title: Text(strings.adminTitle),
         automaticallyImplyLeading: false,
-        flexibleSpace: HeritageMotif(
-          color: Theme.of(context).colorScheme.primary,
-          opacity: 0.06,
-        ),
       ),
       body: Column(
         children: [

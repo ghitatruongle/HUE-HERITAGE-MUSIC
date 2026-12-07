@@ -10,7 +10,7 @@ class HueIcons {
   static const IconData arrowForwardIos = Icons.arrow_forward_ios;
   static const IconData arrowUpward = Icons.arrow_upward_outlined;
   static const IconData audioFile = Icons.audio_file;
-  static const IconData autoAwesome = Icons.auto_awesome_outlined;
+  static const IconData autoAwesome = Icons.queue_music_outlined;
   static const IconData autoFixHigh = Icons.auto_fix_high;
   static const IconData block = Icons.block_outlined;
   static const IconData brightness = Icons.brightness_6_outlined;
@@ -22,6 +22,7 @@ class HueIcons {
   static const IconData cleaningServices = Icons.cleaning_services_outlined;
   static const IconData close = Icons.close_outlined;
   static const IconData compareArrows = Icons.compare_arrows_outlined;
+  static const IconData computer = Icons.computer_outlined;
   static const IconData confirmationNumber = Icons.confirmation_number_outlined;
   static const IconData contentCut = Icons.content_cut_outlined;
   static const IconData copy = Icons.copy_outlined;
@@ -29,6 +30,7 @@ class HueIcons {
   static const IconData delete = Icons.delete_outlined;
   static const IconData deleteSweep = Icons.delete_sweep_outlined;
   static const IconData dns = Icons.dns_outlined;
+  static const IconData download = Icons.download_outlined;
   static const IconData draw = Icons.draw_outlined;
   static const IconData engineering = Icons.engineering_outlined;
   static const IconData edit = Icons.edit_outlined;
@@ -57,6 +59,7 @@ class HueIcons {
   static const IconData login = Icons.login_outlined;
   static const IconData logout = Icons.logout_outlined;
   static const IconData manageAccounts = Icons.manage_accounts_outlined;
+  static const IconData memory = Icons.memory_outlined;
   static const IconData menu = Icons.menu;
   static const IconData menuBook = Icons.menu_book_outlined;
   static const IconData menuOpen = Icons.menu_open;
@@ -110,7 +113,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.arrowForwardIos: 'Tiếp theo',
   HueIcons.arrowUpward: 'Lên trên',
   HueIcons.audioFile: 'Tệp âm thanh',
-  HueIcons.autoAwesome: 'Tạo mới',
+  HueIcons.autoAwesome: 'Sáng tác',
   HueIcons.autoFixHigh: 'Tự chỉnh',
   HueIcons.block: 'Chặn',
   HueIcons.brightness: 'Độ sáng',
@@ -122,6 +125,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.cleaningServices: 'Dọn dẹp',
   HueIcons.close: 'Đóng',
   HueIcons.compareArrows: 'So sánh',
+  HueIcons.computer: 'Thiết bị',
   HueIcons.confirmationNumber: 'Phiếu',
   HueIcons.contentCut: 'Cắt',
   HueIcons.copy: 'Sao chép',
@@ -129,6 +133,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.delete: 'Xóa',
   HueIcons.deleteSweep: 'Xóa sạch',
   HueIcons.dns: 'Máy chủ',
+  HueIcons.download: 'Tải xuống',
   HueIcons.draw: 'Vẽ',
   HueIcons.engineering: 'Cộng tác viên',
   HueIcons.edit: 'Sửa',
@@ -157,6 +162,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.login: 'Đăng nhập',
   HueIcons.logout: 'Đăng xuất',
   HueIcons.manageAccounts: 'Quản lý tài khoản',
+  HueIcons.memory: 'Phần cứng',
   HueIcons.menu: 'Menu',
   HueIcons.menuBook: 'Hướng dẫn',
   HueIcons.menuOpen: 'Mở menu',

@@ -253,10 +253,8 @@ void main() {
     final bannerIcon = tester.widget<Icon>(
       find.byWidgetPredicate((w) => w is Icon && w.icon == HueIcons.autoAwesome),
     );
-    expect(bannerIcon.color, AppTheme.gradientAccentGold);
-    for (final stop in AppTheme.brandGradientColorsLight) {
-      expect(_contrast(bannerIcon.color!, stop) >= 4.5, isTrue);
-    }
+    expect(bannerIcon.color, AppTheme.lightTheme.colorScheme.onPrimaryContainer);
+    expect(_contrast(bannerIcon.color!, AppTheme.lightTheme.colorScheme.primaryContainer) >= 4.5, isTrue);
 
     final ornamentFinder = find.text(const AppStrings('vi').creationModeOrnamented);
     expect(ornamentFinder, findsOneWidget);
@@ -364,10 +362,8 @@ void main() {
     final headerIcon = tester.widget<Icon>(
       find.descendant(of: find.byType(FeatureHeader), matching: find.byType(Icon)).first,
     );
-    expect(headerIcon.color, AppTheme.gradientAccentGold);
-    for (final stop in AppTheme.brandGradientColorsLight) {
-      expect(_contrast(headerIcon.color!, stop) >= 4.5, isTrue);
-    }
+    expect(headerIcon.color, AppTheme.lightTheme.colorScheme.onPrimaryContainer);
+    expect(_contrast(headerIcon.color!, AppTheme.lightTheme.colorScheme.primaryContainer) >= 4.5, isTrue);
 
     await tester.pumpWidget(
       _appShell(

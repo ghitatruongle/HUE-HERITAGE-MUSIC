@@ -147,7 +147,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
           width: _isSidebarCollapsed ? 72 : 250,
           decoration: BoxDecoration(
             color: sidebarBg,
-            border: Border(right: BorderSide(color: borderColor, width: 1.5)),
+            border: Border(right: BorderSide(color: borderColor, width: 1)),
           ),
           child: Column(
             children: [
@@ -169,15 +169,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                             width: 36,
                             height: 36,
                             decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [AppTheme.primaryPurple, AppTheme.primaryPurpleLight],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
+                              color: Theme.of(context).colorScheme.surface,
                               borderRadius: BorderRadius.circular(AppRadius.md),
-                              border: Border.all(color: AppTheme.imperialGold.withValues(alpha: 0.85), width: 1.2),
+                              border: Border.all(color: borderColor, width: 1),
                             ),
-                            child: const AppLogo(size: 36, borderRadius: 10, iconSize: 20, iconColor: Colors.white),
+                            child: AppLogo(size: 36, borderRadius: 12, iconSize: 20, iconColor: Theme.of(context).colorScheme.primary),
                           ),
                         ],
                       )
@@ -187,22 +183,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                             width: 40,
                             height: 40,
                             decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [AppTheme.primaryPurple, AppTheme.primaryPurpleLight],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
+                              color: Theme.of(context).colorScheme.surface,
                               borderRadius: BorderRadius.circular(AppRadius.md),
-                              border: Border.all(color: AppTheme.imperialGold.withValues(alpha: 0.85), width: 1.3),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: AppTheme.primaryPurple.withValues(alpha: 0.3),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
+                              border: Border.all(color: borderColor, width: 1),
                             ),
-                            child: const AppLogo(size: 40, iconSize: 22, iconColor: Colors.white),
+                            child: AppLogo(size: 40, borderRadius: 12, iconSize: 22, iconColor: Theme.of(context).colorScheme.primary),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -366,7 +351,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
           preferBelow: false,
           child: Material(
             color: isSelected
-                ? AppTheme.primaryPurple.withValues(alpha: isDark ? 0.3 : 0.15)
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.18 : 0.10)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.md),
             child: InkWell(
@@ -405,7 +390,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
         selected: isSelected,
         child: Material(
           color: isSelected
-              ? AppTheme.primaryPurple.withValues(alpha: isDark ? 0.25 : 0.15)
+              ? Theme.of(context).colorScheme.primary.withValues(alpha: isDark ? 0.16 : 0.10)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: InkWell(

@@ -17,11 +17,14 @@ import '../../services/connectivity_guard.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
+import '../../services/music_backend/music_generation_backend.dart';
+import '../../services/music_backend/remote_server_music_backend.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/error_panel.dart';
+import '../../widgets/feature_header.dart';
 import '../../widgets/heritage_motif.dart';
 import '../../widgets/hue_button.dart';
 import '../../widgets/hue_chip.dart';
@@ -115,13 +118,22 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     _loadInitialData();
   }
 
+  MusicGenerationBackend _backend(ServerConfig server) {
+    return RemoteServerMusicBackend.fromDio(
+      server.api.dio,
+      serverConfigured: server.hasServer,
+    );
+  }
+
   Future<void> _loadInitialData() async {
     final epoch = ++_loadEpoch;
-    final dio = context.read<ServerConfig>().api.dio;
+    final server = context.read<ServerConfig>();
+    final dio = server.api.dio;
+    final backend = _backend(server);
     final musicApi = MusicApi(dio);
 
     try {
-      final models = await musicApi.models();
+      final models = await backend.listAdapters();
       final seenLora = <String>{};
       final uniqueLoras = models.where((l) => seenLora.add(l.name)).toList();
       if (mounted && epoch == _loadEpoch) {
@@ -189,7 +201,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _runSingOriginal() async {
     if (_busyTab1 || _selectedTune == null) return;
     final strings = context.read<LocaleProvider>().strings;
-    final dio = context.read<ServerConfig>().api.dio;
+    final backend = _backend(context.read<ServerConfig>());
     final history = context.read<HistoryService>();
     if (!mounted) return;
     _cancelTabWatcher(true);
@@ -205,7 +217,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         if (mounted) setState(() => _errorTab1 = strings.offlineMessage);
         return;
       }
-      final task = await MusicApi(dio).singOriginal(
+      final task = await backend.singOriginal(
         heritageId: _selectedTune!.id,
         vocal: _vocalTab1,
         tempo: _tempoTab1,
@@ -245,7 +257,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _runSingNewLyrics() async {
     if (_busyTab2 || _selectedTune == null) return;
     final strings = context.read<LocaleProvider>().strings;
-    final dio = context.read<ServerConfig>().api.dio;
+    final backend = _backend(context.read<ServerConfig>());
     final history = context.read<HistoryService>();
     if (!mounted) return;
     final lyrics = _customLyricsCtrl.text.trim();
@@ -267,7 +279,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         if (mounted) setState(() => _errorTab2 = strings.offlineMessage);
         return;
       }
-      final task = await MusicApi(dio).singNewLyrics(
+      final task = await backend.singNewLyrics(
         heritageId: _selectedTune!.id,
         newLyrics: lyrics,
         vocal: _vocalTab2,
@@ -324,7 +336,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     if (!kIsWeb) {
       var reachedTerminal = false;
       try {
-        final dio = context.read<ServerConfig>().api.dio;
+        final backend = _backend(context.read<ServerConfig>());
         final history = context.read<HistoryService>();
         if (!isCurrent()) return;
         setState(() {
@@ -335,7 +347,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           }
         });
         final done = Completer<void>();
-        final sub = MusicApi(dio).taskEvents(id).listen(
+        final sub = backend.watchTask(id).listen(
           (t) {
             if (!isCurrent()) {
               if (!done.isCompleted) done.complete();
@@ -403,9 +415,9 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     while (isCurrent() && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(seconds: 2));
       if (!mounted || !isCurrent()) return;
-      final dio = context.read<ServerConfig>().api.dio;
+      final backend = _backend(context.read<ServerConfig>());
       try {
-        final t = await MusicApi(dio).task(id);
+        final t = await backend.getTask(id);
         if (!isCurrent()) return;
         consecutiveFailures = 0;
         setState(() {
@@ -474,10 +486,10 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _cancelTask(String id) async {
     if (_cancellingIds.contains(id)) return;
     setState(() => _cancellingIds.add(id));
-    final dio = context.read<ServerConfig>().api.dio;
+    final backend = _backend(context.read<ServerConfig>());
     final history = context.read<HistoryService>();
     try {
-      final t = await MusicApi(dio).cancelTask(id);
+      final t = await backend.cancelTask(id);
       await history.updateStatus(id, t.status);
       if (mounted) {
         setState(() {
@@ -609,65 +621,10 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   Widget _buildHeaderBanner(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
-    return RepaintBoundary(
-      child: Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-      decoration: BoxDecoration(
-        gradient: AppTheme.brandGradientOf(context),
-        border: Border(
-          bottom: BorderSide(color: AppTheme.imperialGold.withValues(alpha: 0.2), width: 1),
-        ),
-      ),
-      child: HeritageMotif(
-        color: Colors.white,
-        opacity: 0.09,
-        radius: 0,
-        child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.sm),
-            decoration: BoxDecoration(
-              color: AppTheme.gradientAccentGold.withAlpha(40),
-              shape: BoxShape.circle,
-              border: Border.all(color: AppTheme.gradientAccentGold, width: 1.2),
-            ),
-            child: const HueIcon(
-              HueIcons.autoAwesome,
-              color: AppTheme.gradientAccentGold,
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  strings.navCreation,
-                  style: const TextStyle(
-                    fontSize: AppFontSize.heading,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.3,
-                    color: Colors.white,
-                    fontFamily: AppTheme.displayFontFamily,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  strings.creationBannerSubtitle,
-                  style: TextStyle(
-                    fontSize: AppFontSize.sm,
-                    color: Colors.white.withValues(alpha: 0.88),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-        ),
-      ),
-      ),
+    return FeatureHeader(
+      title: strings.navCreation,
+      subtitle: strings.creationBannerSubtitle,
+      icon: HueIcons.autoAwesome,
     );
   }
 
@@ -999,7 +956,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     return Container(
       padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
-        color: _surfaceVariant,
+        color: _surface,
         borderRadius: BorderRadius.circular(AppRadius.md),
         border: Border.all(color: _outline),
       ),
@@ -1064,7 +1021,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             width: double.infinity,
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
-              color: _surfaceVariant,
+              color: AppTheme.lyricsSurface(context),
               borderRadius: BorderRadius.circular(AppRadius.sm),
             ),
             child: SelectableText(

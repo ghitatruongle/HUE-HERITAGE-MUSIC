@@ -15,6 +15,7 @@ import 'services/auth_service.dart';
 import 'services/crash_log.dart';
 import 'services/feature_flags_provider.dart';
 import 'services/history_service.dart';
+import 'services/linux_audio_init.dart';
 import 'services/locale_provider.dart';
 import 'services/server_config.dart';
 import 'services/session_media.dart';
@@ -22,6 +23,7 @@ import 'services/theme_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  initLinuxAudioIfNeeded();
   FlutterError.onError = (details) {
     FlutterError.presentError(details);
     unawaited(CrashLog.write('${details.exceptionAsString()}\n${details.stack ?? ''}'));

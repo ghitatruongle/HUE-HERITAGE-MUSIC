@@ -6,6 +6,7 @@ import '../../api/endpoints/auth_endpoints.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/local_ai/hardware_probe_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
 import '../../services/theme_provider.dart';
@@ -17,7 +18,10 @@ import '../../widgets/storage_quota_card.dart';
 import '../../widgets/hue_icons.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final Future<HardwareProbeResult> Function()? probeOverride;
+  final bool? isDesktopOverride;
+
+  const SettingsScreen({super.key, this.probeOverride, this.isDesktopOverride});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -25,6 +29,10 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _avatarBusy = false;
+  HardwareProbeResult? _hardwareProbe;
+  bool _probingHardware = false;
+
+  bool get _showLocalAiBeta => widget.isDesktopOverride ?? HardwareProbeService.isDesktopSupported;
 
   @override
   void initState() {
@@ -36,7 +44,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (auth.isLoggedIn && config.hasServer) {
         auth.validateSession(config.baseUrl);
       }
+      if (_showLocalAiBeta && (widget.probeOverride != null || HardwareProbeService.shouldAutoProbe)) {
+        _runHardwareProbe();
+      }
     });
+  }
+
+  Future<void> _runHardwareProbe() async {
+    if (_probingHardware) return;
+    setState(() => _probingHardware = true);
+    try {
+      final res = await (widget.probeOverride ?? HardwareProbeService.probe)();
+      if (mounted) {
+        setState(() => _hardwareProbe = res);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _probingHardware = false);
+      }
+    }
   }
 
   @override
@@ -140,6 +167,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (auth.isLoggedIn && auth.isStaff) ...[
           const SizedBox(height: 20),
           _buildServerSection(context, strings),
+        ],
+        if (_showLocalAiBeta) ...[
+          const SizedBox(height: 20),
+          _buildLocalAiBetaSection(context, strings),
         ],
         if (auth.isLoggedIn && auth.storageUsedBytes != null) ...[
           const SizedBox(height: 20),
@@ -308,6 +339,164 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() => _avatarBusy = false);
       }
     }
+  }
+
+  Color _tierStatusColor(BuildContext context, LocalAiTier tier) {
+    return switch (tier) {
+      LocalAiTier.optimal => AppTheme.statusReadable(context, AppStatusKind.success),
+      LocalAiTier.minimum => AppTheme.statusReadable(context, AppStatusKind.info),
+      LocalAiTier.cpuSlow => AppTheme.statusReadable(context, AppStatusKind.warning),
+      LocalAiTier.unsupported => AppTheme.statusReadable(context, AppStatusKind.danger),
+    };
+  }
+
+  String _tierText(dynamic strings, LocalAiTier tier) {
+    return switch (tier) {
+      LocalAiTier.optimal => strings.localAiTierOptimal,
+      LocalAiTier.minimum => strings.localAiTierMinimum,
+      LocalAiTier.cpuSlow => strings.localAiTierCpuSlow,
+      LocalAiTier.unsupported => strings.localAiTierUnsupported,
+    };
+  }
+
+  Widget _buildLocalAiBetaSection(BuildContext context, dynamic strings) {
+    final scheme = Theme.of(context).colorScheme;
+    final probe = _hardwareProbe;
+    final gold = AppTheme.goldReadable(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionLabel(context, strings.localAiSectionTitle),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    HueIcon(HueIcons.computer, size: 20, color: scheme.primary),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        strings.localAiSectionTitle,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                      decoration: BoxDecoration(
+                        color: gold.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(AppRadius.xs),
+                        border: Border.all(color: gold, width: 0.8),
+                      ),
+                      child: Text(
+                        strings.localAiBetaBadge,
+                        style: TextStyle(
+                          color: gold,
+                          fontSize: AppFontSize.xs,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  strings.localAiBetaNotice,
+                  style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant),
+                ),
+                if (probe != null) ...[
+                  const SizedBox(height: AppSpacing.md),
+                  Builder(
+                    builder: (ctx) {
+                      final statusColor = _tierStatusColor(ctx, probe.tier);
+                      final gpuText = probe.gpuName.isNotEmpty
+                          ? (probe.vramGb != null && probe.vramGb! > 0
+                              ? '${probe.gpuName} (${probe.vramGb!.toStringAsFixed(1)} GB)'
+                              : probe.gpuName)
+                          : strings.localAiVramUnknown;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(color: statusColor.withValues(alpha: 0.45)),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                HueIcon(HueIcons.memory, size: 18, color: statusColor, decorative: true),
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: Text(
+                                    _tierText(strings, probe.tier),
+                                    style: TextStyle(
+                                      color: statusColor,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: AppFontSize.sm,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                          _infoRow(
+                            context,
+                            strings.localAiChipLabel,
+                            probe.cpuModel.isNotEmpty ? probe.cpuModel : probe.arch,
+                          ),
+                          _infoRow(context, strings.localAiGpuLabel, gpuText),
+                          _infoRow(
+                            context,
+                            strings.localAiRamLabel,
+                            '${probe.ramGb.toStringAsFixed(1)} GB',
+                          ),
+                          _infoRow(
+                            context,
+                            strings.localAiDiskLabel,
+                            '${probe.freeDiskGb.toStringAsFixed(1)} GB',
+                          ),
+                          if (probe.reasons.isNotEmpty) ...[
+                            const SizedBox(height: AppSpacing.xs),
+                            for (final code in probe.reasons)
+                              Padding(
+                                padding: const EdgeInsets.only(top: AppSpacing.xs),
+                                child: Text(
+                                  '- ${strings.localAiReasonLabel(code)}',
+                                  style: TextStyle(
+                                    fontSize: AppFontSize.xs,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.md),
+                HueButton(
+                  label: _probingHardware ? strings.localAiChecking : strings.localAiCheckHardwareBtn,
+                  icon: HueIcons.memory,
+                  variant: HueButtonVariant.gold,
+                  size: HueButtonSize.small,
+                  loading: _probingHardware,
+                  onPressed: _probingHardware ? null : _runHardwareProbe,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildServerSection(BuildContext context, dynamic strings) {

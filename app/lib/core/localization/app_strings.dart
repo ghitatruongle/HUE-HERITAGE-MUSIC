@@ -15,8 +15,8 @@ class AppStrings {
   String get authTitle => isVi ? 'Tài khoản' : 'Account';
   String get appTitle => isVi ? 'Di sản âm nhạc Huế' : 'Hue Heritage Music';
   String get appSubtitle => isVi
-      ? 'Nền tảng AI bảo tồn, truyền dạy và phát huy ca Huế, nhã nhạc cung đình và nhạc cụ truyền thống.'
-      : 'AI platform for preserving, teaching, and advancing Ca Hue, Court Music, and traditional instruments.';
+      ? 'Lưu giữ, luyện hát và sáng tác Ca Huế, Nhã nhạc cung đình cùng nhạc cụ truyền thống.'
+      : 'Preserve, practice, and compose Ca Hue, Royal Court Music, and traditional instruments.';
 
   String get featuresHeader => isVi ? 'Chức năng' : 'Features';
   String get settingsTitle => isVi ? 'Cài đặt' : 'Settings';
@@ -292,8 +292,8 @@ class AppStrings {
   String saveFileDialog(String name) => isVi ? 'Lưu $name' : 'Save $name';
 
   String get creationBannerSubtitle => isVi
-      ? 'Bảo tồn 100% lòng bản di sản — Thăng hoa sáng tạo lời ca mới'
-      : 'Preserving 100% of the heritage melody — soar with your new lyrics';
+      ? 'Gìn giữ lòng bản cổ truyền — sáng tạo lời ca mới theo điệu thức Huế'
+      : 'Preserving traditional melodies — composing new verses in Hue modes';
   String get creationTabOriginal => isVi ? 'Hát Nguyên Bản' : 'Sing Original';
   String get creationTabNewLyrics => isVi ? 'Sáng Tạo Lời Mới' : 'New Lyrics';
   String get creationPickTuneLabel => isVi ? 'Chọn Bài Bản Di Sản:' : 'Choose a Heritage Piece:';
@@ -305,10 +305,10 @@ class AppStrings {
   String get creationModeOrnamented => isVi ? 'Chế độ: Có luyến láy' : 'Mode: With ornaments';
   String get creationModePlain => isVi ? 'Chế độ: Lời thơ' : 'Mode: Plain verse';
   String get creationNoLyrics => isVi ? '[Không có lời ca]' : '[No lyrics]';
-  String get creationListenMaster => isVi ? '🎧 Nghe Bản Gốc Nghệ Nhân' : '🎧 Listen to the Artisan Original';
+  String get creationListenMaster => isVi ? 'Nghe Bản Gốc Nghệ Nhân' : 'Listen to the Artisan Original';
   String get creationCollapseMaster => isVi ? 'Thu gọn nghe bản gốc' : 'Collapse original player';
   String creationOriginalTrack(String title) => isVi ? 'Bản gốc: $title' : 'Original: $title';
-  String get creationAiRecreateTitle => isVi ? 'AI Tái Hiện Bài Bản Nguyên Gốc' : 'AI Recreation of the Original Piece';
+  String get creationAiRecreateTitle => isVi ? 'Tái hiện bài bản nguyên gốc' : 'Recreate Original Heritage Piece';
   String get creationVocalLabel => isVi ? 'Giọng hát' : 'Voice';
   String get creationTempoLabel => isVi ? 'Tốc độ' : 'Tempo';
   String get creationDurationLabel => isVi ? 'Thời lượng' : 'Duration';
@@ -316,8 +316,8 @@ class AppStrings {
   String get creationLoraModelLabel => isVi ? 'Mô hình LoRA' : 'LoRA model';
   String get creationLoraBaseDefault => isVi ? 'Mô hình nền mặc định' : 'Default base model';
   String get creationDefault => isVi ? 'Mặc định' : 'Default';
-  String get creationRunOriginalBtn => isVi ? '✨ Bắt Đầu AI Tái Hiện Nguyên Bản' : '✨ Start AI Original Recreation';
-  String get creationRunNewLyricsBtn => isVi ? '✨ AI Cất Giọng Hát Lời Mới' : '✨ AI Sings Your New Lyrics';
+  String get creationRunOriginalBtn => isVi ? 'Tái hiện nguyên bản' : 'Recreate Original Piece';
+  String get creationRunNewLyricsBtn => isVi ? 'Phối giọng hát lời mới' : 'Generate With New Lyrics';
   String get creationLyricsRequired => isVi ? 'Vui lòng nhập lời thơ hoặc sáng tác mới.' : 'Please enter new or original verses.';
   String get creationFallbackTuneTitle => isVi ? 'Bài bản di sản' : 'Heritage piece';
   String creationLockedMelody(String title) => isVi ? 'KHÓA 100% GIAI ĐIỆU LÒNG BẢN: $title' : 'MELODY 100% LOCKED: $title';
@@ -392,7 +392,7 @@ class AppStrings {
   String get commonOk => isVi ? 'Đồng ý' : 'OK';
   String get authTogglePassword => isVi ? 'Hiện/ẩn mật khẩu' : 'Show/hide password';
   String get versionLabel => isVi ? 'Phiên bản' : 'Version';
-  String get sidebarTagline => isVi ? 'AI Di sản âm nhạc' : 'AI Heritage Music';
+  String get sidebarTagline => isVi ? 'Di sản Âm nhạc Huế' : 'Hue Heritage Music';
   String get sheetDisclaimer => isVi
       ? 'Bản nhạc dự đoán tự động – cần nghệ nhân kiểm duyệt.'
       : 'Auto-predicted sheet music – needs artisan review.';
@@ -403,7 +403,46 @@ class AppStrings {
   String get taskBlockedNote => isVi
       ? 'Máy chủ AI đang tạm thời sẵn sàng chờ mô hình di sản. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.'
       : 'The AI server is waiting for the heritage music model to become ready. Please try again shortly or contact an administrator.';
-  String get taskAiGenerated => isVi ? 'TÁC PHẨM ĐƯỢC AI TẠO MỚI (AI_GENERATED)' : 'AI-GENERATED WORK (AI_GENERATED)';
+  String get taskAiGenerated => isVi ? 'BẢN PHỐI TẠO MỚI' : 'GENERATED RENDITION';
+  String get taskDownloadBtn => isVi ? 'Lưu âm thanh' : 'Save audio';
+  String get taskDownloading => isVi ? 'Đang lưu...' : 'Saving...';
+  String taskDownloadedFile(String name) => isVi ? 'Đã tải xuống $name' : 'Downloaded $name';
+  String taskSavedTo(String path) => isVi ? 'Đã lưu bản nhạc tại $path' : 'Saved audio to $path';
+  String taskShareDialog(String name) => isVi ? 'Đã mở hộp thoại lưu/chia sẻ cho $name' : 'Opened save/share dialog for $name';
+  String get taskSaveFailed => isVi ? 'Không lưu được tệp âm thanh.' : 'Could not save audio file.';
+  String get localAiSectionTitle => isVi ? 'Tạo nhạc trên máy (Beta)' : 'On-Device Music AI (Beta)';
+  String get localAiBetaBadge => 'BETA';
+  String get localAiBetaNotice => isVi
+      ? 'Tính năng đang ở giai đoạn Beta — chưa hỗ trợ chính thức, sẽ ra mắt đầy đủ ở phiên bản kế tiếp (Windows & macOS).'
+      : 'Beta preview — not officially supported yet; full support arrives in the next release (Windows & macOS).';
+  String get localAiCheckHardwareBtn => isVi ? 'Kiểm tra cấu hình máy' : 'Check hardware';
+  String get localAiChecking => isVi ? 'Đang kiểm tra phần cứng...' : 'Probing hardware...';
+  String get localAiChipLabel => isVi ? 'Vi xử lý' : 'Processor';
+  String get localAiGpuLabel => 'GPU';
+  String get localAiRamLabel => isVi ? 'RAM hệ thống' : 'System RAM';
+  String get localAiDiskLabel => isVi ? 'Ổ đĩa trống' : 'Free disk';
+  String get localAiVramUnknown => isVi ? 'Tự động nhận diện' : 'Auto-detected';
+  String get localAiTierOptimal => isVi
+      ? 'Đạt chuẩn tối ưu — Khuyên dùng gói Chuẩn (~3.5 GB)'
+      : 'Optimal ready — Recommended Q8_0 bundle (~3.5 GB)';
+  String get localAiTierMinimum => isVi
+      ? 'Đạt mức tối thiểu — Khuyên dùng gói Nhẹ (~2.5 GB)'
+      : 'Minimum ready — Recommended Q4_K_M bundle (~2.5 GB)';
+  String get localAiTierCpuSlow => isVi
+      ? 'Tương thích chậm — Chạy bằng CPU, khuyên dùng gói Nhẹ (~2.5 GB)'
+      : 'Slow compatibility — CPU fallback, Q4_K_M bundle (~2.5 GB)';
+  String get localAiTierUnsupported => isVi
+      ? 'Chưa đạt yêu cầu phần cứng tối thiểu'
+      : 'Does not meet minimum hardware requirements';
+  String localAiReasonLabel(String code) => switch (code) {
+        'low_ram' => isVi ? 'RAM dưới 8 GB' : 'Less than 8 GB RAM',
+        'low_disk' => isVi ? 'Dung lượng trống dưới 5 GB' : 'Less than 5 GB free disk space',
+        'apple_silicon' => isVi ? 'Apple Silicon (hỗ trợ Metal)' : 'Apple Silicon (Metal ready)',
+        'dedicated_gpu' => isVi ? 'Có GPU rời đạt mức VRAM khuyến nghị' : 'Dedicated GPU meets VRAM target',
+        'cpu_fallback' => isVi ? 'Chưa thấy GPU rời đủ VRAM — dự kiến chạy CPU' : 'No dedicated GPU with target VRAM — CPU fallback',
+        'non_desktop' => isVi ? 'Chỉ hỗ trợ trên máy tính Windows & macOS' : 'Available on Windows & macOS desktops only',
+        _ => code,
+      };
   String get taskFailedGeneric => isVi ? 'Tác vụ thất bại.' : 'Task failed.';
 
   String modulesCount(int n) => isVi ? '$n chức năng' : '$n modules';

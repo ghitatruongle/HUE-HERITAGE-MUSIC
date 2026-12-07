@@ -5,6 +5,7 @@ class MusicTask {
   final String reason;
   final String audioUrl;
   final String info;
+  final String localFilePath;
 
   MusicTask({
     required this.id,
@@ -13,6 +14,7 @@ class MusicTask {
     required this.reason,
     this.audioUrl = '',
     this.info = '',
+    this.localFilePath = '',
   });
 
   factory MusicTask.fromJson(Map<String, dynamic> json) {
@@ -23,6 +25,7 @@ class MusicTask {
       reason: (json['reason'] ?? json['error'])?.toString() ?? '',
       audioUrl: json['audio_url']?.toString() ?? '',
       info: json['info']?.toString() ?? '',
+      localFilePath: json['local_file_path']?.toString() ?? '',
     );
   }
 }

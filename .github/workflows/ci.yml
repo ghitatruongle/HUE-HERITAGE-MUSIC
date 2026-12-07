@@ -70,7 +70,7 @@ jobs:
     needs: [flutter, server]
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config libmpv-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

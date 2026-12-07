@@ -54,12 +54,12 @@ class _HeritagePatternPainter extends CustomPainter {
     final paint = Paint()
       ..color = color.withValues(alpha: opacity)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1;
+      ..strokeWidth = 0.9;
 
-    const waveWidth = 26.0;
-    const waveHeight = 11.0;
+    const waveWidth = 32.0;
+    const waveHeight = 8.0;
     final bottom = size.height - 4.0;
-    final upperWave = math.max(bottom - 12.0, size.height * 0.5);
+    final upperWave = math.max(bottom - 10.0, size.height * 0.65);
     for (final y in [bottom, upperWave]) {
       final path = Path();
       var x = -waveWidth / 2.0;
@@ -73,26 +73,6 @@ class _HeritagePatternPainter extends CustomPainter {
       }
       canvas.drawPath(path, paint);
     }
-
-    const cell = 46.0;
-    var row = 0;
-    for (double y = cell / 2; y < upperWave - cell / 2; y += cell) {
-      final dx = row.isEven ? 0.0 : cell / 2;
-      for (double x = cell / 2; x < size.width + cell; x += cell) {
-        _drawDiamond(canvas, Offset(x + dx, y), 4.5, paint);
-      }
-      row++;
-    }
-  }
-
-  void _drawDiamond(Canvas canvas, Offset c, double r, Paint paint) {
-    final path = Path()
-      ..moveTo(c.dx, c.dy - r)
-      ..lineTo(c.dx + r, c.dy)
-      ..lineTo(c.dx, c.dy + r)
-      ..lineTo(c.dx - r, c.dy)
-      ..close();
-    canvas.drawPath(path, paint);
   }
 
   @override

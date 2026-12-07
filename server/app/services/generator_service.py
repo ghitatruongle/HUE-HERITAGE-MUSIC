@@ -7,6 +7,12 @@ from ..config import settings
 from ..database.session import SessionLocal
 from ..database import crud
 from ..storage import manager
+from . import heritage_service
+
+TRIGGER_VOCAL = "hue_heritage_vocal, authentic Hue dialect singing"
+TRIGGER_NHA_NHAC = "hue_heritage_nha_nhac"
+TRIGGER_SOLO = "hue_heritage_solo_instrument"
+_TRIGGER_PREFIXES = ("hue_heritage_vocal", "hue_heritage_nha_nhac", "hue_heritage_solo_instrument")
 
 TASKS = {}
 TASKS_LOCK = threading.Lock()
@@ -68,7 +74,7 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
         from ..workers.pool import get_pool
 
         get_pool("generation", max(2, settings.generation_concurrency + 1)).submit(
-            lambda: _run_generation(tid, tid, prompt, duration, seed, lora, strength, extra)
+            lambda: _run_generation(tid, tid, prompt, duration, seed, lora, strength, extra, kind)
         )
     return snapshot
 
@@ -77,11 +83,67 @@ def _fold_extra(prompt: str, extra: dict) -> str:
     if not extra:
         return prompt
     bits = [prompt]
-    for key in ("lyrics", "genre", "instruments", "tempo", "mood", "vocal"):
+    for key in ("genre", "instruments", "tempo", "mood", "vocal"):
         val = extra.get(key)
         if val not in (None, ""):
             bits.append(f"{key}: {val}")
     return "; ".join(bits)
+
+
+def _is_instrumental_request(extra: dict, lyrics_text: str) -> bool:
+    vocal = str((extra or {}).get("vocal") or "").strip().lower()
+    if vocal in ("không lời", "khong loi", "instrumental", "none"):
+        return True
+    cleaned = (lyrics_text or "").strip()
+    return not cleaned or cleaned.lower() == "[instrumental]"
+
+
+def _prepend_trigger_tag(prompt: str, extra: dict, instrumental: bool) -> str:
+    low = (prompt or "").lower()
+    if any(tag in low for tag in _TRIGGER_PREFIXES):
+        return prompt
+    if not instrumental:
+        tag = TRIGGER_VOCAL
+    else:
+        haystack = " ".join(
+            str(x or "")
+            for x in (
+                prompt,
+                (extra or {}).get("genre"),
+                (extra or {}).get("instruments"),
+                (extra or {}).get("style"),
+            )
+        ).lower()
+        nha_nhac_markers = (
+            "nhã nhạc",
+            "nha nhac",
+            "cung đình",
+            "cung dinh",
+            "hòa tấu",
+            "hoa tau",
+            "đại nhạc",
+            "dai nhac",
+            "tiểu nhạc",
+            "tieu nhac",
+        )
+        if any(m in haystack for m in nha_nhac_markers):
+            tag = TRIGGER_NHA_NHAC
+        else:
+            tag = TRIGGER_SOLO
+    cleaned = (prompt or "").strip()
+    return f"{tag}, {cleaned}" if cleaned else tag
+
+
+def _resolve_cover_source(db, kind: str, extra: dict) -> tuple[str, str]:
+    if kind != "cover":
+        return "text2music", ""
+    hid = str((extra or {}).get("heritage_id") or "").strip()
+    if not hid:
+        return "text2music", ""
+    item = crud.get_item(db, hid)
+    if item is None or not heritage_service.has_local_audio(item):
+        return "text2music", ""
+    return "cover", str((manager.original_dir() / item.filename).resolve())
 
 
 def _enter_generation_queue(tid, db, db_task_id):
@@ -108,7 +170,7 @@ def _enter_generation_queue(tid, db, db_task_id):
             task.pop("queue_position", None)
 
 
-def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None):
+def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None, kind="generate"):
     def _cancelled():
         with TASKS_LOCK:
             task = TASKS.get(tid)
@@ -129,9 +191,26 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
         if _cancelled():
             raise ace_step_engine.GenerationCancelled("cancelled while queued")
         crud.update_task(db, db_task_id, status="running")
-        engine_prompt = _fold_extra(prompt, extra or {})
+        extra_data = extra or {}
+        lyrics_text = str(extra_data.get("lyrics") or "")
+        is_inst = _is_instrumental_request(extra_data, lyrics_text)
+        folded = _fold_extra(prompt, extra_data)
+        engine_prompt = _prepend_trigger_tag(folded, extra_data, is_inst)
+        task_type, src_audio_path = _resolve_cover_source(db, kind, extra_data)
         result = ace_step_engine.generate(
-            engine_prompt, duration, seed, lora=lora, strength=strength, should_cancel=_cancelled
+            engine_prompt,
+            duration,
+            seed,
+            lora=lora,
+            strength=strength,
+            should_cancel=_cancelled,
+            lyrics="" if is_inst else lyrics_text,
+            instrumental=is_inst,
+            vocal_language="vi",
+            task_type=task_type,
+            src_audio_path=src_audio_path,
+            cover_noise_strength=ace_step_engine.DEFAULT_COVER_NOISE_STRENGTH,
+            audio_cover_strength=ace_step_engine.DEFAULT_AUDIO_COVER_STRENGTH,
         )
         dest = manager.generated_dir() / f"{tid}.mp3"
         dest.write_bytes(result["audio"])

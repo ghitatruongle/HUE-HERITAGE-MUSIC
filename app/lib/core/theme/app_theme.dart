@@ -57,22 +57,22 @@ class AppTheme {
   static const String bodyFontFamily = 'BeVietnamPro';
   static const String monoFontFamily = 'JetBrainsMono';
 
-  static const Color primaryPurple = Color(0xFF5B3B8C);
-  static const Color primaryPurpleLight = Color(0xFF8B5CF6);
-  static const Color primaryPurpleGlow = Color(0xFF9F75FF);
-  static const Color deepPurple = Color(0xFF3B1D66);
-  static const Color imperialGold = Color(0xFFD4AF37);
-  static const Color imperialGoldInk = Color(0xFF5E4700);
-  static const Color gradientAccentGold = Color(0xFFFFF1A8);
+  static const Color primaryPurple = Color(0xFF5A2E66);
+  static const Color primaryPurpleLight = Color(0xFF7B4A8B);
+  static const Color primaryPurpleGlow = Color(0xFFC9A2DC);
+  static const Color deepPurple = Color(0xFF33193D);
+  static const Color imperialGold = Color(0xFFD9B552);
+  static const Color imperialGoldInk = Color(0xFF624A00);
+  static const Color gradientAccentGold = Color(0xFFF6E3A1);
   static const Color recordDiscDark = Color(0xFF1B0E33);
 
   static Color goldReadable(BuildContext context) {
     return Theme.of(context).brightness == Brightness.dark ? imperialGold : imperialGoldInk;
   }
-  static const Color amberGold = Color(0xFFF59E0B);
-  static const Color amberGoldInk = Color(0xFF8A5A00);
+  static const Color amberGold = Color(0xFFF0A82E);
+  static const Color amberGoldInk = Color(0xFF805100);
   static const Color emeraldGreen = Color(0xFF0D5C52);
-  static const Color emeraldBright = Color(0xFF34D1B5);
+  static const Color emeraldBright = Color(0xFF3CC8AE);
 
   static const Color statusSuccess = Color(0xFF146C43);
   static const Color statusWarning = Color(0xFF92400E);
@@ -105,23 +105,23 @@ class AppTheme {
   static const Color chartUserDark = Color(0xFF7DD3FC);
   static const Color chartUserLight = Color(0xFF2563EB);
 
-  static const Color darkBg = Color(0xFF0E0F17);
-  static const Color darkSurface = Color(0xFF161524);
-  static const Color darkSurfaceVariant = Color(0xFF1F1D33);
-  static const Color darkBorder = Color(0xFF2E2B48);
-  static const Color darkTextPrimary = Color(0xFFF3F4F6);
-  static const Color darkTextSecondary = Color(0xFF9CA3AF);
+  static const Color darkBg = Color(0xFF131114);
+  static const Color darkSurface = Color(0xFF1C181E);
+  static const Color darkSurfaceVariant = Color(0xFF262029);
+  static const Color darkBorder = Color(0xFF3A323F);
+  static const Color darkTextPrimary = Color(0xFFF4EFEA);
+  static const Color darkTextSecondary = Color(0xFFABA2AE);
 
-  static const Color lightBg = Color(0xFFF7F5FA);
-  static const Color lightSurface = Color(0xFFFFFFFF);
-  static const Color lightSurfaceVariant = Color(0xFFF0ECF7);
-  static const Color lightBorder = Color(0xFFE2DCED);
-  static const Color lightTextPrimary = Color(0xFF181126);
-  static const Color lightTextSecondary = Color(0xFF5D6572);
+  static const Color lightBg = Color(0xFFF8F5EF);
+  static const Color lightSurface = Color(0xFFFFFDF9);
+  static const Color lightSurfaceVariant = Color(0xFFF0EAE0);
+  static const Color lightBorder = Color(0xFFDFD7CA);
+  static const Color lightTextPrimary = Color(0xFF1E1821);
+  static const Color lightTextSecondary = Color(0xFF5E5563);
 
   static const Color lyricsParchmentLight = Color(0xFFFAF6EE);
   static const Color lyricsParchmentBorderLight = Color(0xFFE5DCC6);
-  static const Color lyricsSurfaceDark = Color(0xFF1A182B);
+  static const Color lyricsSurfaceDark = Color(0xFF1A161D);
 
   static Color lyricsSurface(BuildContext context) {
     return Theme.of(context).brightness == Brightness.dark ? lyricsSurfaceDark : lyricsParchmentLight;
@@ -132,25 +132,25 @@ class AppTheme {
   }
 
   static const List<Color> featureAccentsLight = [
-    Color(0xFF00796B),
-    Color(0xFF00695C),
+    Color(0xFF0D5C52),
+    Color(0xFF1D5C54),
     primaryPurple,
-    Color(0xFF2A5FA5),
-    Color(0xFF8F6C00),
-    Color(0xFFAD3B6F),
+    Color(0xFF2F5284),
+    Color(0xFF7A5B00),
+    Color(0xFF8C3258),
     Color(0xFF5D4037),
-    Color(0xFF546E7A),
+    Color(0xFF4E606B),
   ];
 
   static const List<Color> featureAccentsDark = [
     Color(0xFF4DD0C4),
-    Color(0xFF26A69A),
+    emeraldBright,
     primaryPurpleGlow,
-    Color(0xFF7FA8E8),
+    Color(0xFF8AAEE6),
     imperialGold,
-    Color(0xFFE57BB0),
-    Color(0xFFA98274),
-    Color(0xFF90A4AE),
+    Color(0xFFDE88B0),
+    Color(0xFFC29988),
+    Color(0xFFA0B0BA),
   ];
 
   static Color featureAccent(BuildContext context, int index) {
@@ -160,14 +160,14 @@ class AppTheme {
   }
 
   static const List<Color> brandGradientColors = [
-    Color(0xFF2A1545),
-    Color(0xFF4A2B78),
-    Color(0xFF6B3FA0),
+    Color(0xFF26122E),
+    Color(0xFF391D45),
+    Color(0xFF4A2659),
   ];
   static const List<Color> brandGradientColorsLight = [
-    Color(0xFF3B1D66),
-    Color(0xFF5B3B8C),
-    Color(0xFF7C4DBC),
+    Color(0xFF33193D),
+    Color(0xFF492557),
+    Color(0xFF5A2E66),
   ];
   static const LinearGradient brandGradient = LinearGradient(
     colors: brandGradientColors,
@@ -206,9 +206,9 @@ class AppTheme {
   static ThemeData get darkTheme {
     const colorScheme = ColorScheme.dark(
       primary: primaryPurpleGlow,
-      onPrimary: darkBg,
-      primaryContainer: deepPurple,
-      onPrimaryContainer: Color(0xFFE9D5FF),
+      onPrimary: Color(0xFF170F1B),
+      primaryContainer: Color(0xFF3D2148),
+      onPrimaryContainer: Color(0xFFF1E2F7),
       secondary: amberGold,
       onSecondary: Colors.black,
       secondaryContainer: Color(0xFF452B00),
@@ -226,7 +226,7 @@ class AppTheme {
       onSurfaceVariant: darkTextSecondary,
       surfaceContainerHighest: darkSurfaceVariant,
       outline: darkBorder,
-      outlineVariant: Color(0xFF383556),
+      outlineVariant: Color(0xFF483E4F),
     );
 
     return ThemeData(
@@ -257,8 +257,8 @@ class AppTheme {
         color: darkSurface,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          side: const BorderSide(color: darkBorder, width: 0.85),
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: const BorderSide(color: darkBorder, width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
@@ -284,7 +284,7 @@ class AppTheme {
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: darkSurface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xl)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
         titleTextStyle: const TextStyle(color: darkTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
         contentTextStyle: const TextStyle(color: darkTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
         barrierColor: Colors.black54,
@@ -314,15 +314,15 @@ class AppTheme {
         fillColor: darkSurfaceVariant,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.lg),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: darkBorder),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: darkBorder),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: primaryPurpleGlow, width: 1.5),
         ),
         labelStyle: const TextStyle(color: darkTextSecondary),
@@ -331,9 +331,9 @@ class AppTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: primaryPurpleGlow,
-          foregroundColor: darkBg,
+          foregroundColor: const Color(0xFF170F1B),
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
@@ -341,8 +341,8 @@ class AppTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: primaryPurpleGlow,
-          foregroundColor: darkBg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          foregroundColor: const Color(0xFF170F1B),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
@@ -351,7 +351,7 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: primaryPurpleGlow,
           side: const BorderSide(color: primaryPurpleGlow),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
@@ -371,12 +371,12 @@ class AppTheme {
     const colorScheme = ColorScheme.light(
       primary: primaryPurple,
       onPrimary: Colors.white,
-      primaryContainer: Color(0xFFEADDFF),
-      onPrimaryContainer: deepPurple,
-      secondary: imperialGold,
-      onSecondary: Color(0xFF3D2E00),
-      secondaryContainer: Color(0xFFFFF3D6),
-      onSecondaryContainer: Color(0xFF5A4300),
+      primaryContainer: Color(0xFFEFE2F2),
+      onPrimaryContainer: Color(0xFF3A1A45),
+      secondary: Color(0xFFC89F2D),
+      onSecondary: Color(0xFF362700),
+      secondaryContainer: Color(0xFFFBF1D6),
+      onSecondaryContainer: Color(0xFF523C00),
       tertiary: emeraldGreen,
       onTertiary: Colors.white,
       tertiaryContainer: Color(0xFFD6F2EA),
@@ -388,7 +388,7 @@ class AppTheme {
       onSurfaceVariant: lightTextSecondary,
       surfaceContainerHighest: lightSurfaceVariant,
       outline: lightBorder,
-      outlineVariant: Color(0xFFD3CBE0),
+      outlineVariant: Color(0xFFD2C7B7),
     );
 
     return ThemeData(
@@ -419,8 +419,8 @@ class AppTheme {
         color: lightSurface,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          side: const BorderSide(color: lightBorder, width: 0.85),
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: const BorderSide(color: lightBorder, width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
@@ -446,7 +446,7 @@ class AppTheme {
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: lightSurface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xl)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
         titleTextStyle: const TextStyle(color: lightTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
         contentTextStyle: const TextStyle(color: lightTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
         barrierColor: Colors.black26,
@@ -476,15 +476,15 @@ class AppTheme {
         fillColor: lightSurfaceVariant,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.lg),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: lightBorder),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: lightBorder),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: primaryPurple, width: 1.5),
         ),
         labelStyle: const TextStyle(color: lightTextSecondary),
@@ -495,7 +495,7 @@ class AppTheme {
           backgroundColor: primaryPurple,
           foregroundColor: Colors.white,
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
@@ -504,7 +504,7 @@ class AppTheme {
         style: FilledButton.styleFrom(
           backgroundColor: primaryPurple,
           foregroundColor: Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
@@ -513,7 +513,7 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: primaryPurple,
           side: const BorderSide(color: primaryPurple),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),

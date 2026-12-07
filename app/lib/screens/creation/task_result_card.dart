@@ -1,16 +1,24 @@
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../widgets/status_colors.dart' as sc;
 import '../../models/music_task.dart';
+import '../../services/download_helper.dart';
+import '../../services/file_saver.dart';
 import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/error_panel.dart';
+import '../../widgets/hue_button.dart';
 import '../../widgets/hue_icons.dart';
+import '../../widgets/status_colors.dart' as sc;
 
-class TaskResultCard extends StatelessWidget {
+class TaskResultCard extends StatefulWidget {
   final MusicTask task;
   final bool polling;
   final bool cancelling;
@@ -25,10 +33,141 @@ class TaskResultCard extends StatelessWidget {
   });
 
   @override
+  State<TaskResultCard> createState() => _TaskResultCardState();
+}
+
+class _TaskResultCardState extends State<TaskResultCard> {
+  bool _saving = false;
+
+  String _resolvedAudioUrl(ServerConfig server) {
+    final raw = widget.task.audioUrl.trim();
+    if (raw.isEmpty) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    return '${server.baseUrl}$raw';
+  }
+
+  String _suggestedFileName() {
+    final idPart = widget.task.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final stem = idPart.isEmpty ? 'hue_music' : 'hue_$idPart';
+    final pathSource = widget.task.localFilePath.isNotEmpty
+        ? widget.task.localFilePath
+        : widget.task.audioUrl.split('?').first;
+    final lower = pathSource.toLowerCase();
+    final ext = lower.endsWith('.wav')
+        ? 'wav'
+        : (lower.endsWith('.flac') ? 'flac' : 'mp3');
+    return '$stem.$ext';
+  }
+
+  Future<String> _resolveDownloadUrl(Dio dio, String rawUrl) async {
+    final parsed = Uri.tryParse(rawUrl);
+    final alreadySigned = parsed != null &&
+        parsed.queryParameters.containsKey('e') &&
+        parsed.queryParameters.containsKey('s');
+    if (alreadySigned) return rawUrl;
+    final idx = rawUrl.indexOf('/api/');
+    if (idx < 0) return rawUrl;
+    final pathAndQuery = rawUrl.substring(idx);
+    final qIdx = pathAndQuery.indexOf('?');
+    final path = qIdx >= 0 ? pathAndQuery.substring(0, qIdx) : pathAndQuery;
+    final query = qIdx >= 0 ? pathAndQuery.substring(qIdx + 1) : '';
+    try {
+      final res = await dio.get('/api/music/play-url', queryParameters: {'path': path});
+      final data = res.data;
+      if (data is Map && data['url'] is String && (data['url'] as String).isNotEmpty) {
+        var signed = data['url'] as String;
+        if (!signed.startsWith('http')) {
+          signed = '${dio.options.baseUrl}$signed';
+        }
+        if (query.isNotEmpty) {
+          signed = signed.contains('?') ? '$signed&$query' : '$signed?$query';
+        }
+        return signed;
+      }
+    } catch (_) {}
+    return rawUrl;
+  }
+
+  Future<void> _saveAudio() async {
+    if (_saving) return;
+    final strings = context.read<LocaleProvider>().strings;
+    final server = context.read<ServerConfig>();
+    final hasLocal = !kIsWeb && widget.task.localFilePath.isNotEmpty;
+    final rawUrl = _resolvedAudioUrl(server);
+    if (!hasLocal && rawUrl.isEmpty) return;
+
+    setState(() => _saving = true);
+    try {
+      final fileName = _suggestedFileName();
+      if (kIsWeb) {
+        final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
+        triggerDownload(dlUrl, fileName);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.taskDownloadedFile(fileName))),
+          );
+        }
+        return;
+      }
+
+      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+        final picked = await FilePicker.platform.saveFile(
+          dialogTitle: strings.saveFileDialog(fileName),
+          fileName: fileName,
+        );
+        if (picked == null || picked.isEmpty) return;
+        if (hasLocal) {
+          await File(widget.task.localFilePath).copy(picked);
+        } else {
+          final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
+          await server.api.dio.download(dlUrl, picked);
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.taskSavedTo(picked))),
+          );
+        }
+        return;
+      }
+
+      final tempPath = '${Directory.systemTemp.path}/$fileName';
+      if (hasLocal) {
+        await File(widget.task.localFilePath).copy(tempPath);
+      } else {
+        final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
+        await server.api.dio.download(dlUrl, tempPath);
+      }
+      if (Platform.isAndroid || Platform.isIOS) {
+        await shareDownloadedFile(tempPath, fileName);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.taskShareDialog(fileName))),
+          );
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.taskSaveFailed)),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
     final server = context.read<ServerConfig>();
-    final fullUrl = '${server.baseUrl}${task.audioUrl}';
+    final task = widget.task;
+    final hasLocal = !kIsWeb && task.localFilePath.isNotEmpty;
+    final fullUrl = _resolvedAudioUrl(server);
+    final hasAudio = hasLocal || task.audioUrl.isNotEmpty;
 
     final scheme = Theme.of(context).colorScheme;
     final statusColor = sc.statusColor(context, task.status);
@@ -64,7 +203,7 @@ class TaskResultCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (polling) ...[
+              if (widget.polling) ...[
                 const SizedBox(width: 10),
                 Container(
                   width: 20,
@@ -84,7 +223,7 @@ class TaskResultCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (polling &&
+              if (widget.polling &&
                   (task.status == 'running' || task.status == 'pending' || task.status == 'queued')) ...[
                 const SizedBox(width: 10),
                 TextButton.icon(
@@ -96,7 +235,7 @@ class TaskResultCard extends StatelessWidget {
                   ),
                   icon: HueIcon(HueIcons.close, size: 14, color: scheme.onSurfaceVariant),
                   label: Text(strings.cancelBtn, style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant)),
-                  onPressed: cancelling ? null : () => onCancel(task.id),
+                  onPressed: widget.cancelling ? null : () => widget.onCancel(task.id),
                 ),
               ],
             ],
@@ -122,20 +261,39 @@ class TaskResultCard extends StatelessWidget {
               style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant),
             ),
           ],
-          if (task.status == 'done' && task.audioUrl.isNotEmpty) ...[
+          if (task.status == 'done' && hasAudio) ...[
             const SizedBox(height: 10),
             Row(
               children: [
                 HueIcon(HueIcons.verified, size: 16, color: AppTheme.goldReadable(context)),
                 const SizedBox(width: 6),
-                Text(
-                  strings.taskAiGenerated,
-                  style: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.bold, color: AppTheme.goldReadable(context)),
+                Expanded(
+                  child: Text(
+                    strings.taskAiGenerated,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.bold, color: AppTheme.goldReadable(context)),
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            AudioPlayerBar(key: Key(fullUrl), url: fullUrl, dio: server.api.dio),
+            if (hasLocal)
+              AudioPlayerBar(key: Key(task.localFilePath), filePath: task.localFilePath)
+            else
+              AudioPlayerBar(key: Key(fullUrl), url: fullUrl, dio: server.api.dio),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: HueButton(
+                label: _saving ? strings.taskDownloading : strings.taskDownloadBtn,
+                icon: HueIcons.download,
+                variant: HueButtonVariant.gold,
+                size: HueButtonSize.small,
+                loading: _saving,
+                onPressed: _saving ? null : _saveAudio,
+              ),
+            ),
           ],
         ],
       ),

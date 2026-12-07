@@ -451,7 +451,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.5-beta3",
+        version="0.0.5",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -503,8 +503,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.5-beta3",
-            "stage": "0.0.5-beta3",
+            "version": "0.0.5",
+            "stage": "0.0.5",
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio

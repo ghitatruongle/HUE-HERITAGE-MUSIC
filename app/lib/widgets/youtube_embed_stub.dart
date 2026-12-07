@@ -1,27 +1,22 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 Widget buildYoutubeIframeView(String videoId) {
   return const SizedBox.shrink();
 }
 
 Future<bool> openExternalYoutubeUrl(String url) async {
-  await Clipboard.setData(ClipboardData(text: url));
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return false;
+  }
   try {
-    if (Platform.isMacOS) {
-      await Process.run('open', [url]);
-      return true;
-    }
-    if (Platform.isWindows) {
-      await Process.run('cmd', ['/c', 'start', '', url]);
-      return true;
-    }
-    if (Platform.isLinux) {
-      await Process.run('xdg-open', [url]);
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (launched) {
       return true;
     }
   } catch (_) {}
+  await Clipboard.setData(ClipboardData(text: url));
   return false;
 }

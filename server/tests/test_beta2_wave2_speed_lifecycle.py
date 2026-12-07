@@ -182,7 +182,7 @@ def test_w2_lifespan_no_on_event_deprecation_and_utc_progress(monkeypatch):
         with TestClient(create_app()) as client:
             r = client.get("/health")
             assert r.status_code == 200
-            assert r.json()["version"] == "0.0.5-beta3"
+            assert r.json()["version"] == "0.0.5"
             prog = client.get("/api/lessons/my-progress").json()
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", prog["server_today"])
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", prog["server_utc_now"])

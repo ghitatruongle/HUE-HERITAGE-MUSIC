@@ -1,5 +1,29 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.5 (2026-12-06)
+
+> Phát hành **0.0.5 chính thức (5 nền tảng: Windows, macOS, Linux, Android, Web)**: hoàn thiện giao diện sắc tím Huế biên tập tinh gọn · hoàn thiện khả năng chạy & xuất âm thanh đồng bộ trên đủ 5 nền tảng · xây nền móng kiến trúc + dò cấu hình phần cứng `Tạo nhạc trên máy (Beta)` cho Windows/macOS (chưa hỗ trợ chính thức, hoàn thiện ở bản kế tiếp) · nâng chuẩn Server AI cho **`GHM V1 - Preview`**, hợp nhất các bản `0.0.5-preview` → `0.0.5-beta3`.
+
+### 1 — Hoàn thiện đủ 5 nền tảng (Windows · macOS · Linux · Android · Web)
+- **Linux**: tích hợp `just_audio_media_kit` + `media_kit_libs_linux` khởi tạo qua conditional import (`linux_audio_init.dart`) và bổ sung `libmpv-dev` vào `.github/workflows/ci.yml` để phát nhạc ổn định không lỗi MissingPluginException
+- **Android & Desktop YouTube**: thay `Process.run` trong `youtube_embed_stub.dart` bằng `url_launcher` với kiểm tra `http`/`https` và dự phòng sao chép liên kết; bổ sung `<queries>` `ACTION_VIEW` (`https`/`http`) vào `AndroidManifest.xml`
+- **macOS Release**: cập nhật `Release.entitlements` (`com.apple.security.app-sandbox = false`, giữ quyền mạng đầy đủ) tránh chặn socket/LAN khi đóng gói `.app`
+- **Lưu & phát âm thanh tạo mới đa nền tảng**: `MusicTask.localFilePath`, `TaskResultCard` hỗ trợ phát `filePath` cục bộ và nút "Lưu âm thanh" tương thích Web (signed URL download), Desktop (`FilePicker.saveFile`), và Mobile (`share_plus`)
+
+### 2 — Tinh chỉnh giao diện sắc tím Huế biên tập
+- Giữ trọn bản sắc tím Huế & vàng đồng cổ (`#5A2E66`, `#7B4A8B`, `#D9B552` / `#624A00`) trên nền ngà ấm (`#F8F5EF`) và nền tối ấm (`#131114`), bo góc chuẩn `12px`, vẫn đạt tương phản WCAG AA (>= 4.5:1 chữ, >= 3.0:1 đồ hoạ)
+- `FeatureHeader` dạng tiêu đề biên tập phẳng (border `1px` + thanh nhấn vàng dọc `3px`), bỏ lưới thoi rườm trong `HeritageMotif`, thay icon ✨ bằng `queue_music_outlined`, đồng bộ nút thao tác nhanh trên Trang chủ và làm dịu câu chữ mang tính khẩu hiệu AI
+
+### 3 — Nền móng AI cục bộ trên máy (Beta — chưa hỗ trợ chính thức)
+- `MusicGenerationBackend` + `RemoteServerMusicBackend` tách lớp backend sáng tác (`creation_screen.dart` gọi qua abstraction, sẵn sàng cho sidecar `acestep.cpp` ở phiên bản kế tiếp)
+- `HardwareProbeService` (macOS `sysctl`/`df`, Windows GPU/VRAM/RAM/Vulkan, pure `evaluateHardwareCapability` với 4 mức) hiển thị tại mục **Tạo nhạc trên máy (Beta)** trong Cài đặt trên Windows/macOS với ghi chú rõ đang ở giai đoạn Beta — chưa hỗ trợ chính thức
+
+### 4 — Nâng cấp Server AI chuẩn `GHM V1 - Preview`
+- `lora_adapter.py`: tự động nhận diện `ghm_v1_preview` (`hf_export/lokr_weights.safetensors` và fallback `p3_total/p3_total/epoch_30`) đồng thời bảo toàn kiểm soát path traversal
+- `ace_step_engine.py`: bổ sung cấu hình chuẩn `GHM V1 - Preview` (`inference_steps=32`, `guidance_scale=4.0`, `sampler_mode="euler"`, `shift=3.0`, `thinking=False`), truyền `lyrics` thực cho Ca Huế (`vocal_language="vi"`), ép `instrumental=True` + `[Instrumental]` cho nhạc không lời, ép Golden Cover (`cover_noise_strength=0.5`, `audio_cover_strength=0.75`, chặn `0.0`), và hỗ trợ tùy chọn backend `acestep.cpp` (`ACESTEP_BACKEND=auto|python|cpp`)
+- `generator_service.py` & `music_gen.py`: tách `lyrics` khỏi caption `_fold_extra`, tự động `Prepend` trigger tag đúng thể loại (`hue_heritage_vocal, authentic Hue dialect singing`, `hue_heritage_nha_nhac`, `hue_heritage_solo_instrument`), và truyền `task_type="cover"` + nguồn âm thanh máy chủ cho yêu cầu cover có bản gốc cục bộ
+- Nâng phiên bản đồng bộ `0.0.5+15` (Flutter) và `0.0.5` (FastAPI `/health`)
+
 ## 0.0.5-beta3 (2026-12-02)
 
 > Đợt "Phát hành công khai ban đầu: Kho di sản YouTube + lời GHM V1 Preview + Entry Gate + Bật/tắt bảo trì tính năng + Logo Web sắc nét": hỗ trợ gắn & phát trực tiếp link YouTube trong Kho di sản kèm bộ 44 bài GHM V1 Preview · màn hình chào Đăng nhập / Đăng ký (mã mời) / Khách cho người chưa đăng nhập · quản trị trưởng `ghitatruongle` bật/tắt bảo trì riêng cho Sáng tạo cùng AI & Ký âm · tăng kích thước (+10%) & thay ảnh 1024px sắc nét cho logo tải Web.

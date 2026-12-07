@@ -483,12 +483,12 @@ class _HomeContent extends StatelessWidget {
                       child: Material(
                         color: scheme.surface,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.xl),
-                          side: BorderSide(color: scheme.outline, width: 0.85),
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          side: BorderSide(color: scheme.outline, width: 1),
                         ),
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          borderRadius: BorderRadius.circular(AppRadius.md),
                           onTap: () {
                             HeritageListScreen.pendingItemId.value = item.id;
                             onSelectTab(1);
@@ -783,14 +783,14 @@ class _HomeContent extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: BorderRadius.circular(AppRadius.md),
         gradient: AppTheme.brandGradientOf(context),
         boxShadow: AppElevation.card(Theme.of(context).brightness),
       ),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
       child: HeritageMotif(
         color: Colors.white,
-        opacity: 0.09,
+        opacity: 0.05,
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth < AppBreakpoints.compact) {
@@ -885,23 +885,35 @@ class _QuickActionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = context.read<LocaleProvider>().strings;
+    final scheme = Theme.of(context).colorScheme;
     final warnColor = AppTheme.statusReadable(context, AppStatusKind.warning);
     return Semantics(
       button: true,
       label: action.label,
       child: Material(
-        color: action.color.withValues(alpha: AppAlpha.selected),
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        color: scheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          side: BorderSide(color: scheme.outline, width: 1),
+        ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderRadius: BorderRadius.circular(AppRadius.md),
           onTap: onSelect,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.md),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                HueIcon(action.icon, size: 18, color: action.color, decorative: true),
-                const SizedBox(width: 8),
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                  ),
+                  child: HueIcon(action.icon, size: 17, color: scheme.primary, decorative: true),
+                ),
+                const SizedBox(width: AppSpacing.sm),
                 Flexible(
                   child: Text(
                     action.label,
@@ -912,7 +924,7 @@ class _QuickActionChip extends StatelessWidget {
                   ),
                 ),
                 if (action.maintenance) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: AppSpacing.xs),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
                     decoration: BoxDecoration(
@@ -930,11 +942,11 @@ class _QuickActionChip extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(width: 4),
+                const SizedBox(width: AppSpacing.xs),
                 HueIcon(
                   HueIcons.arrowForwardIos,
                   size: 11,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  color: scheme.onSurfaceVariant,
                   decorative: true,
                 ),
               ],

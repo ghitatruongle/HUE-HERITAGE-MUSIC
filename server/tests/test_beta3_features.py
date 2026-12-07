@@ -84,7 +84,7 @@ def test_beta3_security_headers_allow_youtube_csp_and_scoped_referrer(monkeypatc
 
     r_health = client.get("/health")
     assert r_health.status_code == 200
-    assert r_health.json()["version"] == "0.0.5-beta3"
+    assert r_health.json()["version"] == "0.0.5"
     assert r_health.headers.get("referrer-policy") == "no-referrer"
     csp = r_health.headers.get("content-security-policy", "")
     assert "https://www.youtube.com" in csp

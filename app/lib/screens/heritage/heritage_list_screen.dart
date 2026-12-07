@@ -950,33 +950,23 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       padding: EdgeInsets.fromLTRB(horizontalPad, AppSpacing.xl, horizontalPad, AppSpacing.xxxl),
       children: [
         Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xl)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           child: Container(
-            padding: const EdgeInsets.all(AppSpacing.xxl),
+            padding: const EdgeInsets.all(AppSpacing.xl),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.xl),
+              borderRadius: BorderRadius.circular(AppRadius.md),
               gradient: AppTheme.brandGradientOf(context),
             ),
             child: HeritageMotif(
               color: Colors.white,
-              opacity: 0.08,
-              radius: 20,
+              opacity: 0.05,
+              radius: 12,
               child: Row(
                 children: [
-                  Container(
-                    width: 80,
-                    height: 80,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.4),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: const DanNguyetDisc(size: 80),
+                  const SizedBox(
+                    width: 72,
+                    height: 72,
+                    child: DanNguyetDisc(size: 72),
                   ),
                 const SizedBox(width: 20),
                 Expanded(

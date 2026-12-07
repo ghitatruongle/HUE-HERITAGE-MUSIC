@@ -244,13 +244,13 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       margin: const EdgeInsets.only(bottom: AppSpacing.lg),
       decoration: BoxDecoration(
         gradient: AppTheme.brandGradientOf(context),
-        borderRadius: BorderRadius.circular(AppRadius.xl),
+        borderRadius: BorderRadius.circular(AppRadius.md),
         boxShadow: AppElevation.card(Theme.of(context).brightness),
       ),
       child: HeritageMotif(
         color: Colors.white,
-        opacity: 0.09,
-        radius: AppRadius.xl,
+        opacity: 0.05,
+        radius: 12,
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.xl),
           child: Row(

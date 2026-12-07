@@ -197,9 +197,20 @@ def cover(
     if not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="heritage item not found")
     prompt = f"cover heritage {heritage_id.strip()}: {style.strip()}"
+    lyrics_text = "" if getattr(item, "is_instrumental", False) else (item.lyrics_with_ornaments or item.lyrics)
+    effective_vocal = "Không lời" if getattr(item, "is_instrumental", False) and not vocal.strip() else vocal
     return generator_service.create_task(
         "cover", prompt, duration, lora.strip(), strength, 0,
-        extra=_extra(heritage_id=heritage_id.strip(), style=style.strip(), tempo=tempo, mood=mood, vocal=vocal),
+        extra=_extra(
+            heritage_id=heritage_id.strip(),
+            style=style.strip(),
+            lyrics=lyrics_text,
+            genre=item.genre or item.type,
+            instruments=item.instruments,
+            tempo=tempo,
+            mood=mood,
+            vocal=effective_vocal,
+        ),
         user_id=user_id,
     )
 
@@ -236,7 +247,8 @@ def sing_original(
     viewer = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
     if not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="heritage item not found")
-    lyrics_text = item.lyrics_with_ornaments or item.lyrics
+    lyrics_text = "" if getattr(item, "is_instrumental", False) else (item.lyrics_with_ornaments or item.lyrics)
+    effective_vocal = "Không lời" if getattr(item, "is_instrumental", False) else vocal
     prompt = f"original heritage recreation {item.title}: {item.mode_system or item.tonal or item.genre}"
     return generator_service.create_task(
         "sing_original", prompt, duration, lora.strip(), strength, seed,
@@ -247,7 +259,7 @@ def sing_original(
             instruments=item.instruments,
             tempo=tempo,
             mood="Truyen thong",
-            vocal=vocal,
+            vocal=effective_vocal,
         ),
         user_id=user_id,
     )
