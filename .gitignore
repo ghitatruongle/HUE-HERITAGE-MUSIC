@@ -273,6 +273,7 @@ app/macos/Flutter/Generated.xcconfig
 app/macos/Flutter/flutter_export_environment.sh
 app/.plugin_symlinks/
 app/ios/.flutter-plugins-dependencies
+app/ios/**/xcshareddata/swiftpm/Package.resolved
 
 # App packages & installers
 *.apk
@@ -282,6 +283,13 @@ app/ios/.flutter-plugins-dependencies
 *.exe
 *.msi
 *.bundle
+*.xcframework/
+*.a
+app/native/acestep_apple/AceStepCore.xcframework/
+app/native/acestep_apple/.build/
+app/native/acestep_core/.build/
+app/native/acestep_core/acestep_src/
+app/android/app/src/main/jniLibs/
 
 # ------------------------------------------------------------
 # 6. TRỌNG SỐ MÔ HÌNH AI & CHECKPOINTS (DUNG LƯỢNG LỚN)
@@ -483,6 +491,9 @@ training/reports/**
 training/GHM V1 Preview/**
 !training/GHM V1 Preview/**/
 !training/GHM V1 Preview/**/.gitkeep
+training/GHM V1/**
+!training/GHM V1/**/
+!training/GHM V1/**/.gitkeep
 training/exports/
 training/checkpoints/
 outputs/

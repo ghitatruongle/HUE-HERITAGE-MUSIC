@@ -7,6 +7,8 @@ import '../services/locale_provider.dart';
 import '../services/server_config.dart';
 
 class ServerOnboardingDialog extends StatefulWidget {
+  static bool dismissedThisSession = false;
+
   const ServerOnboardingDialog({super.key});
 
   @override
@@ -80,7 +82,12 @@ class _ServerOnboardingDialogState extends State<ServerOnboardingDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          onPressed: _saving
+              ? null
+              : () {
+                  ServerOnboardingDialog.dismissedThisSession = true;
+                  Navigator.of(context).pop(false);
+                },
           child: Text(strings.onboardingLater),
         ),
         FilledButton(

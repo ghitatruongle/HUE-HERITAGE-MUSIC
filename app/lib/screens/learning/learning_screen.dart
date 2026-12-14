@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,8 @@ import '../../api/endpoints/sing_api.dart';
 import '../../models/pitch_data.dart';
 import '../../core/localization/app_strings.dart';
 import '../../services/app_lifecycle_service.dart';
+import '../../services/audio_wav_utils.dart';
+import '../../services/local_pitch.dart';
 import '../../services/recording_controller.dart';
 import '../../services/history_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -19,6 +22,7 @@ import '../../services/locale_provider.dart';
 import '../../services/practice_resume.dart';
 import '../../services/server_config.dart';
 import '../../services/session_media.dart';
+import '../../widgets/audio_player_bar.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/heritage_motif.dart';
 import '../../widgets/pitch_contour_chart.dart';
@@ -42,6 +46,7 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
   bool _busy = false;
   String? _filePath;
   PitchData? _result;
+  bool _analyzedOffline = false;
   String? _error;
   double _progress = 0;
   late AppStrings strings;
@@ -102,11 +107,21 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
         final media = context.read<SessionMedia>();
         if (kIsWeb) {
           try {
-            final bytes = await XFile(p).readAsBytes();
-            if (mounted) media.setRecording(bytes: bytes);
+            final raw = await XFile(p).readAsBytes();
+            final wav = AudioWavUtils.ensureWavBytes(raw);
+            if (mounted) media.setRecording(path: p, bytes: wav);
           } catch (_) {}
         } else {
-          media.setRecording(path: p);
+          try {
+            final raw = await File(p).readAsBytes();
+            final wav = AudioWavUtils.ensureWavBytes(raw);
+            if (wav.length != raw.length) {
+              await File(p).writeAsBytes(wav, flush: true);
+            }
+            if (mounted) media.setRecording(path: p, bytes: wav);
+          } catch (_) {
+            if (mounted) media.setRecording(path: p);
+          }
         }
       }
     } catch (_) {
@@ -141,7 +156,7 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
       try {
         await _recorder.start(
           const RecordConfig(
-            encoder: AudioEncoder.pcm16bits,
+            encoder: AudioEncoder.wav,
             sampleRate: 16000,
             numChannels: 1,
           ),
@@ -164,10 +179,23 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
         _recording = true;
         _error = null;
         _result = null;
+        _analyzedOffline = false;
       });
     } finally {
       _arming = false;
     }
+  }
+
+  Future<PitchData?> _analyzeLocalFallback(Uint8List rawBytes) async {
+    final wav = AudioWavUtils.ensureWavBytes(rawBytes);
+    final local = await LocalPitch.analyzeAsync(wav, secondsLimit: 35);
+    if (local == null) return null;
+    return PitchData(
+      meanF0: local.meanF0,
+      frames: local.points.length,
+      times: [for (final p in local.points) p.t],
+      f0: [for (final p in local.points) p.f0],
+    );
   }
 
   Future<void> _analyze() async {
@@ -178,37 +206,70 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
     }
     final history = context.read<HistoryService>();
     final analyzeTitle = strings.learnAnalyzeBtn;
+    final server = context.read<ServerConfig>();
+    final media = context.read<SessionMedia>();
     setState(() {
       _busy = true;
       _error = null;
       _progress = 0;
     });
     try {
-      final dio = context.read<ServerConfig>().api.dio;
-      final api = SingApi(dio);
-      final media = context.read<SessionMedia>();
-      final data = kIsWeb
-          ? await api.analyzePitchBytes(
-              media.recordingBytes ?? (await XFile(path).readAsBytes()),
-              onProgress: (a, b) {
-                if (mounted && b > 0) {
-                  setState(() => _progress = a / b);
-                }
-              },
-            )
-          : await api.analyzePitch(
-              path,
-              onProgress: (a, b) {
-                if (mounted && b > 0) {
-                  setState(() => _progress = a / b);
-                }
-              },
-            );
-      if (!mounted) return;
-      history.add(
-            HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
-          );
-      setState(() => _result = data);
+      Uint8List? bytes = media.recordingBytes;
+      bytes ??= kIsWeb ? await XFile(path).readAsBytes() : await File(path).readAsBytes();
+      final wavBytes = AudioWavUtils.ensureWavBytes(bytes);
+
+      if (!server.hasServer) {
+        final localData = await _analyzeLocalFallback(wavBytes);
+        if (!mounted) return;
+        if (localData == null) {
+          setState(() => _error = strings.practiceErrNoVoice);
+          return;
+        }
+        history.add(
+          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
+        );
+        setState(() {
+          _result = localData;
+          _analyzedOffline = true;
+        });
+        return;
+      }
+
+      try {
+        final api = SingApi(server.api.dio);
+        final data = await api.analyzePitchBytes(
+          wavBytes,
+          onProgress: (a, b) {
+            if (mounted && b > 0) {
+              setState(() => _progress = a / b);
+            }
+          },
+        );
+        if (!mounted) return;
+        history.add(
+          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
+        );
+        setState(() {
+          _result = data;
+          _analyzedOffline = false;
+        });
+      } on DioException catch (e) {
+        final isNetworkErr = e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.unknown;
+        if (!isNetworkErr) rethrow;
+        final localData = await _analyzeLocalFallback(wavBytes);
+        if (!mounted) return;
+        if (localData == null) rethrow;
+        history.add(
+          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
+        );
+        setState(() {
+          _result = localData;
+          _analyzedOffline = true;
+        });
+      }
     } catch (e) {
       history.add(
             HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'error', at: DateTime.now()),
@@ -272,6 +333,21 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
             ],
           ),
         if (_filePath != null && !kIsWeb) Text(_filePath!, style: Theme.of(context).textTheme.bodySmall),
+        if (_filePath != null && !_recording) ...[
+          const SizedBox(height: 8),
+          Builder(
+            builder: (ctx) {
+              final media = ctx.watch<SessionMedia>();
+              if (media.recordingBytes != null) {
+                return AudioPlayerBar(bytes: media.recordingBytes, compact: true, label: strings.practiceReplayTake);
+              }
+              if (!kIsWeb && _filePath != null) {
+                return AudioPlayerBar(filePath: _filePath!, compact: true, label: strings.practiceReplayTake);
+              }
+              return const SizedBox.shrink();
+            },
+          ),
+        ],
         const SizedBox(height: 8),
         CommonButton(
           label: strings.learnAnalyzeBtn,
@@ -283,6 +359,14 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
         if (_busy) LinearProgressIndicator(value: _progress > 0 ? _progress : null),
         if (_result != null) ...[
           const SizedBox(height: 12),
+          if (_analyzedOffline)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+              child: Text(
+                strings.analysisLocalModeBadge,
+                style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ),
           Text(strings.analysisMeanF0(_result!.meanF0.toStringAsFixed(1))),
           Text(strings.learnFrames(_result!.frames), style: Theme.of(context).textTheme.bodySmall),
           PitchContourChart(data: _result!),

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
@@ -98,6 +99,86 @@ class MusicApi {
       return MusicTask.fromJson(Map<String, dynamic>.from(data));
     }
     return MusicTask(id: '', kind: 'sing_new_lyrics', status: 'error', reason: 'invalid response');
+  }
+
+  Future<MusicTask> coverHeritage({
+    required String heritageId,
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
+  }) async {
+    final res = await dio.post(
+      '/api/music/cover',
+      queryParameters: {
+        'heritage_id': heritageId,
+        'style': style,
+        if (lyrics.trim().isNotEmpty) 'lyrics': lyrics.trim(),
+        'vocal': vocal,
+        'tempo': tempo,
+        'mood': mood,
+        'lora': lora,
+        'strength': strength,
+        'duration': duration,
+      },
+      options: ApiClient.dspOptions,
+    );
+    final data = res.data;
+    if (data is Map) {
+      return MusicTask.fromJson(Map<String, dynamic>.from(data));
+    }
+    return MusicTask(id: '', kind: 'cover', status: 'error', reason: 'invalid response');
+  }
+
+  Future<MusicTask> coverUpload({
+    String? filePath,
+    Uint8List? bytes,
+    String fileName = 'cover_source.wav',
+    String heritageId = '',
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
+  }) async {
+    MultipartFile multipart;
+    if (bytes != null) {
+      multipart = MultipartFile.fromBytes(bytes, filename: fileName);
+    } else if (filePath != null && filePath.isNotEmpty) {
+      final name = fileName.isNotEmpty ? fileName : filePath.split(RegExp(r'[/\\]')).last;
+      multipart = await MultipartFile.fromFile(filePath, filename: name);
+    } else {
+      throw ArgumentError('filePath or bytes required');
+    }
+    final form = FormData.fromMap({
+      'file': multipart,
+      'style': style,
+      'lyrics': lyrics,
+      'heritage_id': heritageId,
+      'vocal': vocal,
+      'tempo': tempo,
+      'mood': mood,
+      'lora': lora,
+      'strength': strength,
+      'duration': duration,
+    });
+    final res = await dio.post(
+      '/api/music/cover-upload',
+      data: form,
+      options: ApiClient.dspOptions,
+    );
+    final data = res.data;
+    if (data is Map) {
+      return MusicTask.fromJson(Map<String, dynamic>.from(data));
+    }
+    return MusicTask(id: '', kind: 'cover', status: 'error', reason: 'invalid response');
   }
 
   Future<MusicTask> task(String id) async {

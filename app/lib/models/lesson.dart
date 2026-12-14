@@ -47,7 +47,9 @@ class LessonSection {
   final double duration;
   final String lyrics;
   final bool hasSample;
+  final int sampleRev;
   final String sampleUrl;
+  final String audioUrl;
   final List<SectionLine> lineTimes;
 
   LessonSection({
@@ -57,7 +59,9 @@ class LessonSection {
     required this.duration,
     required this.lyrics,
     this.hasSample = false,
+    this.sampleRev = 0,
     this.sampleUrl = '',
+    this.audioUrl = '',
     this.lineTimes = const [],
   });
 
@@ -68,7 +72,9 @@ class LessonSection {
         duration: double.tryParse(j['duration']?.toString() ?? '0') ?? 0,
         lyrics: j['lyrics']?.toString() ?? '',
         hasSample: j['has_sample'] == true,
+        sampleRev: int.tryParse(j['sample_rev']?.toString() ?? '0') ?? 0,
         sampleUrl: j['sample_url']?.toString() ?? '',
+        audioUrl: j['audio_url']?.toString() ?? '',
         lineTimes: _lineTimes(j['line_times']),
       );
 
@@ -96,6 +102,10 @@ class LessonDetail {
   final List<LessonSection> sections;
   final List<double> contourTimes;
   final List<double> contourF0;
+  final String alignmentMode;
+  final bool manualAligned;
+  final double audioDuration;
+  final String lyricsHash;
 
   LessonDetail({
     required this.id,
@@ -106,6 +116,10 @@ class LessonDetail {
     required this.contourTimes,
     required this.contourF0,
     this.bpm,
+    this.alignmentMode = 'auto_dsp',
+    this.manualAligned = false,
+    this.audioDuration = 0,
+    this.lyricsHash = '',
   });
 
   static LessonDetail fromJson(Map<String, dynamic> j) {
@@ -134,6 +148,10 @@ class LessonDetail {
       sections: sections,
       contourTimes: times,
       contourF0: f0,
+      alignmentMode: j['alignment_mode']?.toString() ?? 'auto_dsp',
+      manualAligned: j['manual_aligned'] == true,
+      audioDuration: double.tryParse(j['audio_duration']?.toString() ?? '0') ?? 0,
+      lyricsHash: j['lyrics_hash']?.toString() ?? '',
     );
   }
 

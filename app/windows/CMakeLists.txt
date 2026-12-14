@@ -87,6 +87,16 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+if(DEFINED ENV{ACESTEP_PREBUILT_DIR} AND EXISTS "$ENV{ACESTEP_PREBUILT_DIR}")
+  file(TO_CMAKE_PATH "$ENV{ACESTEP_PREBUILT_DIR}" ACESTEP_PREBUILT_CMAKE_DIR)
+  file(GLOB ACESTEP_DLLS "${ACESTEP_PREBUILT_CMAKE_DIR}/*.dll")
+  if(ACESTEP_DLLS)
+    install(FILES ${ACESTEP_DLLS}
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  endif()
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

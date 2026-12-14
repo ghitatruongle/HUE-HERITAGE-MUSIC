@@ -1,3 +1,4 @@
+import AceStepNative
 import Flutter
 import UIKit
 
@@ -12,5 +13,8 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LocalAiNativePlugin") {
+      LocalAiNativePlugin.register(with: registrar)
+    }
   }
 }

@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../services/history_service.dart';
+import '../../services/local_ai/local_creations_store.dart';
 import '../../services/locale_provider.dart';
+import '../../widgets/audio_player_bar.dart';
 import '../../widgets/feature_header.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/status_colors.dart';
@@ -19,6 +22,7 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   String _selectedFilter = 'all';
+  String? _playingEntryId;
 
   static const Map<String, List<String>> _chipKinds = {
     'all': [],
@@ -162,9 +166,66 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
+  String _resolveLocalAudioPath(HistoryEntry e, LocalCreationsStore? store) {
+    if (kIsWeb || e.localFilePath.isEmpty) return '';
+    if (store == null) return e.localFilePath;
+    final targetBase = e.localFilePath.split('/').last.split('\\').last;
+    for (final c in store.entries) {
+      if (c.filePath == e.localFilePath || c.id == e.id) {
+        return c.filePath;
+      }
+      final cBase = c.filePath.split('/').last.split('\\').last;
+      if (targetBase.isNotEmpty && cBase == targetBase) {
+        return c.filePath;
+      }
+    }
+    return '';
+  }
+
   Widget _localTile(BuildContext context, HistoryEntry e, LocaleProvider locale) {
     final primary = Theme.of(context).colorScheme.primary;
     final successColor = AppTheme.statusReadable(context, AppStatusKind.success);
+    final localStore = LocalCreationsStore.maybeOf(context);
+    final resolvedPath = _resolveLocalAudioPath(e, localStore);
+    final hasLocalAudio = resolvedPath.isNotEmpty;
+    final isExpanded = hasLocalAudio && _playingEntryId == e.id;
+    final tile = ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
+      leading: Container(
+        width: 42,
+        height: 42,
+        decoration: BoxDecoration(
+          color: primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: HueIcon(_kindIcon(e.kind), color: primary, size: 22, decorative: true),
+      ),
+      title: Text(
+        e.title.isEmpty ? _kindLabel(e.kind, locale) : e.title,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.lg),
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: AppSpacing.xs),
+        child: Wrap(
+          spacing: 4,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(_kindLabel(e.kind, locale), style: TextStyle(fontSize: AppFontSize.xs, color: AppTheme.goldReadable(context), fontWeight: FontWeight.w600)),
+            const Text(' • ', style: TextStyle(fontSize: AppFontSize.xs)),
+            Text(_formatDate(e.at), style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            if (e.score != null) ...[
+              const Text(' • ', style: TextStyle(fontSize: AppFontSize.xs)),
+              Text(
+                locale.strings.historyScore(e.score!.toStringAsFixed(1)),
+                style: TextStyle(fontSize: AppFontSize.xs, color: successColor, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ],
+        ),
+      ),
+      trailing: _statusChip(e.status, locale),
+    );
     return Card(
       margin: const EdgeInsets.only(bottom: AppSpacing.md),
       elevation: 0,
@@ -174,43 +235,47 @@ class _HistoryScreenState extends State<HistoryScreen> {
           color: Theme.of(context).colorScheme.outline,
         ),
       ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-        leading: Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: primary.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(AppRadius.md),
-          ),
-          child: HueIcon(_kindIcon(e.kind), color: primary, size: 22, decorative: true),
-        ),
-        title: Text(
-          e.title.isEmpty ? _kindLabel(e.kind, locale) : e.title,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.lg),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: AppSpacing.xs),
-          child: Wrap(
-            spacing: 4,
-            runSpacing: 2,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(_kindLabel(e.kind, locale), style: TextStyle(fontSize: AppFontSize.xs, color: AppTheme.goldReadable(context), fontWeight: FontWeight.w600)),
-              const Text(' • ', style: TextStyle(fontSize: AppFontSize.xs)),
-              Text(_formatDate(e.at), style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              if (e.score != null) ...[
-                const Text(' • ', style: TextStyle(fontSize: AppFontSize.xs)),
-                Text(
-                  locale.strings.historyScore(e.score!.toStringAsFixed(1)),
-                  style: TextStyle(fontSize: AppFontSize.xs, color: successColor, fontWeight: FontWeight.w600),
+      child: hasLocalAudio
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                tile,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _playingEntryId = isExpanded ? null : e.id;
+                        });
+                      },
+                      icon: HueIcon(
+                        isExpanded ? HueIcons.stop : HueIcons.playArrow,
+                        size: 16,
+                        color: primary,
+                        decorative: true,
+                      ),
+                      label: Text(
+                        isExpanded
+                            ? locale.strings.historyHidePlayerBtn
+                            : locale.strings.historyPlayLocalBtn,
+                      ),
+                    ),
+                  ),
                 ),
+                if (isExpanded)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.md),
+                    child: AudioPlayerBar(
+                      key: ValueKey('hist-${e.id}'),
+                      filePath: resolvedPath,
+                      compact: true,
+                    ),
+                  ),
               ],
-            ],
-          ),
-        ),
-        trailing: _statusChip(e.status, locale),
-      ),
+            )
+          : tile,
     );
   }
 

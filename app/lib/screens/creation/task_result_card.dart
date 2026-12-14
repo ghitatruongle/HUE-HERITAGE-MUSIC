@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -38,6 +39,58 @@ class TaskResultCard extends StatefulWidget {
 
 class _TaskResultCardState extends State<TaskResultCard> {
   bool _saving = false;
+  late DateTime _taskStartedAt;
+  Timer? _ticker;
+
+  bool get _shouldTick {
+    final st = widget.task.status;
+    return widget.polling &&
+        widget.task.progress != null &&
+        (st == 'running' || st == 'pending' || st == 'queued');
+  }
+
+  void _syncTicker() {
+    if (_shouldTick) {
+      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) {
+          setState(() {});
+        }
+      });
+    } else {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _taskStartedAt = DateTime.now();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant TaskResultCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.task.id != widget.task.id) {
+      _taskStartedAt = DateTime.now();
+    }
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _ticker = null;
+    super.dispose();
+  }
+
+  String _formatMmSs(int seconds) {
+    final s = seconds < 0 ? 0 : seconds;
+    final m = s ~/ 60;
+    final rem = s % 60;
+    return '${m.toString().padLeft(2, '0')}:${rem.toString().padLeft(2, '0')}';
+  }
 
   String _resolvedAudioUrl(ServerConfig server) {
     final raw = widget.task.audioUrl.trim();
@@ -184,10 +237,12 @@ class _TaskResultCardState extends State<TaskResultCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
             children: [
               Text(strings.taskStatusLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.md)),
-              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
                 decoration: BoxDecoration(
@@ -203,8 +258,7 @@ class _TaskResultCardState extends State<TaskResultCard> {
                   ),
                 ),
               ),
-              if (widget.polling) ...[
-                const SizedBox(width: 10),
+              if (widget.polling)
                 Container(
                   width: 20,
                   height: 20,
@@ -222,10 +276,8 @@ class _TaskResultCardState extends State<TaskResultCard> {
                     ),
                   ),
                 ),
-              ],
               if (widget.polling &&
-                  (task.status == 'running' || task.status == 'pending' || task.status == 'queued')) ...[
-                const SizedBox(width: 10),
+                  (task.status == 'running' || task.status == 'pending' || task.status == 'queued'))
                 TextButton.icon(
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
@@ -237,9 +289,41 @@ class _TaskResultCardState extends State<TaskResultCard> {
                   label: Text(strings.cancelBtn, style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant)),
                   onPressed: widget.cancelling ? null : () => widget.onCancel(task.id),
                 ),
-              ],
             ],
           ),
+          if ((task.status == 'running' || task.status == 'pending' || task.status == 'queued') &&
+              task.progress != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Builder(
+              builder: (ctx) {
+                final p = task.progress!.clamp(0.0, 1.0);
+                final elapsedSec = DateTime.now().difference(_taskStartedAt).inSeconds;
+                final elapsed = _formatMmSs(elapsedSec);
+                final eta = (p >= 0.16 && p < 0.99 && elapsedSec >= 3)
+                    ? _formatMmSs(((elapsedSec * (1.0 - p)) / p).round())
+                    : '';
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.xs),
+                      child: LinearProgressIndicator(
+                        value: p,
+                        minHeight: 6,
+                        color: AppTheme.goldReadable(ctx),
+                        backgroundColor: scheme.surfaceContainerHighest,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      strings.taskProgressMeta((p * 100).round(), elapsed, eta),
+                      style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
           if (task.reason.isNotEmpty &&
               task.status != 'failed' &&
               task.status != 'error') ...[
@@ -294,6 +378,13 @@ class _TaskResultCardState extends State<TaskResultCard> {
                 onPressed: _saving ? null : _saveAudio,
               ),
             ),
+            if (hasLocal) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                strings.localCreationSavedToLibrary,
+                style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+              ),
+            ],
           ],
         ],
       ),

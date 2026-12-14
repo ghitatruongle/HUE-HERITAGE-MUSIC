@@ -29,6 +29,7 @@ flutter_macos_podfile_setup
 target 'Runner' do
   use_frameworks!
 
+  pod 'AceStepNative', :path => '../native/acestep_apple'
   flutter_install_all_macos_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do
     inherit! :search_paths
@@ -42,6 +43,7 @@ post_install do |installer|
       if config.build_settings['MACOSX_DEPLOYMENT_TARGET'].to_s.split('.').first.to_i < 12
         config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
       end
+      config.build_settings['EXCLUDED_ARCHS[sdk=macosx*]'] = 'x86_64'
     end
   end
 end

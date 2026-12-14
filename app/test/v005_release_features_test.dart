@@ -164,8 +164,8 @@ void main() {
     );
   });
 
-  test('Version is official 0.0.5 and HueIcons.autoAwesome is not sparkle AI icon', () {
-    expect(AppConstants.appVersion, '0.0.5');
+  test('Version is official 0.0.6 and HueIcons.autoAwesome is not sparkle AI icon', () {
+    expect(AppConstants.appVersion, '0.0.6');
     expect(HueIcons.autoAwesome, isNot(Icons.auto_awesome_outlined));
     expect(hueIconLabels[HueIcons.autoAwesome], 'Sáng tác');
   });
@@ -182,7 +182,7 @@ void main() {
     );
     expect(macOptimal.tier, LocalAiTier.optimal);
     expect(macOptimal.recommendedQuant, 'Q8_0');
-    expect(macOptimal.estimatedDownloadGb, 3.5);
+    expect(macOptimal.estimatedDownloadGb, 3.10);
 
     final macMinimum = evaluateHardwareCapability(
       osName: 'macos',
@@ -195,7 +195,7 @@ void main() {
     );
     expect(macMinimum.tier, LocalAiTier.minimum);
     expect(macMinimum.recommendedQuant, 'Q4_K_M');
-    expect(macMinimum.estimatedDownloadGb, 2.5);
+    expect(macMinimum.estimatedDownloadGb, 2.03);
 
     final macIntelSlow = evaluateHardwareCapability(
       osName: 'macos',
@@ -220,6 +220,7 @@ void main() {
     );
     expect(winOptimal.tier, LocalAiTier.optimal);
     expect(winOptimal.recommendedQuant, 'Q8_0');
+    expect(winOptimal.estimatedDownloadGb, 3.10);
 
     final winMinimum = evaluateHardwareCapability(
       osName: 'windows',
@@ -233,6 +234,21 @@ void main() {
     );
     expect(winMinimum.tier, LocalAiTier.minimum);
     expect(winMinimum.recommendedQuant, 'Q4_K_M');
+    expect(winMinimum.estimatedDownloadGb, 2.03);
+
+    final linuxOptimal = evaluateHardwareCapability(
+      osName: 'linux',
+      arch: 'x86_64',
+      cpuModel: 'AMD Ryzen 7',
+      gpuName: 'AMD Radeon RX 6700 XT',
+      vramGb: 12,
+      ramGb: 32,
+      freeDiskGb: 64,
+      vulkanAvailable: true,
+    );
+    expect(linuxOptimal.tier, LocalAiTier.optimal);
+    expect(linuxOptimal.recommendedQuant, 'Q8_0');
+    expect(linuxOptimal.estimatedDownloadGb, 3.10);
 
     final winCpuSlow = evaluateHardwareCapability(
       osName: 'windows',
@@ -256,7 +272,7 @@ void main() {
     expect(winUnsupported.tier, LocalAiTier.unsupported);
     expect(winUnsupported.reasons, containsAll(['low_ram', 'low_disk']));
 
-    final mobile = evaluateHardwareCapability(
+    final androidCpuOnly = evaluateHardwareCapability(
       osName: 'android',
       arch: 'arm64',
       cpuModel: 'Snapdragon',
@@ -264,8 +280,30 @@ void main() {
       ramGb: 12,
       freeDiskGb: 64,
     );
-    expect(mobile.tier, LocalAiTier.unsupported);
-    expect(mobile.reasons, contains('non_desktop'));
+    expect(androidCpuOnly.tier, LocalAiTier.cpuSlow);
+    expect(androidCpuOnly.recommendedQuant, 'Q5_K_M');
+
+    final samsungJ6 = evaluateHardwareCapability(
+      osName: 'android',
+      arch: 'armeabi-v7a',
+      cpuModel: 'Samsung J6',
+      gpuName: '',
+      ramGb: 2.8,
+      freeDiskGb: 16,
+    );
+    expect(samsungJ6.tier, LocalAiTier.unsupported);
+    expect(samsungJ6.reasons, containsAll(['mobile_32bit_cpu', 'mobile_low_ram']));
+
+    final webUnsupported = evaluateHardwareCapability(
+      osName: 'web',
+      arch: 'wasm',
+      cpuModel: '',
+      gpuName: '',
+      ramGb: 16,
+      freeDiskGb: 64,
+    );
+    expect(webUnsupported.tier, LocalAiTier.unsupported);
+    expect(webUnsupported.reasons, contains('non_desktop'));
   });
 
   test('RemoteServerMusicBackend reports remote capabilities cleanly', () async {

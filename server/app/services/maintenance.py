@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -54,6 +55,44 @@ def _cleanup_orphan_lesson_samples(db: Session) -> dict:
     return {"dirs": count, "bytes": freed}
 
 
+def _protected_manual_lesson_shas(lessons_root: Path) -> set[str]:
+    protected: set[str] = set()
+    if not lessons_root.exists():
+        return protected
+    for p in lessons_root.glob("*.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("manual_aligned"):
+                protected.add(p.stem)
+        except Exception:
+            continue
+    return protected
+
+
+def _cleanup_lesson_cache(dir_path: Path, retention_days: int) -> dict:
+    freed = 0
+    count = 0
+    if retention_days <= 0 or not dir_path.exists():
+        return {"files": count, "bytes": freed}
+    protected = _protected_manual_lesson_shas(dir_path)
+    now = time.time()
+    for f in dir_path.rglob("*"):
+        try:
+            rel = f.relative_to(dir_path)
+            top = rel.parts[0]
+            sha_part = Path(top).stem if top.endswith(".json") else top
+            if sha_part in protected:
+                continue
+            if f.is_file() and f.name != ".gitkeep" and now - f.stat().st_mtime > retention_days * 86400:
+                size = f.stat().st_size
+                f.unlink()
+                freed += size
+                count += 1
+        except OSError:
+            pass
+    return {"files": count, "bytes": freed}
+
+
 def run_storage_cleanup(db: Session) -> dict:
     storage_root = Path(settings.storage_dir)
     return {
@@ -62,9 +101,10 @@ def run_storage_cleanup(db: Session) -> dict:
         "analysis": _cleanup_dir(
             storage_root / "analysis", settings.analysis_retention_days, exclude_subdirs={"lessons"}
         ),
-        "lesson_cache": _cleanup_dir(storage_root / "analysis" / "lessons", settings.lesson_cache_retention_days),
+        "lesson_cache": _cleanup_lesson_cache(storage_root / "analysis" / "lessons", settings.lesson_cache_retention_days),
         "restored": _cleanup_dir(storage_root / "heritage" / "restored", settings.restored_retention_days),
         "musicxml": _cleanup_dir(storage_root / "heritage" / "musicxml", settings.musicxml_retention_days),
+        "temp": _cleanup_dir(storage_root / "temp", 1),
         "lesson_samples_orphan": _cleanup_orphan_lesson_samples(db),
     }
 

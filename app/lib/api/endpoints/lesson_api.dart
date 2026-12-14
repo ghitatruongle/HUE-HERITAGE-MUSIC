@@ -35,13 +35,23 @@ class LessonApi {
     throw DioException(requestOptions: res.requestOptions, error: 'Invalid lesson response');
   }
 
-  Future<PracticeResult> practiceBytes(String lessonId, int section, Uint8List bytes, {void Function(int, int)? onProgress}) async {
+  Future<PracticeResult> practiceBytes(
+    String lessonId,
+    int section,
+    Uint8List bytes, {
+    double speed = 1.0,
+    void Function(int, int)? onProgress,
+  }) async {
     final form = FormData.fromMap({
       'file': MultipartFile.fromBytes(bytes, filename: 'practice.wav'),
     });
+    final params = <String, dynamic>{'section': section};
+    if ((speed - 1.0).abs() > 0.01) {
+      params['speed'] = speed;
+    }
     final res = await dio.post(
       '/api/lessons/$lessonId/practice',
-      queryParameters: {'section': section},
+      queryParameters: params,
       data: form,
       options: ApiClient.dspOptions,
       onSendProgress: onProgress,
@@ -53,8 +63,20 @@ class LessonApi {
     throw DioException(requestOptions: res.requestOptions, error: 'Invalid practice response');
   }
 
-  Future<PracticeResult> practiceFile(String lessonId, int section, String path, {void Function(int, int)? onProgress}) async {
-    return practiceBytes(lessonId, section, await XFile(path).readAsBytes(), onProgress: onProgress);
+  Future<PracticeResult> practiceFile(
+    String lessonId,
+    int section,
+    String path, {
+    double speed = 1.0,
+    void Function(int, int)? onProgress,
+  }) async {
+    return practiceBytes(
+      lessonId,
+      section,
+      await XFile(path).readAsBytes(),
+      speed: speed,
+      onProgress: onProgress,
+    );
   }
 
   Future<List<ScaleInfo>> scales() async {
@@ -109,6 +131,43 @@ class LessonApi {
 
   String sampleUrl(String lessonId, int section) {
     return '${dio.options.baseUrl}/api/lessons/$lessonId/sections/$section/sample.wav';
+  }
+
+  Future<LessonDetail> updateSections(String lessonId, List<Map<String, dynamic>> sections) async {
+    final res = await dio.put(
+      '/api/lessons/$lessonId/sections',
+      data: {'sections': sections},
+      options: ApiClient.dspOptions,
+    );
+    final data = res.data;
+    if (data is Map) {
+      return LessonDetail.fromJson(Map<String, dynamic>.from(data));
+    }
+    return detail(lessonId);
+  }
+
+  Future<LessonDetail> rebuildLesson(String lessonId) async {
+    final res = await dio.post(
+      '/api/lessons/$lessonId/rebuild',
+      options: ApiClient.dspOptions,
+    );
+    final data = res.data;
+    if (data is Map) {
+      return LessonDetail.fromJson(Map<String, dynamic>.from(data));
+    }
+    return detail(lessonId);
+  }
+
+  Future<Uint8List> fetchAdminSectionAudio(String lessonId, int section) async {
+    final res = await dio.get<List<int>>(
+      '/api/lessons/$lessonId/sections/$section/admin-audio.wav',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final raw = res.data;
+    if (raw == null || raw.isEmpty) {
+      throw DioException(requestOptions: res.requestOptions, error: 'Empty section audio');
+    }
+    return Uint8List.fromList(raw);
   }
 
   Future<ProgressPage> myProgress({String lessonId = '', int limit = 100}) async {

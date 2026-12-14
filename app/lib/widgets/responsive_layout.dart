@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/theme/app_theme.dart';
@@ -85,26 +86,30 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
       _visitedTabs.add(widget.selectedIndex.clamp(0, widget.destinations.length - 1));
     }
     final contentArea = _buildContentArea();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return PopScope(
-      canPop: widget.selectedIndex == 0,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && widget.selectedIndex != 0) {
-          widget.onDestinationSelected(0);
-        }
-      },
-      child: Scaffold(
-      floatingActionButton: widget.floatingActionButton,
-      body: Column(
-        children: [
-          Expanded(
-            child: isDesktop
-                ? _buildDesktopLayout(context, locale, server, contentArea)
-                : _buildMobileLayout(contentArea),
-          ),
-        ],
-      ),
-      bottomNavigationBar: isDesktop ? null : _buildMobileBottomBar(context, locale),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+      child: PopScope(
+        canPop: widget.selectedIndex == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && widget.selectedIndex != 0) {
+            widget.onDestinationSelected(0);
+          }
+        },
+        child: Scaffold(
+        floatingActionButton: widget.floatingActionButton,
+        body: Column(
+          children: [
+            Expanded(
+              child: isDesktop
+                  ? _buildDesktopLayout(context, locale, server, contentArea)
+                  : _buildMobileLayout(contentArea),
+            ),
+          ],
+        ),
+        bottomNavigationBar: isDesktop ? null : _buildMobileBottomBar(context, locale),
+        ),
       ),
     );
   }
@@ -140,8 +145,13 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     final sidebarBg = Theme.of(context).colorScheme.surfaceContainerHighest;
     final borderColor = Theme.of(context).colorScheme.outline;
 
-    return Row(
-      children: [
+    return SafeArea(
+      top: true,
+      left: true,
+      right: true,
+      bottom: false,
+      child: Row(
+        children: [
         AnimatedContainer(
           duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : AppMotion.base,
           width: _isSidebarCollapsed ? 72 : 250,
@@ -292,6 +302,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
           child: contentArea,
         ),
       ],
+      ),
     );
   }
 
@@ -462,7 +473,13 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     );
   }
 
-  Widget _buildMobileLayout(Widget contentArea) => contentArea;
+  Widget _buildMobileLayout(Widget contentArea) => SafeArea(
+        top: true,
+        left: true,
+        right: true,
+        bottom: false,
+        child: contentArea,
+      );
 
   void _showAllDestinationsSheet(BuildContext context, LocaleProvider locale) {
     showModalBottomSheet<void>(
@@ -601,6 +618,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
   Widget _buildMobileBottomBar(BuildContext context, LocaleProvider locale) {
     if (widget.destinations.length <= 5) {
       return NavigationBar(
+        height: 64,
         selectedIndex: widget.selectedIndex < widget.destinations.length ? widget.selectedIndex : 0,
         onDestinationSelected: widget.onDestinationSelected,
         destinations: [
@@ -630,6 +648,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     final currentIndex = activeInTop != -1 ? activeInTop : moreIndex;
 
     return NavigationBar(
+      height: 64,
       selectedIndex: currentIndex.clamp(0, moreIndex),
       onDestinationSelected: (index) {
         if (index >= moreIndex) {

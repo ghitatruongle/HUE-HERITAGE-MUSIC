@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:dio/dio.dart' show DioException;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:dio/dio.dart' show DioException, Options, ResponseType;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, Uint8List, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -16,10 +18,18 @@ import '../../services/auth_service.dart';
 import '../../services/connectivity_guard.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
+import '../../services/learning/local_lesson_engine.dart';
+import '../../services/learning/offline_lesson_store.dart';
+import '../../services/local_ai/hardware_probe_service.dart';
+import '../../services/local_ai/local_ai_controller.dart';
+import '../../services/local_ai/local_creations_store.dart';
+import '../../services/local_ai/local_heritage_presets.dart';
 import '../../services/locale_provider.dart';
+import '../../services/music_backend/local_on_device_music_backend.dart';
 import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/music_backend/remote_server_music_backend.dart';
 import '../../services/server_config.dart';
+import '../settings/settings_screen.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/empty_state.dart';
@@ -65,6 +75,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   bool _showMasterPlayer = false;
 
   final TextEditingController _customLyricsCtrl = TextEditingController();
+  final TextEditingController _coverStyleCtrl = TextEditingController();
+  final TextEditingController _coverLyricsCtrl = TextEditingController();
   String _vocalTab2 = 'Nữ';
   String _tempoTab2 = 'Vừa';
   String _moodTab2 = 'Trữ tình';
@@ -73,38 +85,53 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   String _vocalTab1 = 'Nữ';
   String _tempoTab1 = 'Vừa';
+  String _moodTab1 = 'Trữ tình';
   int _durationTab1 = 60;
   double _strengthTab1 = 0.8;
 
+  bool _coverUseFile = false;
+  bool _tuneSourceCached = false;
+  bool _downloadingTuneSource = false;
+
   int _loadEpoch = 0;
-  int _watchEpochTab1 = 0;
-  int _watchEpochTab2 = 0;
-  StreamSubscription<MusicTask>? _subTab1;
-  StreamSubscription<MusicTask>? _subTab2;
+  final List<int> _watchEpochs = [0, 0];
+  final List<StreamSubscription<MusicTask>?> _tabSubs = [null, null];
 
   bool _busyTab1 = false;
   bool _busyTab2 = false;
-  bool _pollingTab1 = false;
-  bool _pollingTab2 = false;
+  final List<bool> _tabPolling = [false, false];
   final Set<String> _cancellingIds = {};
   String? _trackedToken;
   String? _trackedServerUrl;
+  MusicBackendKind? _trackedLocalMode;
+  String? _trackedBundleId;
   bool _didInitScope = false;
 
-  MusicTask? _taskTab1;
-  MusicTask? _taskTab2;
-  String? _errorTab1;
-  String? _errorTab2;
+  LocalOnDeviceMusicBackend? _ownedLocalBackend;
+  LocalAiController? _boundLocalController;
+  String _localCoverAudioPath = '';
+  String _localCoverAudioName = '';
+  Uint8List? _localCoverAudioBytes;
+  String _tab2CoverAudioPath = '';
+  String _tab2CoverAudioName = '';
+  Uint8List? _tab2CoverAudioBytes;
+  final Set<String> _pickedTempFiles = {};
 
-  int _cancelTabWatcher(bool isTab1) {
-    if (isTab1) {
-      unawaited(_subTab1?.cancel());
-      _subTab1 = null;
-      return ++_watchEpochTab1;
-    }
-    unawaited(_subTab2?.cancel());
-    _subTab2 = null;
-    return ++_watchEpochTab2;
+  void _deletePickedTemp(String path) {
+    if (path.isEmpty || !_pickedTempFiles.remove(path)) return;
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
+  }
+
+  final List<MusicTask?> _tabTasks = [null, null];
+  final List<String?> _tabErrors = [null, null];
+
+  int _cancelTabWatcher(int tabIndex) {
+    unawaited(_tabSubs[tabIndex]?.cancel());
+    _tabSubs[tabIndex] = null;
+    return ++_watchEpochs[tabIndex];
   }
 
   @override
@@ -118,7 +145,122 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     _loadInitialData();
   }
 
-  MusicGenerationBackend _backend(ServerConfig server) {
+  HeritageItem? _resolveTuneById(String heritageId) {
+    return _tunes.where((t) => t.id == heritageId).firstOrNull ??
+        LocalHeritagePresets.defaultTunes.where((t) => t.id == heritageId).firstOrNull;
+  }
+
+  LocalOnDeviceMusicBackend? _currentLocalBackendIfAny() {
+    try {
+      return Provider.of<LocalOnDeviceMusicBackend>(context, listen: false);
+    } on ProviderNotFoundException {
+      return _ownedLocalBackend;
+    }
+  }
+
+  Future<Uint8List?> Function(String heritageId) _remoteSourceFetcher(ServerConfig server) {
+    return (String heritageId) async {
+      final id = heritageId.trim();
+      if (id.isEmpty || !server.hasServer || LocalLessonEngine.isBuiltInLesson(id)) {
+        return null;
+      }
+      try {
+        final res = await server.api.dio.get<List<int>>(
+          '/api/heritage/$id/local-source',
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: const {'X-Hue-Client': 'native-app'},
+          ),
+        );
+        final data = res.data;
+        if (data != null && data.isNotEmpty) {
+          return Uint8List.fromList(data);
+        }
+      } catch (_) {}
+      return null;
+    };
+  }
+
+  Future<void> _refreshTuneSourceCache() async {
+    final tune = _selectedTune;
+    if (kIsWeb || tune == null) {
+      if (mounted && _tuneSourceCached) {
+        setState(() => _tuneSourceCached = false);
+      }
+      return;
+    }
+    final cached = await OfflineLessonStore().hasFullAudio(tune.id);
+    if (!mounted || _selectedTune?.id != tune.id) return;
+    if (_tuneSourceCached != cached) {
+      setState(() => _tuneSourceCached = cached);
+    }
+  }
+
+  Future<void> _downloadSelectedTuneForLocal() async {
+    final tune = _selectedTune;
+    if (kIsWeb || tune == null || _downloadingTuneSource) return;
+    final server = context.read<ServerConfig>();
+    final strings = context.read<LocaleProvider>().strings;
+    setState(() => _downloadingTuneSource = true);
+    var saved = false;
+    try {
+      final bytes = await _remoteSourceFetcher(server)(tune.id);
+      if (bytes != null && bytes.isNotEmpty) {
+        saved = await OfflineLessonStore().saveFullAudio(tune.id, bytes);
+      }
+    } catch (_) {
+      saved = false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloadingTuneSource = false;
+          if (_selectedTune?.id == tune.id && saved) {
+            _tuneSourceCached = true;
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              saved ? strings.creationSourceDownloadDone : strings.creationSourceDownloadFailed,
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+
+  LocalOnDeviceMusicBackend _resolveLocalBackend(LocalAiController activeLocal) {
+    final fetcher = _remoteSourceFetcher(context.read<ServerConfig>());
+    try {
+      final shared = Provider.of<LocalOnDeviceMusicBackend>(context, listen: false);
+      shared.bindResolvers(
+        tuneResolver: _resolveTuneById,
+        srcAudioResolver: () => _tabController.index == 1 ? _tab2CoverAudioPath : '',
+        remoteSourceFetcher: fetcher,
+      );
+      return shared;
+    } on ProviderNotFoundException {
+      if (!identical(_boundLocalController, activeLocal) || _ownedLocalBackend == null) {
+        unawaited(_ownedLocalBackend?.dispose());
+        _boundLocalController = activeLocal;
+        _ownedLocalBackend = LocalOnDeviceMusicBackend(
+          activeLocal,
+          tuneResolver: _resolveTuneById,
+          srcAudioResolver: () => _tabController.index == 1 ? _tab2CoverAudioPath : '',
+          remoteSourceFetcher: fetcher,
+          creationsStore: LocalCreationsStore.maybeOf(context, listen: false),
+        );
+      }
+      return _ownedLocalBackend!;
+    }
+  }
+
+  MusicGenerationBackend _backend(ServerConfig server, {LocalAiController? localAi}) {
+    final activeLocal = localAi ?? LocalAiController.maybeOf(context, listen: false);
+    if (activeLocal != null && activeLocal.mode == MusicBackendKind.localOnDevice) {
+      return _resolveLocalBackend(activeLocal);
+    }
     return RemoteServerMusicBackend.fromDio(
       server.api.dio,
       serverConfigured: server.hasServer,
@@ -128,8 +270,10 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _loadInitialData() async {
     final epoch = ++_loadEpoch;
     final server = context.read<ServerConfig>();
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
     final dio = server.api.dio;
-    final backend = _backend(server);
+    final backend = _backend(server, localAi: localAi);
     final musicApi = MusicApi(dio);
 
     try {
@@ -148,10 +292,19 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
     try {
       List<HeritageItem> items = [];
-      try {
-        items = await musicApi.getHeritageTunes();
-      } catch (_) {
-        items = (await HeritageApi(dio).list(limit: 200)).items;
+      if (!isLocal) {
+        try {
+          items = await musicApi.getHeritageTunes();
+        } catch (_) {
+          items = (await HeritageApi(dio).list(limit: 200)).items;
+        }
+      } else if (server.hasServer && await ConnectivityGuard.instance.isOnline) {
+        try {
+          items = await musicApi.getHeritageTunes();
+        } catch (_) {}
+      }
+      if (isLocal && items.isEmpty) {
+        items = List<HeritageItem>.from(LocalHeritagePresets.defaultTunes);
       }
 
       final seenTune = <String>{};
@@ -168,16 +321,60 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           } else {
             _selectedTune = null;
           }
+          if (isLocal) {
+            _applyLocalDurationClamp(localAi);
+          }
           _loadingTunes = false;
+          _loadTunesError = null;
         });
+        unawaited(_refreshTuneSourceCache());
       }
     } catch (e) {
       if (mounted && epoch == _loadEpoch) {
-        setState(() {
-          _loadingTunes = false;
-          _loadTunesError = ApiClient.describe(e);
-        });
+        if (isLocal) {
+          final fallbackTunes = List<HeritageItem>.from(LocalHeritagePresets.defaultTunes);
+          setState(() {
+            _tunes = fallbackTunes;
+            _selectedTune = fallbackTunes.firstOrNull;
+            _applyLocalDurationClamp(localAi);
+            _loadingTunes = false;
+            _loadTunesError = null;
+          });
+          unawaited(_refreshTuneSourceCache());
+        } else {
+          setState(() {
+            _loadingTunes = false;
+            _loadTunesError = ApiClient.describe(e);
+          });
+        }
       }
+    }
+  }
+
+  List<String> _durationOptions(LocalAiController? localAi) {
+    if (localAi?.mode != MusicBackendKind.localOnDevice) {
+      return const ['15', '30', '60', '90', '120'];
+    }
+    final probe = localAi?.probeResult;
+    if (probe?.tier == LocalAiTier.cpuSlow) {
+      return const ['15', '30'];
+    }
+    if (probe != null &&
+        ((probe.osName.toLowerCase() == 'ios' && probe.ramGb < 5.5) ||
+            (probe.osName.toLowerCase() == 'android' && probe.ramGb < 7.2))) {
+      return const ['15', '30', '60'];
+    }
+    return const ['15', '30', '60', '90'];
+  }
+
+  void _applyLocalDurationClamp(LocalAiController? localAi) {
+    final durOptions = _durationOptions(localAi);
+    final maxSec = int.parse(durOptions.last);
+    if (!durOptions.contains('$_durationTab1')) {
+      _durationTab1 = maxSec;
+    }
+    if (!durOptions.contains('$_durationTab2')) {
+      _durationTab2 = maxSec;
     }
   }
 
@@ -191,61 +388,147 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   @override
   void dispose() {
-    _cancelTabWatcher(true);
-    _cancelTabWatcher(false);
+    for (var i = 0; i < 2; i++) {
+      _cancelTabWatcher(i);
+    }
+    for (final p in List<String>.from(_pickedTempFiles)) {
+      _deletePickedTemp(p);
+    }
+    unawaited(_ownedLocalBackend?.dispose());
     _tabController.dispose();
     _customLyricsCtrl.dispose();
+    _coverStyleCtrl.dispose();
+    _coverLyricsCtrl.dispose();
     super.dispose();
   }
 
+  String _describeCreationError(Object e, dynamic strings) {
+    if (e is StateError) {
+      switch (e.message) {
+        case 'local_busy':
+          return strings.taskNotice('local_busy');
+        case 'cover_source_missing':
+          return strings.coverNoHeritageAudioFallback;
+        case 'cover_file_unreadable':
+          return strings.coverFileUnreadable;
+      }
+    }
+    return ApiClient.describe(e);
+  }
+
   Future<void> _runSingOriginal() async {
-    if (_busyTab1 || _selectedTune == null) return;
+    if (_busyTab1 || (!_coverUseFile && _selectedTune == null)) return;
     final strings = context.read<LocaleProvider>().strings;
-    final backend = _backend(context.read<ServerConfig>());
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final backend = _backend(context.read<ServerConfig>(), localAi: localAi);
     final history = context.read<HistoryService>();
     if (!mounted) return;
-    _cancelTabWatcher(true);
+    if (_coverUseFile && _localCoverAudioPath.isEmpty && _localCoverAudioBytes == null) {
+      setState(() => _tabErrors[0] = strings.coverPickFileRequired);
+      return;
+    }
+    if (isLocal) {
+      if (!localAi!.nativeEngineAvailable) {
+        setState(() => _tabErrors[0] = strings.taskNotice('local_engine_unavailable'));
+        return;
+      }
+      if (!localAi.isSelectedBundleInstalled) {
+        setState(() => _tabErrors[0] = strings.localAiNeedModelAction);
+        return;
+      }
+      if (backend is LocalOnDeviceMusicBackend && backend.hasActiveTask) {
+        setState(() => _tabErrors[0] = strings.taskNotice('local_busy'));
+        return;
+      }
+    }
+    _cancelTabWatcher(0);
     setState(() {
       _busyTab1 = true;
-      _errorTab1 = null;
-      _taskTab1 = null;
-      _pollingTab1 = false;
+      _tabErrors[0] = null;
+      _tabTasks[0] = null;
+      _tabPolling[0] = false;
     });
 
     try {
-      if (!await ConnectivityGuard.instance.isOnline) {
-        if (mounted) setState(() => _errorTab1 = strings.offlineMessage);
+      if (!isLocal && !await ConnectivityGuard.instance.isOnline) {
+        if (mounted) setState(() => _tabErrors[0] = strings.offlineMessage);
         return;
       }
-      final task = await backend.singOriginal(
-        heritageId: _selectedTune!.id,
-        vocal: _vocalTab1,
-        tempo: _tempoTab1,
-        lora: _selectedLora,
-        strength: _strengthTab1,
-        duration: _durationTab1,
-      );
+      final durOptions = _durationOptions(localAi);
+      final effectiveDur = durOptions.contains('$_durationTab1')
+          ? _durationTab1
+          : int.parse(durOptions.last);
+      final customStyle = _coverStyleCtrl.text.trim();
+      final customLyrics = _coverLyricsCtrl.text.trim();
+      final sourceLabel = _coverUseFile
+          ? (_localCoverAudioName.isNotEmpty ? _localCoverAudioName : 'Audio')
+          : (_selectedTune?.title ?? '');
+      final MusicTask task;
+      if (_coverUseFile) {
+        const fallbackStyle = 'Traditional Hue heritage arrangement';
+        task = await backend.coverAudio(
+          filePath: _localCoverAudioPath.isNotEmpty ? _localCoverAudioPath : null,
+          bytes: _localCoverAudioBytes,
+          fileName: _localCoverAudioName.isNotEmpty ? _localCoverAudioName : 'cover_source.wav',
+          heritageId: '',
+          style: customStyle.isNotEmpty ? customStyle : fallbackStyle,
+          lyrics: customLyrics,
+          vocal: _vocalTab1,
+          tempo: _tempoTab1,
+          mood: _moodTab1,
+          lora: _selectedLora,
+          strength: _strengthTab1,
+          duration: effectiveDur,
+        );
+      } else if (customStyle.isNotEmpty) {
+        task = await backend.coverHeritage(
+          heritageId: _selectedTune!.id,
+          style: customStyle,
+          lyrics: customLyrics,
+          vocal: _vocalTab1,
+          tempo: _tempoTab1,
+          mood: _moodTab1,
+          lora: _selectedLora,
+          strength: _strengthTab1,
+          duration: effectiveDur,
+        );
+      } else {
+        task = await backend.singOriginal(
+          heritageId: _selectedTune!.id,
+          vocal: _vocalTab1,
+          tempo: _tempoTab1,
+          lora: _selectedLora,
+          strength: _strengthTab1,
+          duration: effectiveDur,
+        );
+      }
 
+      final entryKind = task.kind.isNotEmpty
+          ? task.kind
+          : ((_coverUseFile || customStyle.isNotEmpty) ? 'cover' : 'sing_original');
       history.add(
         HistoryEntry(
           id: task.id,
-          kind: 'sing_original',
-          title: strings.historySingOriginal(_selectedTune!.title),
+          kind: entryKind,
+          title: entryKind == 'cover'
+              ? strings.historyCoverTitle(sourceLabel)
+              : strings.historySingOriginal(sourceLabel),
           status: task.status,
           at: DateTime.now(),
         ),
       );
 
       if (mounted) {
-        setState(() => _taskTab1 = task);
+        setState(() => _tabTasks[0] = task);
         if (task.status == 'running' || task.status == 'pending' || task.status == 'queued') {
-          unawaited(_watchTask(task.id, isTab1: true, durationSeconds: _durationTab1));
+          unawaited(_watchTask(task.id, tabIndex: 0, durationSeconds: effectiveDur, isLocal: isLocal));
         }
       }
     } catch (e) {
       if (mounted) {
-        _handlePossibleMaintenanceError(e);
-        setState(() => _errorTab1 = ApiClient.describe(e));
+        if (!isLocal) _handlePossibleMaintenanceError(e);
+        setState(() => _tabErrors[0] = _describeCreationError(e, strings));
       }
     } finally {
       if (mounted) {
@@ -257,28 +540,48 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _runSingNewLyrics() async {
     if (_busyTab2 || _selectedTune == null) return;
     final strings = context.read<LocaleProvider>().strings;
-    final backend = _backend(context.read<ServerConfig>());
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final backend = _backend(context.read<ServerConfig>(), localAi: localAi);
     final history = context.read<HistoryService>();
     if (!mounted) return;
     final lyrics = _customLyricsCtrl.text.trim();
     if (lyrics.isEmpty) {
-      setState(() => _errorTab2 = strings.creationLyricsRequired);
+      setState(() => _tabErrors[1] = strings.creationLyricsRequired);
       return;
     }
+    if (isLocal) {
+      if (!localAi!.nativeEngineAvailable) {
+        setState(() => _tabErrors[1] = strings.taskNotice('local_engine_unavailable'));
+        return;
+      }
+      if (!localAi.isSelectedBundleInstalled) {
+        setState(() => _tabErrors[1] = strings.localAiNeedModelAction);
+        return;
+      }
+      if (backend is LocalOnDeviceMusicBackend && backend.hasActiveTask) {
+        setState(() => _tabErrors[1] = strings.taskNotice('local_busy'));
+        return;
+      }
+    }
 
-    _cancelTabWatcher(false);
+    _cancelTabWatcher(1);
     setState(() {
       _busyTab2 = true;
-      _errorTab2 = null;
-      _taskTab2 = null;
-      _pollingTab2 = false;
+      _tabErrors[1] = null;
+      _tabTasks[1] = null;
+      _tabPolling[1] = false;
     });
 
     try {
-      if (!await ConnectivityGuard.instance.isOnline) {
-        if (mounted) setState(() => _errorTab2 = strings.offlineMessage);
+      if (!isLocal && !await ConnectivityGuard.instance.isOnline) {
+        if (mounted) setState(() => _tabErrors[1] = strings.offlineMessage);
         return;
       }
+      final durOptions = _durationOptions(localAi);
+      final effectiveDur = durOptions.contains('$_durationTab2')
+          ? _durationTab2
+          : int.parse(durOptions.last);
       final task = await backend.singNewLyrics(
         heritageId: _selectedTune!.id,
         newLyrics: lyrics,
@@ -287,29 +590,32 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         mood: _moodTab2,
         lora: _selectedLora,
         strength: _strengthTab2,
-        duration: _durationTab2,
+        duration: effectiveDur,
       );
 
+      final entryKind = task.kind.isNotEmpty ? task.kind : 'sing_new_lyrics';
       history.add(
         HistoryEntry(
           id: task.id,
-          kind: 'sing_new_lyrics',
-          title: strings.historySingNew(_selectedTune!.title),
+          kind: entryKind,
+          title: entryKind == 'cover'
+              ? strings.historyCoverTitle(_selectedTune!.title)
+              : strings.historySingNew(_selectedTune!.title),
           status: task.status,
           at: DateTime.now(),
         ),
       );
 
       if (mounted) {
-        setState(() => _taskTab2 = task);
+        setState(() => _tabTasks[1] = task);
         if (task.status == 'running' || task.status == 'pending' || task.status == 'queued') {
-          unawaited(_watchTask(task.id, isTab1: false, durationSeconds: _durationTab2));
+          unawaited(_watchTask(task.id, tabIndex: 1, durationSeconds: effectiveDur, isLocal: isLocal));
         }
       }
     } catch (e) {
       if (mounted) {
-        _handlePossibleMaintenanceError(e);
-        setState(() => _errorTab2 = ApiClient.describe(e));
+        if (!isLocal) _handlePossibleMaintenanceError(e);
+        setState(() => _tabErrors[1] = _describeCreationError(e, strings));
       }
     } finally {
       if (mounted) {
@@ -318,33 +624,32 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     }
   }
 
-  Future<void> _watchTask(String id, {required bool isTab1, required int durationSeconds}) async {
-    final epoch = isTab1 ? _watchEpochTab1 : _watchEpochTab2;
-    bool isCurrent() => mounted && epoch == (isTab1 ? _watchEpochTab1 : _watchEpochTab2);
+  Future<void> _watchTask(
+    String id, {
+    required int tabIndex,
+    required int durationSeconds,
+    bool isLocal = false,
+  }) async {
+    final epoch = _watchEpochs[tabIndex];
+    bool isCurrent() => mounted && epoch == _watchEpochs[tabIndex];
 
     void apply(MusicTask t) {
       if (!isCurrent()) return;
       setState(() {
-        if (isTab1) {
-          _taskTab1 = t;
-        } else {
-          _taskTab2 = t;
-        }
+        _tabTasks[tabIndex] = t;
       });
     }
 
-    if (!kIsWeb) {
+    final timeoutSec = (isLocal ? 600 : 150) + durationSeconds * (isLocal ? 8 : 3);
+    if (!kIsWeb || isLocal) {
       var reachedTerminal = false;
       try {
-        final backend = _backend(context.read<ServerConfig>());
+        final localAi = LocalAiController.maybeOf(context, listen: false);
+        final backend = _backend(context.read<ServerConfig>(), localAi: localAi);
         final history = context.read<HistoryService>();
         if (!isCurrent()) return;
         setState(() {
-          if (isTab1) {
-            _pollingTab1 = true;
-          } else {
-            _pollingTab2 = true;
-          }
+          _tabPolling[tabIndex] = true;
         });
         final done = Completer<void>();
         final sub = backend.watchTask(id).listen(
@@ -355,7 +660,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             }
             apply(t);
             if (t.status != 'running' && t.status != 'pending' && t.status != 'queued') {
-              history.updateStatus(id, t.status);
+              history.updateStatus(id, t.status, localFilePath: t.localFilePath);
               reachedTerminal = true;
               if (!done.isCompleted) done.complete();
             }
@@ -367,91 +672,76 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             if (!done.isCompleted) done.complete();
           },
         );
-        if (isTab1) {
-          _subTab1 = sub;
+        _tabSubs[tabIndex] = sub;
+        if (isLocal) {
+          await done.future;
         } else {
-          _subTab2 = sub;
+          await done.future.timeout(
+            Duration(seconds: timeoutSec),
+            onTimeout: () {},
+          );
         }
-        await done.future.timeout(
-          Duration(seconds: 150 + durationSeconds * 3),
-          onTimeout: () {},
-        );
         await sub.cancel();
-        if (isTab1 && identical(_subTab1, sub)) _subTab1 = null;
-        if (!isTab1 && identical(_subTab2, sub)) _subTab2 = null;
+        if (identical(_tabSubs[tabIndex], sub)) _tabSubs[tabIndex] = null;
         if (!isCurrent()) return;
         if (reachedTerminal) {
           setState(() {
-            if (isTab1) {
-              _pollingTab1 = false;
-            } else {
-              _pollingTab2 = false;
-            }
+            _tabPolling[tabIndex] = false;
           });
           return;
         }
       } catch (_) {}
     }
     if (!isCurrent()) return;
-    await _pollTask(id, isTab1: isTab1, durationSeconds: durationSeconds, epoch: epoch);
+    await _pollTask(id, tabIndex: tabIndex, durationSeconds: durationSeconds, epoch: epoch);
   }
 
-  Future<void> _pollTask(String id, {required bool isTab1, required int durationSeconds, required int epoch}) async {
-    bool isCurrent() => mounted && epoch == (isTab1 ? _watchEpochTab1 : _watchEpochTab2);
+  Future<void> _pollTask(String id, {required int tabIndex, required int durationSeconds, required int epoch}) async {
+    bool isCurrent() => mounted && epoch == _watchEpochs[tabIndex];
     if (!isCurrent()) return;
     final history = context.read<HistoryService>();
     final pollLost = context.read<LocaleProvider>().strings.creationPollLost;
     final taskLost = context.read<LocaleProvider>().strings.creationTaskLost;
     setState(() {
-      if (isTab1) {
-        _pollingTab1 = true;
-      } else {
-        _pollingTab2 = true;
-      }
+      _tabPolling[tabIndex] = true;
     });
-    final deadline = DateTime.now().add(Duration(seconds: 150 + durationSeconds * 3));
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final deadline = DateTime.now().add(
+      Duration(seconds: (isLocal ? 600 : 150) + durationSeconds * (isLocal ? 8 : 3)),
+    );
     var consecutiveFailures = 0;
 
-    while (isCurrent() && DateTime.now().isBefore(deadline)) {
+    while (isCurrent() && (isLocal || DateTime.now().isBefore(deadline))) {
       await Future<void>.delayed(const Duration(seconds: 2));
       if (!mounted || !isCurrent()) return;
-      final backend = _backend(context.read<ServerConfig>());
+      final backend = _backend(
+        context.read<ServerConfig>(),
+        localAi: LocalAiController.maybeOf(context, listen: false),
+      );
       try {
         final t = await backend.getTask(id);
         if (!isCurrent()) return;
         consecutiveFailures = 0;
         setState(() {
-          if (isTab1) {
-            _taskTab1 = t;
-          } else {
-            _taskTab2 = t;
-          }
+          _tabTasks[tabIndex] = t;
         });
         if (t.status != 'running' && t.status != 'pending' && t.status != 'queued') {
-          await history.updateStatus(id, t.status);
+          await history.updateStatus(id, t.status, localFilePath: t.localFilePath);
           break;
         }
       } on DioException catch (e) {
         if (!isCurrent()) return;
         if (e.response?.statusCode == 404) {
           setState(() {
-            if (isTab1) {
-              _errorTab1 = taskLost;
-            } else {
-              _errorTab2 = taskLost;
-            }
+            _tabErrors[tabIndex] = taskLost;
           });
           break;
         }
         consecutiveFailures++;
         if (consecutiveFailures >= 5) {
-          final msg = pollLost(consecutiveFailures);
           setState(() {
-            if (isTab1) {
-              _errorTab1 = msg;
-            } else {
-              _errorTab2 = msg;
-            }
+            _tabErrors[tabIndex] = pollLost(consecutiveFailures);
           });
           break;
         }
@@ -459,13 +749,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         if (!isCurrent()) return;
         consecutiveFailures++;
         if (consecutiveFailures >= 5) {
-          final msg = pollLost(consecutiveFailures);
           setState(() {
-            if (isTab1) {
-              _errorTab1 = msg;
-            } else {
-              _errorTab2 = msg;
-            }
+            _tabErrors[tabIndex] = pollLost(consecutiveFailures);
           });
           break;
         }
@@ -474,11 +759,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
     if (isCurrent()) {
       setState(() {
-        if (isTab1) {
-          _pollingTab1 = false;
-        } else {
-          _pollingTab2 = false;
-        }
+        _tabPolling[tabIndex] = false;
       });
     }
   }
@@ -486,15 +767,17 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   Future<void> _cancelTask(String id) async {
     if (_cancellingIds.contains(id)) return;
     setState(() => _cancellingIds.add(id));
-    final backend = _backend(context.read<ServerConfig>());
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final backend = _backend(context.read<ServerConfig>(), localAi: localAi);
     final history = context.read<HistoryService>();
     try {
       final t = await backend.cancelTask(id);
       await history.updateStatus(id, t.status);
       if (mounted) {
         setState(() {
-          if (_taskTab1?.id == id) _taskTab1 = t;
-          if (_taskTab2?.id == id) _taskTab2 = t;
+          for (var i = 0; i < _tabTasks.length; i++) {
+            if (_tabTasks[i]?.id == id) _tabTasks[i] = t;
+          }
         });
       }
     } catch (e) {
@@ -521,27 +804,58 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       token = context.watch<AuthService>().token;
     } catch (_) {}
     final serverUrl = context.watch<ServerConfig>().baseUrl;
+    final localAi = LocalAiController.maybeOf(context);
+    final localMode = localAi?.mode;
+    final bundleId = localAi?.selectedBundleId;
     if (!_didInitScope) {
       _didInitScope = true;
       _trackedToken = token;
       _trackedServerUrl = serverUrl;
+      _trackedLocalMode = localMode;
+      _trackedBundleId = bundleId;
       return;
     }
-    if (token != _trackedToken || serverUrl != _trackedServerUrl) {
+    final authOrServerOrModeChanged = token != _trackedToken ||
+        serverUrl != _trackedServerUrl ||
+        localMode != _trackedLocalMode;
+    final bundleOnlyChanged = !authOrServerOrModeChanged &&
+        bundleId != _trackedBundleId &&
+        !_tabPolling[0] &&
+        !_tabPolling[1];
+    if (authOrServerOrModeChanged) {
+      final modeChanged = localMode != _trackedLocalMode;
+      final wasLocal = _trackedLocalMode == MusicBackendKind.localOnDevice;
       _trackedToken = token;
       _trackedServerUrl = serverUrl;
-      _cancelTabWatcher(true);
-      _cancelTabWatcher(false);
+      _trackedLocalMode = localMode;
+      _trackedBundleId = bundleId;
+      if (modeChanged && wasLocal) {
+        final activeLocalBackend = _currentLocalBackendIfAny();
+        final activeId = activeLocalBackend?.activeTaskId;
+        if (activeLocalBackend != null && activeId != null) {
+          unawaited(activeLocalBackend.cancelTask(activeId));
+          unawaited(context.read<HistoryService>().updateStatus(activeId, 'cancelled'));
+        }
+      }
+      for (var i = 0; i < 2; i++) {
+        _cancelTabWatcher(i);
+      }
       Future.microtask(() {
         if (mounted) {
           setState(() {
-            _taskTab1 = null;
-            _taskTab2 = null;
-            _errorTab1 = null;
-            _errorTab2 = null;
-            _pollingTab1 = false;
-            _pollingTab2 = false;
+            for (var i = 0; i < 2; i++) {
+              _tabTasks[i] = null;
+              _tabErrors[i] = null;
+              _tabPolling[i] = false;
+            }
           });
+          _reloadInitialData();
+        }
+      });
+    } else if (bundleOnlyChanged) {
+      _trackedBundleId = bundleId;
+      Future.microtask(() {
+        if (mounted) {
           _reloadInitialData();
         }
       });
@@ -575,10 +889,12 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     _syncAuthOrServer(context);
     final features = FeatureFlagsProvider.maybeOf(context);
     final isAdmin = _isAdminViewer(context);
+    final localAi = LocalAiController.maybeOf(context);
     final strings = context.watch<LocaleProvider>().strings;
     if (features != null && !features.creationEnabled && !isAdmin) {
       return Scaffold(
         body: SafeArea(
+          bottom: false,
           child: Column(
             children: [
               _buildHeaderBanner(context),
@@ -598,9 +914,13 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     }
     return Scaffold(
       body: SafeArea(
+        bottom: false,
         child: Column(
           children: [
             _buildHeaderBanner(context),
+            if (localAi != null &&
+                (localAi.canUseLocalAi || localAi.mode == MusicBackendKind.localOnDevice))
+              _buildLocalModeBar(context, localAi, strings),
             _buildTabBar(context),
             Expanded(
               child: _loadingTunes
@@ -628,6 +948,224 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     );
   }
 
+  void _openLocalSettings(BuildContext context, dynamic strings) {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: Text(strings.settingsTitle)),
+            body: const SettingsScreen(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _isAllowedCoverExtension(String nameOrPath, {required bool isLocal}) {
+    final low = nameOrPath.toLowerCase();
+    if (low.endsWith('.wav') || low.endsWith('.mp3')) {
+      return true;
+    }
+    if (!isLocal) {
+      return low.endsWith('.m4a') || low.endsWith('.flac') || low.endsWith('.ogg');
+    }
+    final isApple = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS);
+    if (isApple) {
+      return low.endsWith('.m4a') ||
+          low.endsWith('.aac') ||
+          low.endsWith('.caf') ||
+          low.endsWith('.aiff') ||
+          low.endsWith('.flac');
+    }
+    return false;
+  }
+
+  Future<void> _pickLocalCoverAudio({bool forTab2 = false}) async {
+    final strings = context.read<LocaleProvider>().strings;
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final isApple = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS);
+    final allowed = !isLocal
+        ? const ['wav', 'mp3', 'm4a', 'flac', 'ogg']
+        : (isApple
+            ? const ['wav', 'mp3', 'm4a', 'aac', 'caf', 'aiff', 'flac']
+            : const ['wav', 'mp3']);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: allowed,
+        withData: kIsWeb,
+      );
+      final file = picked?.files.firstOrNull;
+      if (file == null) return;
+      final name = file.name.isNotEmpty
+          ? file.name
+          : (file.path ?? '').split(RegExp(r'[/\\]')).last;
+      final path = file.path ?? '';
+      if (!_isAllowedCoverExtension(name.isNotEmpty ? name : path, isLocal: isLocal)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                isLocal ? strings.coverLocalAudioFormatUnsupported : strings.localAiCoverFormatError,
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      var resolvedPath = path;
+      Uint8List? resolvedBytes = file.bytes;
+      if (!kIsWeb && (resolvedPath.isEmpty || !File(resolvedPath).existsSync())) {
+        final pickedBytes = resolvedBytes;
+        if (pickedBytes != null && pickedBytes.isNotEmpty) {
+          final ext = name.contains('.') ? '.${name.split('.').last}' : '.wav';
+          final temp = File(
+            '${Directory.systemTemp.path}/ghm_cover_pick_${DateTime.now().millisecondsSinceEpoch}$ext',
+          );
+          await temp.writeAsBytes(pickedBytes, flush: true);
+          resolvedPath = temp.path;
+          _pickedTempFiles.add(resolvedPath);
+        }
+      }
+      if (resolvedPath.isEmpty && resolvedBytes == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.coverFileUnreadable)),
+          );
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          if (forTab2) {
+            _deletePickedTemp(_tab2CoverAudioPath);
+            _tab2CoverAudioPath = resolvedPath;
+            _tab2CoverAudioBytes = resolvedBytes;
+            _tab2CoverAudioName = name;
+          } else {
+            _deletePickedTemp(_localCoverAudioPath);
+            _localCoverAudioPath = resolvedPath;
+            _localCoverAudioBytes = resolvedBytes;
+            _localCoverAudioName = name;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Widget _buildLocalModeBar(BuildContext context, LocalAiController localAi, dynamic strings) {
+    final isLocal = localAi.mode == MusicBackendKind.localOnDevice;
+    final bundle = localAi.selectedBundle;
+    final needDownload = isLocal && !localAi.isSelectedBundleInstalled;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
+      decoration: BoxDecoration(
+        color: _surface,
+        border: Border(bottom: BorderSide(color: _outline)),
+      ),
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          HueChip(
+            label: strings.localAiModeRemoteShort,
+            icon: HueIcons.cloud,
+            selected: !isLocal,
+            onTap: () => unawaited(localAi.setMode(MusicBackendKind.remoteServer)),
+          ),
+          HueChip(
+            label: bundle != null && isLocal && localAi.isSelectedBundleInstalled
+                ? '${strings.localAiModeLocalShort} (${bundle.quant})'
+                : strings.localAiModeLocalShort,
+            icon: HueIcons.smartphone,
+            selected: isLocal,
+            onTap: () {
+              setState(() => _applyLocalDurationClamp(localAi));
+              unawaited(localAi.setMode(MusicBackendKind.localOnDevice));
+            },
+          ),
+          if (needDownload)
+            HueButton(
+              label: strings.localAiOpenSettingsBtn,
+              icon: HueIcons.download,
+              variant: HueButtonVariant.gold,
+              size: HueButtonSize.small,
+              onPressed: () => _openLocalSettings(context, strings),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocalCoverPicker(BuildContext context, dynamic strings) {
+    final hasFile = _tab2CoverAudioPath.isNotEmpty || _tab2CoverAudioBytes != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: _surfaceVariant,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: _outline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              HueButton(
+                label: strings.localAiCoverFileBtn,
+                icon: HueIcons.audioFile,
+                variant: HueButtonVariant.ghost,
+                size: HueButtonSize.small,
+                onPressed: () => unawaited(_pickLocalCoverAudio(forTab2: true)),
+              ),
+              if (hasFile)
+                HueButton(
+                  label: strings.localAiClearCoverBtn,
+                  icon: HueIcons.close,
+                  variant: HueButtonVariant.ghost,
+                  size: HueButtonSize.small,
+                  onPressed: () => setState(() {
+                    _deletePickedTemp(_tab2CoverAudioPath);
+                    _tab2CoverAudioPath = '';
+                    _tab2CoverAudioName = '';
+                    _tab2CoverAudioBytes = null;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            hasFile ? strings.localAiCoverSelectedText(_tab2CoverAudioName) : strings.localAiNoCoverHint,
+            style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+          ),
+          if (hasFile && (_tab2CoverAudioBytes != null || (!kIsWeb && _tab2CoverAudioPath.isNotEmpty))) ...[
+            const SizedBox(height: AppSpacing.xs),
+            if (_tab2CoverAudioBytes != null)
+              AudioPlayerBar(bytes: _tab2CoverAudioBytes, compact: true, key: ValueKey('cov-bytes-$_tab2CoverAudioName'))
+            else
+              AudioPlayerBar(filePath: _tab2CoverAudioPath, compact: true, key: ValueKey('cov-path-$_tab2CoverAudioPath')),
+          ],
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            strings.localAiKeepAwakeHint,
+            style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTabBar(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
     return Container(
@@ -649,34 +1187,39 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   }
 
   Widget _buildTabOriginal(BuildContext context) {
-    if (_tunes.isEmpty) {
-      return _buildEmptyTunesState();
-    }
     final item = _selectedTune;
     final server = context.read<ServerConfig>();
 
     return ListView(
       padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
-        _buildTuneSelector(),
-        const SizedBox(height: 14),
-        if (item != null) ...[
-          _buildMusicologyCard(item),
-          const SizedBox(height: 14),
-          _buildMasterLyricsCard(item),
-          const SizedBox(height: 14),
-          _buildMasterPlaybackControls(item, server),
-          const SizedBox(height: 14),
-          _buildAiRecreationControls(),
-          if (_taskTab1 != null) ...[
-            const SizedBox(height: 14),
-            TaskResultCard(
-              task: _taskTab1!,
-              polling: _pollingTab1,
-              cancelling: _cancellingIds.contains(_taskTab1!.id),
-              onCancel: _cancelTask,
-            ),
+        _buildSourceModeCard(context),
+        const SizedBox(height: AppSpacing.md),
+        if (_coverUseFile)
+          _buildFileCoverControls(context)
+        else if (_tunes.isEmpty)
+          _buildEmptyTunesState()
+        else ...[
+          _buildTuneSelector(),
+          const SizedBox(height: AppSpacing.md),
+          if (item != null) ...[
+            _buildMusicologyCard(item),
+            const SizedBox(height: AppSpacing.md),
+            _buildMasterLyricsCard(item),
+            const SizedBox(height: AppSpacing.md),
+            _buildMasterPlaybackControls(item, server),
+            const SizedBox(height: AppSpacing.md),
+            _buildAiRecreationControls(),
           ],
+        ],
+        if (_tabTasks[0] != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          TaskResultCard(
+            task: _tabTasks[0]!,
+            polling: _tabPolling[0],
+            cancelling: _cancellingIds.contains(_tabTasks[0]!.id),
+            onCancel: _cancelTask,
+          ),
         ],
       ],
     );
@@ -713,11 +1256,18 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (item != null) _buildVocalAndStyleControlsTab2(),
+                if (LocalAiController.maybeOf(context)?.mode == MusicBackendKind.localOnDevice) ...[
+                  const SizedBox(height: AppSpacing.md),
+                  _buildLocalCoverPicker(context, strings),
+                ],
                 const SizedBox(height: AppSpacing.md),
                 CommonButton(
                   label: strings.creationRunNewLyricsBtn,
                   loading: _busyTab2,
-                  onPressed: _runSingNewLyrics,
+                  onPressed: (LocalAiController.maybeOf(context)?.mode == MusicBackendKind.localOnDevice &&
+                          (_currentLocalBackendIfAny()?.hasActiveTask ?? false))
+                      ? null
+                      : _runSingNewLyrics,
                 ),
               ],
             ),
@@ -725,19 +1275,254 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         ),
         const SizedBox(height: AppSpacing.md),
         _buildWizardFooter(),
-        if (_errorTab2 != null) ...[
+        if (_tabErrors[1] != null) ...[
           const SizedBox(height: AppSpacing.sm),
-          ErrorPanel(message: _errorTab2!),
+          ErrorPanel(message: _tabErrors[1]!),
         ],
-        if (_taskTab2 != null) ...[
+        if (_tabTasks[1] != null) ...[
           const SizedBox(height: AppSpacing.md),
           TaskResultCard(
-            task: _taskTab2!,
-            polling: _pollingTab2,
-            cancelling: _cancellingIds.contains(_taskTab2!.id),
+            task: _tabTasks[1]!,
+            polling: _tabPolling[1],
+            cancelling: _cancellingIds.contains(_tabTasks[1]!.id),
             onCancel: _cancelTask,
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildSourceModeCard(BuildContext context) {
+    final strings = context.watch<LocaleProvider>().strings;
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: _outline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            strings.coverSourceSectionTitle,
+            style: TextStyle(fontSize: AppFontSize.md, fontWeight: FontWeight.bold, color: _onSurface),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: [
+              HueChip(
+                label: strings.coverSourceHeritage,
+                icon: HueIcons.libraryMusic,
+                selected: !_coverUseFile,
+                onTap: () => setState(() => _coverUseFile = false),
+              ),
+              HueChip(
+                label: strings.coverSourceFile,
+                icon: HueIcons.audioFile,
+                selected: _coverUseFile,
+                onTap: () => setState(() => _coverUseFile = true),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFileCoverControls(BuildContext context) {
+    final strings = context.watch<LocaleProvider>().strings;
+    final localAi = LocalAiController.maybeOf(context);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final localBusy = isLocal && (_currentLocalBackendIfAny()?.hasActiveTask ?? false);
+    final durOptions = _durationOptions(localAi);
+    final selectedDur = durOptions.contains('$_durationTab1') ? '$_durationTab1' : durOptions.last;
+    final hasFile = _localCoverAudioPath.isNotEmpty || _localCoverAudioBytes != null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: _surface,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: _outline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: [
+                  HueButton(
+                    label: strings.coverPickAudioBtn,
+                    icon: HueIcons.audioFile,
+                    variant: HueButtonVariant.ghost,
+                    size: HueButtonSize.small,
+                    onPressed: _pickLocalCoverAudio,
+                  ),
+                  if (hasFile)
+                    HueButton(
+                      label: strings.localAiClearCoverBtn,
+                      icon: HueIcons.close,
+                      variant: HueButtonVariant.ghost,
+                      size: HueButtonSize.small,
+                      onPressed: () => setState(() {
+                        _deletePickedTemp(_localCoverAudioPath);
+                        _localCoverAudioPath = '';
+                        _localCoverAudioName = '';
+                        _localCoverAudioBytes = null;
+                      }),
+                    ),
+                ],
+              ),
+              if (hasFile) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  '${strings.coverSelectedFileLabel} $_localCoverAudioName',
+                  style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                if (_localCoverAudioBytes != null)
+                  AudioPlayerBar(
+                    bytes: _localCoverAudioBytes,
+                    compact: true,
+                    key: ValueKey('tab1-file-bytes-$_localCoverAudioName'),
+                  )
+                else if (!kIsWeb && _localCoverAudioPath.isNotEmpty)
+                  AudioPlayerBar(
+                    filePath: _localCoverAudioPath,
+                    compact: true,
+                    key: ValueKey('tab1-file-path-$_localCoverAudioPath'),
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: _surface,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: _outline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _coverStyleCtrl,
+                decoration: InputDecoration(
+                  labelText: strings.coverStyleLabel,
+                  hintText: strings.coverStyleHint,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: _coverLyricsCtrl,
+                minLines: 2,
+                maxLines: 5,
+                decoration: InputDecoration(
+                  labelText: strings.coverOptionalLyricsLabel,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  Expanded(
+                    child: _dropdownField(strings.creationVocalLabel, _vocalTab1, ['Nữ', 'Nam', 'Không lời'], (v) {
+                      setState(() => _vocalTab1 = v);
+                    }, display: strings.vocalChoiceLabel),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _dropdownField(strings.creationTempoLabel, _tempoTab1, ['Chậm', 'Vừa', 'Nhanh'], (v) {
+                      setState(() => _tempoTab1 = v);
+                    }, display: strings.tempoChoiceLabel),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  Expanded(
+                    child: _dropdownField(strings.creationMoodLabel, _moodTab1, ['Trữ tình', 'Thiết tha', 'Tươi vui', 'Hào sảng'], (v) {
+                      setState(() => _moodTab1 = v);
+                    }, display: strings.moodChoiceLabel),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _dropdownField(strings.creationDurationLabel, selectedDur, durOptions, (v) {
+                      setState(() => _durationTab1 = int.parse(v));
+                    }),
+                  ),
+                ],
+              ),
+              if (isLocal && localAi != null) ...[
+                const SizedBox(height: AppSpacing.sm),
+                _buildLocalSpeedSelector(localAi),
+              ],
+              if (!isLocal) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _dropdownField(strings.creationLoraStrength, _strengthTab1.toStringAsFixed(1), ['0.4', '0.6', '0.8', '1.0'], (v) {
+                        setState(() => _strengthTab1 = double.parse(v));
+                      }),
+                    ),
+                    if (_loras.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          key: ValueKey('tab1-file-lora-$_selectedLora'),
+                          initialValue: _selectedLora.isEmpty ? '' : _selectedLora,
+                          isDense: true,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: strings.creationLoraModelLabel,
+                            labelStyle: const TextStyle(fontSize: AppFontSize.sm),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                          ),
+                          items: [
+                            DropdownMenuItem(
+                              value: '',
+                              child: Text(strings.creationLoraBaseDefault, overflow: TextOverflow.ellipsis),
+                            ),
+                            for (final l in _loras)
+                              DropdownMenuItem(
+                                value: l.name,
+                                child: Text(l.name, overflow: TextOverflow.ellipsis),
+                              ),
+                          ],
+                          onChanged: (v) => setState(() => _selectedLora = v ?? ''),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+              const SizedBox(height: AppSpacing.md),
+              CommonButton(
+                label: strings.coverRunBtn,
+                loading: _busyTab1,
+                onPressed: localBusy ? null : _runSingOriginal,
+              ),
+              if (_tabErrors[0] != null) ...[
+                const SizedBox(height: AppSpacing.sm),
+                ErrorPanel(message: _tabErrors[0]!),
+              ],
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -812,9 +1597,11 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             children: [
               HueIcon(HueIcons.libraryMusic, size: 16, color: AppTheme.goldReadable(context)),
               const SizedBox(width: 6),
-              Text(
-                strings.creationPickTuneLabel,
-                style: TextStyle(fontSize: AppFontSize.md, fontWeight: FontWeight.bold, color: _onSurface),
+              Expanded(
+                child: Text(
+                  strings.creationPickTuneLabel,
+                  style: TextStyle(fontSize: AppFontSize.md, fontWeight: FontWeight.bold, color: _onSurface),
+                ),
               ),
             ],
           ),
@@ -844,12 +1631,20 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             ],
             onChanged: (id) {
               if (id == null) return;
+              _cancelTabWatcher(0);
+              _cancelTabWatcher(1);
               setState(() {
                 _selectedTune = _tunes.firstWhere((t) => t.id == id);
                 _showMasterPlayer = false;
-                _taskTab1 = null;
-                _taskTab2 = null;
+                _tuneSourceCached = false;
+                _tabTasks[0] = null;
+                _tabTasks[1] = null;
+                _tabPolling[0] = false;
+                _tabPolling[1] = false;
+                _tabErrors[0] = null;
+                _tabErrors[1] = null;
               });
+              unawaited(_refreshTuneSourceCache());
             },
           ),
         ],
@@ -963,9 +1758,14 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              children: [
               Text(
                 strings.creationLyricsTitle,
                 style: TextStyle(
@@ -1014,7 +1814,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
                   ),
                 ),
                 ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           Container(
@@ -1040,7 +1841,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   }
 
   Widget _buildMasterPlaybackControls(HeritageItem item, ServerConfig server) {
-    final allowServerAudio = !kIsWeb &&
+    final allowServerAudio =
         (FeatureFlagsProvider.maybeOf(context)?.heritageAudioPublic ?? true) &&
         item.hasAudio;
     if (!item.hasYoutube && !allowServerAudio) {
@@ -1109,8 +1910,38 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     );
   }
 
+  Widget _buildLocalSpeedSelector(LocalAiController localAi) {
+    final strings = context.watch<LocaleProvider>().strings;
+    return Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.xs,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          strings.localAiSpeedModeLabel,
+          style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+        ),
+        ChoiceChip(
+          label: Text(strings.localAiSpeedFast, style: const TextStyle(fontSize: AppFontSize.xs)),
+          selected: localAi.fastMode,
+          onSelected: (_) => unawaited(localAi.setFastMode(true)),
+        ),
+        ChoiceChip(
+          label: Text(strings.localAiSpeedStandard, style: const TextStyle(fontSize: AppFontSize.xs)),
+          selected: !localAi.fastMode,
+          onSelected: (_) => unawaited(localAi.setFastMode(false)),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAiRecreationControls() {
     final strings = context.watch<LocaleProvider>().strings;
+    final localAi = LocalAiController.maybeOf(context);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final localBusy = isLocal && (_currentLocalBackendIfAny()?.hasActiveTask ?? false);
+    final durOptions = _durationOptions(localAi);
+    final selectedDur = durOptions.contains('$_durationTab1') ? '$_durationTab1' : durOptions.last;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
@@ -1145,24 +1976,27 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           Row(
             children: [
               Expanded(
-                child: _dropdownField(strings.creationDurationLabel, '$_durationTab1', ['30', '60', '90', '120'], (v) {
+                child: _dropdownField(strings.creationDurationLabel, selectedDur, durOptions, (v) {
                   setState(() => _durationTab1 = int.parse(v));
                 }),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _dropdownField(strings.creationLoraStrength, _strengthTab1.toStringAsFixed(1), ['0.4', '0.6', '0.8', '1.0'], (v) {
-                  setState(() => _strengthTab1 = double.parse(v));
-                }),
-              ),
+              if (!isLocal) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _dropdownField(strings.creationLoraStrength, _strengthTab1.toStringAsFixed(1), ['0.4', '0.6', '0.8', '1.0'], (v) {
+                    setState(() => _strengthTab1 = double.parse(v));
+                  }),
+                ),
+              ],
             ],
           ),
-          if (_loras.isNotEmpty) ...[
+          if (!isLocal && _loras.isNotEmpty) ...[
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               key: ValueKey('tab1-lora-$_selectedLora'),
               initialValue: _selectedLora.isEmpty ? '' : _selectedLora,
               isDense: true,
+              isExpanded: true,
               decoration: InputDecoration(
                 labelText: strings.creationLoraModelLabel,
                 labelStyle: const TextStyle(fontSize: AppFontSize.sm),
@@ -1170,22 +2004,69 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
               ),
               items: [
-                DropdownMenuItem(value: '', child: Text(strings.creationLoraBaseDefault)),
+                DropdownMenuItem(
+                  value: '',
+                  child: Text(strings.creationLoraBaseDefault, overflow: TextOverflow.ellipsis),
+                ),
                 for (final l in _loras)
-                  DropdownMenuItem(value: l.name, child: Text(l.name)),
+                  DropdownMenuItem(
+                    value: l.name,
+                    child: Text(l.name, overflow: TextOverflow.ellipsis),
+                  ),
               ],
               onChanged: (v) => setState(() => _selectedLora = v ?? ''),
             ),
           ],
+          if (isLocal && localAi != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            _buildLocalSpeedSelector(localAi),
+          ],
+          if (isLocal && !kIsWeb && _selectedTune != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (_tuneSourceCached)
+                  Chip(
+                    avatar: HueIcon(HueIcons.checkCircle, size: 16, color: AppTheme.statusReadable(context, AppStatusKind.success)),
+                    label: Text(strings.creationSourceCachedBadge, style: const TextStyle(fontSize: AppFontSize.xs)),
+                  )
+                else if (context.read<ServerConfig>().hasServer && !LocalLessonEngine.isBuiltInLesson(_selectedTune!.id))
+                  HueButton(
+                    label: _downloadingTuneSource ? strings.creationDownloadingSource : strings.creationDownloadSourceBtn,
+                    icon: HueIcons.download,
+                    variant: HueButtonVariant.ghost,
+                    size: HueButtonSize.small,
+                    onPressed: _downloadingTuneSource ? null : _downloadSelectedTuneForLocal,
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              strings.localAiKeepAwakeHint,
+              style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          TextField(
+            controller: _coverStyleCtrl,
+            decoration: InputDecoration(
+              labelText: strings.coverStyleLabel,
+              hintText: strings.coverStyleHint,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+            ),
+          ),
           const SizedBox(height: 12),
           CommonButton(
             label: strings.creationRunOriginalBtn,
             loading: _busyTab1,
-            onPressed: _runSingOriginal,
+            onPressed: localBusy ? null : _runSingOriginal,
           ),
-          if (_errorTab1 != null) ...[
+          if (_tabErrors[0] != null) ...[
             const SizedBox(height: 8),
-            ErrorPanel(message: _errorTab1!),
+            ErrorPanel(message: _tabErrors[0]!),
           ],
         ],
       ),
@@ -1374,6 +2255,10 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   Widget _buildVocalAndStyleControlsTab2() {
     final strings = context.watch<LocaleProvider>().strings;
+    final localAi = LocalAiController.maybeOf(context);
+    final isLocal = localAi?.mode == MusicBackendKind.localOnDevice;
+    final durOptions = _durationOptions(localAi);
+    final selectedDur = durOptions.contains('$_durationTab2') ? '$_durationTab2' : durOptions.last;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
@@ -1408,44 +2293,60 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: _dropdownField(strings.creationDurationLabel, '$_durationTab2', ['30', '60', '90', '120'], (v) {
+                child: _dropdownField(strings.creationDurationLabel, selectedDur, durOptions, (v) {
                   setState(() => _durationTab2 = int.parse(v));
                 }),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _dropdownField(strings.creationLoraStrength, _strengthTab2.toStringAsFixed(1), ['0.4', '0.6', '0.8', '1.0'], (v) {
-                  setState(() => _strengthTab2 = double.parse(v));
-                }),
-              ),
-              if (_loras.isNotEmpty) ...[
-                const SizedBox(width: 10),
+          if (isLocal && localAi != null) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _buildLocalSpeedSelector(localAi),
+            ),
+          ],
+          if (!isLocal) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
                 Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey('tab2-lora-$_selectedLora'),
-                    initialValue: _selectedLora.isEmpty ? '' : _selectedLora,
-                    isDense: true,
-                    decoration: InputDecoration(
-                      labelText: strings.creationLoraModelLabel,
-                      labelStyle: const TextStyle(fontSize: AppFontSize.sm),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
-                    ),
-                    items: [
-                      DropdownMenuItem(value: '', child: Text(strings.creationDefault)),
-                      for (final l in _loras)
-                        DropdownMenuItem(value: l.name, child: Text(l.name)),
-                    ],
-                    onChanged: (v) => setState(() => _selectedLora = v ?? ''),
-                  ),
+                  child: _dropdownField(strings.creationLoraStrength, _strengthTab2.toStringAsFixed(1), ['0.4', '0.6', '0.8', '1.0'], (v) {
+                    setState(() => _strengthTab2 = double.parse(v));
+                  }),
                 ),
+                if (_loras.isNotEmpty) ...[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey('tab2-lora-$_selectedLora'),
+                      initialValue: _selectedLora.isEmpty ? '' : _selectedLora,
+                      isDense: true,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: strings.creationLoraModelLabel,
+                        labelStyle: const TextStyle(fontSize: AppFontSize.sm),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '',
+                          child: Text(strings.creationDefault, overflow: TextOverflow.ellipsis),
+                        ),
+                        for (final l in _loras)
+                          DropdownMenuItem(
+                            value: l.name,
+                            child: Text(l.name, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() => _selectedLora = v ?? ''),
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
+          ],
         ],
       ),
     );
@@ -1487,6 +2388,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       key: ValueKey('$label-$value'),
       initialValue: value,
       isDense: true,
+      isExpanded: true,
       decoration: InputDecoration(
         labelText: label,
         labelStyle: const TextStyle(fontSize: AppFontSize.sm),
@@ -1497,7 +2399,11 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         for (final item in items)
           DropdownMenuItem(
             value: item,
-            child: Text(display != null ? display(item) : item, style: const TextStyle(fontSize: AppFontSize.sm)),
+            child: Text(
+              display != null ? display(item) : item,
+              style: const TextStyle(fontSize: AppFontSize.sm),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
       ],
       onChanged: (v) {

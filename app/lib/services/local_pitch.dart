@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
+
 class LocalPitchPoint {
   final double t;
   final double f0;
@@ -58,6 +60,17 @@ class LocalPitch {
     }
     final fixed = _spikeFix(points);
     return LocalPitchResult(limit / sr, sr, fixed);
+  }
+
+  static LocalPitchResult? _analyzeIsolateEntry((Uint8List, int?) args) {
+    return analyze(args.$1, secondsLimit: args.$2);
+  }
+
+  static Future<LocalPitchResult?> analyzeAsync(Uint8List bytes, {int? secondsLimit}) {
+    if (kIsWeb) {
+      return analyzeChunked(bytes, secondsLimit: secondsLimit);
+    }
+    return compute(_analyzeIsolateEntry, (bytes, secondsLimit));
   }
 
   static Future<LocalPitchResult?> analyzeChunked(
@@ -148,15 +161,53 @@ class LocalPitch {
     if (energy < 0.000001) {
       return LocalPitchPoint(t, 0);
     }
+    final span = lmax - lmin + 1;
+    final invE = 1.0 / (energy + 1e-9);
     double best = 0;
-    for (int lag = lmin; lag <= lmax; lag++) {
-      var corr = 0.0;
-      for (int i = 0; i + lag < frame; i++) {
-        corr += samples[pos + i] * samples[pos + i + lag];
+    final coarseStep = span > 140 ? 2 : 1;
+    if (coarseStep == 1) {
+      for (int lag = lmin; lag <= lmax; lag++) {
+        var corr = 0.0;
+        final n = frame - lag;
+        for (int i = 0; i < n; i++) {
+          corr += samples[pos + i] * samples[pos + i + lag];
+        }
+        final norm = corr * invE / n;
+        norms[lag - lmin] = norm;
+        if (norm > best) best = norm;
       }
-      final norm = corr / ((frame - lag) * (energy + 1e-9));
-      norms[lag - lmin] = norm;
-      if (norm > best) best = norm;
+    } else {
+      for (int k = 0; k < span; k++) {
+        norms[k] = -1.0;
+      }
+      for (int lag = lmin; lag <= lmax; lag += 2) {
+        var corr = 0.0;
+        final n = frame - lag;
+        for (int i = 0; i < n; i++) {
+          corr += samples[pos + i] * samples[pos + i + lag];
+        }
+        final norm = corr * invE / n;
+        norms[lag - lmin] = norm;
+        if (norm > best) best = norm;
+      }
+      final refThr = best * 0.72;
+      for (int lag = lmin + 1; lag <= lmax; lag += 2) {
+        final k = lag - lmin;
+        final left = norms[k - 1];
+        final right = (k + 1 < span) ? norms[k + 1] : left;
+        if (left >= refThr || right >= refThr) {
+          var corr = 0.0;
+          final n = frame - lag;
+          for (int i = 0; i < n; i++) {
+            corr += samples[pos + i] * samples[pos + i + lag];
+          }
+          final norm = corr * invE / n;
+          norms[k] = norm;
+          if (norm > best) best = norm;
+        } else {
+          norms[k] = 0.5 * (left + right);
+        }
+      }
     }
     if (best < 0.3) {
       return LocalPitchPoint(t, 0);

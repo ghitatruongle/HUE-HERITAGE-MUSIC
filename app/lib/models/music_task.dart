@@ -6,6 +6,7 @@ class MusicTask {
   final String audioUrl;
   final String info;
   final String localFilePath;
+  final double? progress;
 
   MusicTask({
     required this.id,
@@ -15,6 +16,7 @@ class MusicTask {
     this.audioUrl = '',
     this.info = '',
     this.localFilePath = '',
+    this.progress,
   });
 
   factory MusicTask.fromJson(Map<String, dynamic> json) {
@@ -26,6 +28,7 @@ class MusicTask {
       audioUrl: json['audio_url']?.toString() ?? '',
       info: json['info']?.toString() ?? '',
       localFilePath: json['local_file_path']?.toString() ?? '',
+      progress: (json['progress'] as num?)?.toDouble(),
     );
   }
 }

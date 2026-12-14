@@ -9,7 +9,7 @@ class ConnectivityGuard {
 
   Future<bool> get isOnline async {
     try {
-      final results = await _connectivity.checkConnectivity();
+      final results = await _connectivity.checkConnectivity().timeout(const Duration(seconds: 2));
       if (results.isEmpty) {
         return false;
       }

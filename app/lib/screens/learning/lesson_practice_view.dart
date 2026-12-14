@@ -18,9 +18,14 @@ import '../../api/endpoints/lesson_api.dart';
 import '../../models/lesson.dart';
 import 'scale_practice_card.dart';
 import '../../services/app_lifecycle_service.dart';
+import '../../services/audio_wav_utils.dart';
+import '../../services/connectivity_guard.dart';
 import '../../services/download_helper.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/file_saver.dart';
+import '../../services/learning/local_lesson_engine.dart';
+import '../../services/learning/local_scale_engine.dart';
+import '../../services/learning/offline_lesson_store.dart';
 import '../../services/local_pitch.dart';
 import '../../services/practice_resume.dart';
 import '../../services/teaching_utils.dart';
@@ -49,7 +54,8 @@ class LessonPracticeView extends StatefulWidget {
 class _TakeRec {
   final Uint8List bytes;
   final int no;
-  const _TakeRec(this.bytes, this.no);
+  final double speed;
+  const _TakeRec(this.bytes, this.no, {this.speed = 1.0});
 }
 
 class _LessonPracticeViewState extends State<LessonPracticeView> {
@@ -58,6 +64,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   final AudioPlayer _metronomePlayer = AudioPlayer();
   Future<void> _metroChain = Future.value();
   String? _lastTempBeepPath;
+  String? _lastTempSamplePath;
   late AppLifecycleHooks _lifecycleHooks;
   List<Lesson> _lessons = [];
   Lesson? _selected;
@@ -67,6 +74,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   String? _error;
   String? _loadError;
   bool _countIn = true;
+  bool _offlineMode = false;
+  bool _loadedOfflineFallback = false;
+  bool _downloadingOffline = false;
+  int _offlineDownDone = 0;
+  int _offlineDownTotal = 0;
+  int _offlineCachedSections = 0;
+  final OfflineLessonStore _offlineStore = OfflineLessonStore();
   late AppStrings strings;
 
   final Map<int, String> _recordPaths = {};
@@ -93,6 +107,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   Timer? _scaleAutoStop;
   final ValueNotifier<double> _vuLevel = ValueNotifier<double>(-60);
   final ValueNotifier<double> _recElapsed = ValueNotifier<double>(0);
+  final ValueNotifier<double> _samplePos = ValueNotifier<double>(0);
   final ValueNotifier<double?> _uploadProgress = ValueNotifier<double?>(null);
   final ValueNotifier<int> _countInLeft = ValueNotifier<int>(0);
   final ValueNotifier<({double hz, String? note, int? centsDelta})?> _livePitch = ValueNotifier(null);
@@ -104,7 +119,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   int _takeCounter = 0;
   LocalPitchResult? _takePreview;
   int? _takePreviewNo;
-  bool _analyzingPreview = false;
+  int? _analyzingPreviewSection;
+  bool _vuTickBusy = false;
 
   List<ProgressEntry> _serverProgress = [];
   List<ProgressEntry> _allProgress = [];
@@ -121,7 +137,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   String? _scaleError;
   bool _scaleCanRetry = false;
   int _scaleTranspose = 0;
+  String? _offlineScaleCacheKey;
+  Uint8List? _offlineScaleRefBytes;
   StreamSubscription? _sampleSub;
+  StreamSubscription<Duration>? _samplePosSub;
+  int? _activePlaySection;
 
   @override
   void initState() {
@@ -130,7 +150,17 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     PracticeResume.lessonId.addListener(_flushPendingResume);
     _sampleSub = _samplePlayer.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed && mounted) {
-        setState(() => _looping.clear());
+        _activePlaySection = null;
+        _samplePos.value = 0;
+        setState(() {
+          _looping.clear();
+          _playingSample.clear();
+        });
+      }
+    });
+    _samplePosSub = _samplePlayer.positionStream.listen((pos) {
+      if (_activePlaySection != null) {
+        _samplePos.value = pos.inMilliseconds / 1000.0;
       }
     });
     _lifecycleHooks = AppLifecycleHooks(
@@ -155,8 +185,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     }
     _countInDone = null;
     _sampleSub?.cancel();
+    _samplePosSub?.cancel();
     _vuLevel.dispose();
     _recElapsed.dispose();
+    _samplePos.dispose();
     _uploadProgress.dispose();
     _countInLeft.dispose();
     _livePitch.dispose();
@@ -171,35 +203,43 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       }
     }
     final staleBeep = _lastTempBeepPath;
+    final staleSample = _lastTempSamplePath;
     final metroDrain = _metroChain.catchError((_) {});
     _metroChain = Future.value();
     metroDrain.whenComplete(() {
       try {
         _metronomePlayer.dispose();
       } catch (_) {}
-      if (staleBeep != null) {
-        () async {
-          try {
-            final f = File(staleBeep);
-            if (await f.exists()) {
-              await f.delete();
-            }
-          } catch (_) {}
-        }();
+      for (final stale in [staleBeep, staleSample]) {
+        if (stale != null) {
+          () async {
+            try {
+              final f = File(stale);
+              if (await f.exists()) {
+                await f.delete();
+              }
+            } catch (_) {}
+          }();
+        }
       }
     });
     _samplePlayer.dispose();
     super.dispose();
   }
 
-  Future<AudioSource> _bytesSource(Uint8List bytes) async {
+  Future<AudioSource> _bytesSource(Uint8List bytes, {bool isSample = false}) async {
     if (kIsWeb) {
       return AudioSource.uri(Uri.dataFromBytes(bytes, mimeType: 'audio/wav'));
     }
-    final file = File('${Directory.systemTemp.path}/hue_beep_${identityHashCode(this)}_${DateTime.now().millisecondsSinceEpoch}.wav');
+    final prefix = isSample ? 'hue_sample' : 'hue_beep';
+    final file = File('${Directory.systemTemp.path}/${prefix}_${identityHashCode(this)}_${DateTime.now().millisecondsSinceEpoch}.wav');
     await file.writeAsBytes(bytes);
-    final previous = _lastTempBeepPath;
-    _lastTempBeepPath = file.path;
+    final previous = isSample ? _lastTempSamplePath : _lastTempBeepPath;
+    if (isSample) {
+      _lastTempSamplePath = file.path;
+    } else {
+      _lastTempBeepPath = file.path;
+    }
     if (previous != null && previous != file.path) {
       try {
         final prevFile = File(previous);
@@ -211,26 +251,72 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     return AudioSource.uri(Uri.file(file.path));
   }
 
+  Future<List<Lesson>> _offlineLessonCatalog() async {
+    final cached = await _offlineStore.loadCachedLessons();
+    final builtIn = LocalLessonEngine.builtInLessons();
+    final seen = <String>{};
+    final merged = <Lesson>[];
+    for (final l in cached) {
+      if (seen.add(l.id)) merged.add(l);
+    }
+    for (final l in builtIn) {
+      if (seen.add(l.id)) merged.add(l);
+    }
+    return merged;
+  }
+
   Future<void> _loadLessons() async {
     setState(() {
       _loadingLessons = true;
       _loadError = null;
     });
+    final server = context.read<ServerConfig>();
+    final dio = server.api.dio;
+    final api = LessonApi(dio);
     try {
-      final dio = context.read<ServerConfig>().api.dio;
-      final api = LessonApi(dio);
       final lessons = await api.list();
       final scales = await api.scales();
+      unawaited(_offlineStore.saveLessons(lessons));
       if (!mounted) return;
+      final resolvedScales = scales.isNotEmpty ? scales : LocalScaleEngine.listScales();
       setState(() {
         _lessons = lessons;
-        _scales = scales;
-        _selectedScale = scales.isNotEmpty ? scales.first : null;
+        _scales = resolvedScales;
+        _selectedScale = resolvedScales.isNotEmpty ? resolvedScales.first : null;
+        _offlineMode = false;
+        _loadedOfflineFallback = false;
         _loadingLessons = false;
       });
       _flushPendingResume();
     } catch (e) {
-      if (mounted) setState(() => _loadError = _localizedError(e));
+      final isOfflineErr = !server.hasServer ||
+          !(await ConnectivityGuard.instance.isOnline) ||
+          (e is DioException &&
+              (e.type == DioExceptionType.connectionError ||
+                  e.type == DioExceptionType.connectionTimeout ||
+                  e.type == DioExceptionType.receiveTimeout ||
+                  e.type == DioExceptionType.unknown));
+      if (isOfflineErr) {
+        final offlineLessons = await _offlineLessonCatalog();
+        final offlineScales = LocalScaleEngine.listScales();
+        if (!mounted) return;
+        setState(() {
+          _lessons = offlineLessons;
+          _scales = offlineScales;
+          _selectedScale = offlineScales.isNotEmpty ? offlineScales.first : null;
+          _offlineMode = true;
+          _loadedOfflineFallback = true;
+          _loadingLessons = false;
+        });
+        _flushPendingResume();
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _loadError = _localizedError(e);
+          _loadedOfflineFallback = true;
+        });
+      }
     } finally {
       if (mounted && _loadingLessons) setState(() => _loadingLessons = false);
     }
@@ -244,7 +330,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       return;
     }
     if (_loadingLessons) return;
-    if (_lessons.isEmpty) {
+    final hasTarget = _lessons.any((l) => l.id == id);
+    if (_lessons.isEmpty || (_loadedOfflineFallback && !hasTarget)) {
       unawaited(_loadLessons());
       return;
     }
@@ -253,6 +340,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   String _localizedError(Object e) {
+    if (e is FormatException) {
+      if (e.message == 'too_short') return strings.practiceErrTooShort;
+      if (e.message.contains('empty pitch contour')) return strings.practiceErrNoVoice;
+    }
     final code = ApiClient.errorCode(e);
     switch (code) {
       case 'too_quiet':
@@ -291,10 +382,28 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     _activeRecordPath = null;
     _recStartAt = null;
     _recElapsed.value = 0;
+    _activePlaySection = null;
+    _samplePos.value = 0;
     _looping.clear();
     _playingSample.clear();
     _countInSection = null;
     if (mounted) setState(() {});
+  }
+
+  Future<void> _stopSamplePlayback() async {
+    _playGen++;
+    _activePlaySection = null;
+    _samplePos.value = 0;
+    try {
+      await _samplePlayer.stop();
+    } catch (_) {}
+    if (!mounted) return;
+    if (_looping.isNotEmpty || _playingSample.isNotEmpty) {
+      setState(() {
+        _looping.clear();
+        _playingSample.clear();
+      });
+    }
   }
 
   Future<void> _stopActiveRecording() {
@@ -316,11 +425,15 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         if (result.started && result.mode == RecordingMode.section && p != null) {
           if (kIsWeb) {
             try {
-              takeBytes = await XFile(p).readAsBytes();
+              takeBytes = AudioWavUtils.ensureWavBytes(await XFile(p).readAsBytes());
             } catch (_) {}
           } else {
             try {
-              takeBytes = await File(p).readAsBytes();
+              final raw = await File(p).readAsBytes();
+              takeBytes = AudioWavUtils.ensureWavBytes(raw);
+              if (takeBytes.length != raw.length) {
+                await File(p).writeAsBytes(takeBytes, flush: true);
+              }
             } catch (_) {}
           }
           if (takeBytes != null && !kIsWeb) {
@@ -336,7 +449,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         Uint8List? scaleBytesRead;
         if (result.started && result.mode == RecordingMode.scale && p != null) {
           try {
-            scaleBytesRead = kIsWeb ? await XFile(p).readAsBytes() : await File(p).readAsBytes();
+            final raw = kIsWeb ? await XFile(p).readAsBytes() : await File(p).readAsBytes();
+            scaleBytesRead = AudioWavUtils.ensureWavBytes(raw);
+            if (!kIsWeb && scaleBytesRead.length != raw.length) {
+              await File(p).writeAsBytes(scaleBytesRead, flush: true);
+            }
           } catch (_) {
             scaleBytesRead = null;
           }
@@ -362,7 +479,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             if (takeBytes != null) {
               final takes = _takes[result.sectionIndex] ?? <_TakeRec>[];
               _takeCounter++;
-              takes.add(_TakeRec(takeBytes, _takeCounter));
+              takes.add(_TakeRec(takeBytes, _takeCounter, speed: _speed));
               newTakeNo = _takeCounter;
               while (takes.length > 3) {
                 final removed = takes.removeAt(0);
@@ -377,7 +494,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               _takePreviewNo = newTakeNo;
             }
             if (kIsWeb && takeBytes != null && preview == null && newTakeNo > 0) {
-              _analyzingPreview = true;
+              _analyzingPreviewSection = result.sectionIndex;
               webAnalyze = true;
             }
           }
@@ -402,11 +519,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               return;
             }
             if (epoch != _rec.epoch) {
-              setState(() => _analyzingPreview = false);
+              setState(() => _analyzingPreviewSection = null);
               return;
             }
             setState(() {
-              _analyzingPreview = false;
+              _analyzingPreviewSection = null;
               if (p2 != null) {
                 _takePreview = p2;
                 _takePreviewNo = no;
@@ -454,6 +571,16 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     await _stopEverything();
     if (!mounted || epoch != _detailEpoch) return;
     _rec.epoch++;
+    final stalePaths = kIsWeb ? const <String>[] : List<String>.from(_recordPaths.values);
+    if (stalePaths.isNotEmpty) {
+      unawaited(Future(() async {
+        for (final p in stalePaths) {
+          try {
+            await File(p).delete();
+          } catch (_) {}
+        }
+      }));
+    }
     setState(() {
       _selected = lesson;
       _loadingDetail = true;
@@ -467,7 +594,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       _signedRefUrl = null;
       _takePreview = null;
       _takePreviewNo = null;
-      _analyzingPreview = false;
+      _analyzingPreviewSection = null;
       _serverProgress = [];
       _allProgress = [];
       _takeResults.clear();
@@ -475,24 +602,74 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       _scalePath = null;
       _scaleResult = null;
       _scaleBytes = null;
+      _downloadingOffline = false;
+      _offlineDownDone = 0;
+      _offlineDownTotal = 0;
+      _offlineCachedSections = 0;
     });
+    final server = context.read<ServerConfig>();
+    final dio = server.api.dio;
+    final api = LessonApi(dio);
+    final isBuiltIn = LocalLessonEngine.isBuiltInLesson(lesson.id);
+
+    Future<void> applyOfflineDetail() async {
+      final cached = await _offlineStore.loadLessonDetail(lesson.id);
+      final localDetail = cached ?? LocalLessonEngine.builtInDetail(lesson.id);
+      if (localDetail == null) {
+        if (mounted && epoch == _detailEpoch) {
+          setState(() => _error = strings.offlineMessage);
+        }
+        return;
+      }
+      final offlineAll = await _offlineStore.loadProgress();
+      final offlineLesson = offlineAll.where((e) => e.lessonId == lesson.id).toList();
+      if (!mounted || epoch != _detailEpoch) return;
+      setState(() {
+        _detail = localDetail;
+        _offlineMode = true;
+        _serverProgress = offlineLesson;
+        _allProgress = offlineAll;
+        _serverProgressAvailable = offlineAll.isNotEmpty;
+      });
+      unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
+    }
+
+    if (isBuiltIn) {
+      try {
+        await applyOfflineDetail();
+      } finally {
+        if (mounted && epoch == _detailEpoch) setState(() => _loadingDetail = false);
+      }
+      return;
+    }
+
     try {
-      final dio = context.read<ServerConfig>().api.dio;
-      final api = LessonApi(dio);
       final detail = await api.detail(lesson.id);
       if (!mounted || epoch != _detailEpoch) return;
-      final allowRefAudio = !kIsWeb &&
-          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
+      final allowRefAudio =
+          FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
       final sampleTargets = detail.sections.where((s) => s.hasSample && s.sampleUrl.isNotEmpty).toList();
+      final sectionAudioTargets = detail.sections
+          .where((s) => !(s.hasSample && s.sampleUrl.isNotEmpty) && s.audioUrl.isNotEmpty)
+          .toList();
       final signedList = await Future.wait<String?>([
         if (allowRefAudio) _signPath(dio, '/api/heritage/${lesson.id}/audio') else Future.value(null),
         for (final s in sampleTargets) _signPath(dio, s.sampleUrl),
+        if (allowRefAudio)
+          for (final s in sectionAudioTargets) _signPath(dio, s.audioUrl),
       ]);
       if (!mounted || epoch != _detailEpoch) return;
       _signedRefUrl = signedList[0];
       for (var i = 0; i < sampleTargets.length; i++) {
         final signed = signedList[i + 1];
         if (signed != null) _signedSampleUrls[sampleTargets[i].index] = signed;
+      }
+      if (allowRefAudio) {
+        final offset = 1 + sampleTargets.length;
+        for (var i = 0; i < sectionAudioTargets.length; i++) {
+          final signed = signedList[offset + i];
+          if (signed != null) _signedSampleUrls[sectionAudioTargets[i].index] = signed;
+        }
       }
       List<ProgressEntry> progress = [];
       List<ProgressEntry> allProgress = [];
@@ -511,16 +688,168 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       if (!mounted || epoch != _detailEpoch) return;
       setState(() {
         _detail = detail;
+        _offlineMode = false;
         _serverProgress = progress;
         _allProgress = allProgress;
         _serverProgressAvailable = serverOk;
         _serverToday = serverToday;
       });
+      unawaited(
+        _offlineStore.saveLessonDetail(detail).then((_) {
+          if (mounted && epoch == _detailEpoch) {
+            return _refreshOfflineAudioStatus(detail, epoch);
+          }
+        }),
+      );
     } catch (e) {
-      if (mounted && epoch == _detailEpoch) setState(() => _error = ApiClient.describe(e));
+      final cached = await _offlineStore.loadLessonDetail(lesson.id);
+      if (cached != null || LocalLessonEngine.isBuiltInLesson(lesson.id)) {
+        await applyOfflineDetail();
+      } else if (mounted && epoch == _detailEpoch) {
+        setState(() => _error = _localizedError(e));
+      }
     } finally {
       if (mounted && epoch == _detailEpoch) setState(() => _loadingDetail = false);
     }
+  }
+
+  Future<void> _refreshOfflineAudioStatus(LessonDetail detail, int epoch) async {
+    if (kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id) || detail.sections.isEmpty) {
+      return;
+    }
+    final count = await _offlineStore.cachedSectionAudioCount(
+      detail.id,
+      detail.sections.map((s) => s.index),
+    );
+    if (!mounted || epoch != _detailEpoch) return;
+    if (_offlineCachedSections != count) {
+      setState(() => _offlineCachedSections = count);
+    }
+  }
+
+  Future<void> _downloadLessonOffline() async {
+    final detail = _detail;
+    if (detail == null || _downloadingOffline || kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+      return;
+    }
+    final allowRefAudio =
+        FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
+    final dio = context.read<ServerConfig>().api.dio;
+    final epoch = _detailEpoch;
+    final total = detail.sections.length;
+    if (total == 0) return;
+
+    setState(() {
+      _downloadingOffline = true;
+      _offlineDownDone = 0;
+      _offlineDownTotal = total;
+    });
+
+    var saved = 0;
+    var failed = false;
+    try {
+      await _offlineStore.saveLessons(_lessons);
+      await _offlineStore.saveLessonDetail(detail);
+      for (final section in detail.sections) {
+        if (!mounted || epoch != _detailEpoch) return;
+        if (await _offlineStore.hasSectionAudio(detail.id, section.index)) {
+          saved++;
+          if (mounted && epoch == _detailEpoch) {
+            setState(() => _offlineDownDone = saved);
+          }
+          continue;
+        }
+        final useNativeDirect = !(section.hasSample && section.sampleUrl.isNotEmpty) && !allowRefAudio;
+        final targetPath = (section.hasSample && section.sampleUrl.isNotEmpty)
+            ? section.sampleUrl
+            : (allowRefAudio
+                ? (section.audioUrl.isNotEmpty
+                    ? section.audioUrl
+                    : '/api/lessons/${detail.id}/sections/${section.index}/audio.wav')
+                : '/api/lessons/${detail.id}/sections/${section.index}/local-audio.wav');
+        try {
+          String? url;
+          Options opts = Options(responseType: ResponseType.bytes);
+          if (useNativeDirect) {
+            url = '${dio.options.baseUrl}$targetPath';
+            opts = Options(
+              responseType: ResponseType.bytes,
+              headers: const {'X-Hue-Client': 'native-app'},
+            );
+          } else {
+            url = _signedSampleUrls[section.index] ?? (await _signPath(dio, targetPath));
+            url ??= targetPath.startsWith('http') ? targetPath : '${dio.options.baseUrl}$targetPath';
+          }
+          final res = await dio.get<List<int>>(url, options: opts);
+          final data = res.data;
+          if (data != null && data.isNotEmpty) {
+            final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, Uint8List.fromList(data));
+            if (wrote) {
+              saved++;
+            } else {
+              failed = true;
+            }
+          } else {
+            failed = true;
+          }
+        } catch (_) {
+          failed = true;
+        }
+        if (mounted && epoch == _detailEpoch) {
+          setState(() => _offlineDownDone = saved);
+        }
+      }
+    } finally {
+      if (mounted && epoch == _detailEpoch) {
+        setState(() {
+          _downloadingOffline = false;
+          _offlineCachedSections = saved;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              failed ? strings.practiceOfflineDownloadFailed : strings.practiceOfflineDownloadDone,
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<Uint8List?> _fetchNativeSectionWav(Dio dio, LessonDetail detail, LessonSection section, int epoch) async {
+    final localWav = await _offlineStore.loadSectionAudio(detail.id, section.index);
+    if (localWav != null && localWav.isNotEmpty) {
+      return localWav;
+    }
+    if (kIsWeb || _offlineMode) {
+      return null;
+    }
+    try {
+      final res = await dio.get<List<int>>(
+        '/api/lessons/${detail.id}/sections/${section.index}/local-audio.wav',
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: const {'X-Hue-Client': 'native-app'},
+        ),
+      );
+      final data = res.data;
+      if (data != null && data.isNotEmpty) {
+        final bytes = Uint8List.fromList(data);
+        final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes);
+        if (wrote && mounted && epoch == _detailEpoch) {
+          unawaited(
+        _offlineStore.saveLessonDetail(detail).then((_) {
+          if (mounted && epoch == _detailEpoch) {
+            return _refreshOfflineAudioStatus(detail, epoch);
+          }
+        }),
+      );
+        }
+        return bytes;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<String?> _signPath(Dio dio, String path) async {
@@ -535,13 +864,41 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     return null;
   }
 
+  Future<void> _playLocalWav(
+    Uint8List wavBytes, {
+    required bool loop,
+    int? gen,
+    double? clipStartSec,
+    double? clipEndSec,
+  }) async {
+    await _samplePlayer.stop();
+    if (gen != null && gen != _playGen) return;
+    final effectiveBytes = (clipStartSec != null && clipEndSec != null && clipEndSec > clipStartSec)
+        ? AudioWavUtils.sliceWavBytes(wavBytes, clipStartSec, clipEndSec)
+        : wavBytes;
+    final src = await _bytesSource(effectiveBytes, isSample: true);
+    if (gen != null && gen != _playGen) return;
+    await _samplePlayer.setAudioSource(src);
+    if (gen != null && gen != _playGen) return;
+    await _samplePlayer.setLoopMode(loop ? LoopMode.one : LoopMode.off);
+    await _samplePlayer.setSpeed(_speed);
+    if (gen != null && gen != _playGen) return;
+    unawaited(_samplePlayer.play());
+  }
+
   Future<void> _playSegment(String url, {Duration? clipStart, Duration? clipEnd, required bool loop, int? gen}) async {
     await _samplePlayer.stop();
     if (gen != null && gen != _playGen) return;
-    await _samplePlayer.setUrl(url);
-    if (gen != null && gen != _playGen) return;
     if (clipStart != null && clipEnd != null) {
-      await _samplePlayer.setClip(start: clipStart, end: clipEnd);
+      await _samplePlayer.setAudioSource(
+        ClippingAudioSource(
+          child: AudioSource.uri(Uri.parse(url)),
+          start: clipStart,
+          end: clipEnd,
+        ),
+      );
+    } else {
+      await _samplePlayer.setUrl(url);
     }
     if (gen != null && gen != _playGen) return;
     await _samplePlayer.setLoopMode(loop ? LoopMode.one : LoopMode.off);
@@ -561,38 +918,83 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       if (looping) {
         await _samplePlayer.stop();
         if (gen != _playGen || !mounted) return;
+        _activePlaySection = null;
+        _samplePos.value = 0;
         setState(() => _looping.remove(section.index));
         return;
       }
-      final allowRefAudio = !kIsWeb &&
-          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
-      final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
-      if (!useSample && !allowRefAudio) {
-        if (!mounted) return;
-        setState(() => _error = context.read<LocaleProvider>().strings.youtubeNoAudioYet);
+      _activePlaySection = null;
+      _samplePos.value = 0;
+      if (_offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+        final cachedBytes = await _offlineStore.loadSectionAudio(detail.id, section.index);
+        if (gen != _playGen || !mounted) return;
+        final wavBytes = cachedBytes ?? LocalLessonEngine.synthesizeSectionWav(detail, section);
+        _activePlaySection = section.index;
+        _samplePos.value = 0;
+        await _playLocalWav(wavBytes, loop: true, gen: gen);
+        if (gen != _playGen || !mounted) return;
+        setState(() {
+          _looping.clear();
+          _playingSample.clear();
+          _looping[section.index] = true;
+        });
         return;
       }
-      final targetPath = useSample ? section.sampleUrl : basePath;
-      var url = useSample
+      final allowRefAudio =
+          FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
+      final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
+      final useSectionAudio = !useSample && allowRefAudio && section.audioUrl.isNotEmpty;
+      if (!useSample && !allowRefAudio) {
+        final localWav = (await _fetchNativeSectionWav(dio, detail, section, _detailEpoch)) ??
+            LocalLessonEngine.synthesizeSectionWav(detail, section);
+        if (gen != _playGen || !mounted) return;
+        _activePlaySection = section.index;
+        _samplePos.value = 0;
+        await _playLocalWav(localWav, loop: true, gen: gen);
+        if (gen != _playGen || !mounted) return;
+        setState(() {
+          _looping.clear();
+          _playingSample.clear();
+          _looping[section.index] = true;
+        });
+        return;
+      }
+      final targetPath = useSample
+          ? section.sampleUrl
+          : (useSectionAudio ? section.audioUrl : basePath);
+      var url = (useSample || useSectionAudio)
           ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, targetPath)))
           : (_signedRefUrl ?? (await _signPath(dio, targetPath)));
-      if (gen != _playGen) return;
+      if (gen != _playGen || !mounted) return;
       url ??= '${dio.options.baseUrl}$targetPath';
-      final clipStart = useSample ? null : Duration(milliseconds: (section.start * 1000).round());
-      final clipEnd = useSample ? null : Duration(milliseconds: (section.end * 1000).round());
+      final needsClip = !useSample && !useSectionAudio;
+      final clipStart = needsClip ? Duration(milliseconds: (section.start * 1000).round()) : null;
+      final clipEnd = needsClip ? Duration(milliseconds: (section.end * 1000).round()) : null;
+      _activePlaySection = section.index;
+      _samplePos.value = 0;
       try {
         await _playSegment(url, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
       } catch (_) {
-        if (gen != _playGen) return;
+        if (gen != _playGen || !mounted) return;
         final resigned = await _signPath(dio, targetPath);
-        if (gen != _playGen) return;
-        if (resigned == null || resigned == url) rethrow;
-        if (useSample) {
-          _signedSampleUrls[section.index] = resigned;
+        if (gen != _playGen || !mounted) return;
+        if (resigned != null && resigned != url) {
+          if (useSample || useSectionAudio) {
+            _signedSampleUrls[section.index] = resigned;
+          } else {
+            _signedRefUrl = resigned;
+          }
+          _activePlaySection = section.index;
+          _samplePos.value = 0;
+          await _playSegment(resigned, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
         } else {
-          _signedRefUrl = resigned;
+          final fallbackWav = await _offlineStore.loadSectionAudio(detail.id, section.index) ??
+              LocalLessonEngine.synthesizeSectionWav(detail, section);
+          if (gen != _playGen || !mounted) return;
+          _activePlaySection = section.index;
+          _samplePos.value = 0;
+          await _playLocalWav(fallbackWav, loop: true, gen: gen);
         }
-        await _playSegment(resigned, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
       }
       if (gen != _playGen || !mounted) return;
       setState(() {
@@ -608,20 +1010,40 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
 
   Future<void> _toggleMasterSample(LessonSection section) async {
     final playing = _playingSample[section.index] ?? false;
+    final dio = context.read<ServerConfig>().api.dio;
     final gen = ++_playGen;
     try {
       if (playing) {
         await _samplePlayer.stop();
         if (gen != _playGen || !mounted) return;
+        _activePlaySection = null;
+        _samplePos.value = 0;
         setState(() => _playingSample.remove(section.index));
         return;
       }
-      final dio = context.read<ServerConfig>().api.dio;
+      _activePlaySection = null;
+      _samplePos.value = 0;
+      if (_offlineMode && _detail != null) {
+        final cachedBytes = await _offlineStore.loadSectionAudio(_detail!.id, section.index);
+        if (gen != _playGen || !mounted) return;
+        if (cachedBytes != null && cachedBytes.isNotEmpty) {
+          _activePlaySection = section.index;
+          _samplePos.value = 0;
+          await _playLocalWav(cachedBytes, loop: true, gen: gen);
+          if (gen != _playGen || !mounted) return;
+          setState(() {
+            _looping.clear();
+            _playingSample.clear();
+            _playingSample[section.index] = true;
+          });
+          return;
+        }
+      }
       var url = _signedSampleUrls[section.index];
       if (url == null || url.isEmpty) {
         url = await _signPath(dio, section.sampleUrl);
       }
-      if (gen != _playGen) return;
+      if (gen != _playGen || !mounted) return;
       if (url == null || url.isEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -630,14 +1052,18 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         }
         return;
       }
+      _activePlaySection = section.index;
+      _samplePos.value = 0;
       try {
         await _playSegment(url, loop: true, gen: gen);
       } catch (_) {
-        if (gen != _playGen) return;
+        if (gen != _playGen || !mounted) return;
         final resigned = await _signPath(dio, section.sampleUrl);
-        if (gen != _playGen) return;
+        if (gen != _playGen || !mounted) return;
         if (resigned == null || resigned == url) rethrow;
         _signedSampleUrls[section.index] = resigned;
+        _activePlaySection = section.index;
+        _samplePos.value = 0;
         await _playSegment(resigned, loop: true, gen: gen);
       }
       if (gen != _playGen || !mounted) return;
@@ -656,39 +1082,79 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     final detail = _detail;
     if (detail == null || end <= start) return;
     final gen = ++_playGen;
+    _activePlaySection = null;
+    _samplePos.value = 0;
     final dio = context.read<ServerConfig>().api.dio;
     final basePath = '/api/heritage/${detail.id}/audio';
     try {
-      final allowRefAudio = !kIsWeb &&
-          (FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true);
-      var useSample = section.hasSample && section.sampleUrl.isNotEmpty;
-      var url = useSample
-          ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, section.sampleUrl)))
+      final clipStartSec = math.max(0.0, start - leadIn);
+      final clipEndSec = end;
+      if (_offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+        final cachedBytes = await _offlineStore.loadSectionAudio(detail.id, section.index);
+        if (gen != _playGen || !mounted) return;
+        final wavBytes = cachedBytes ?? LocalLessonEngine.synthesizeSectionWav(detail, section);
+        await _playLocalWav(
+          wavBytes,
+          loop: false,
+          gen: gen,
+          clipStartSec: clipStartSec,
+          clipEndSec: clipEndSec,
+        );
+        if (gen != _playGen || !mounted) return;
+        setState(() {
+          _looping.clear();
+          _playingSample.clear();
+        });
+        return;
+      }
+      final allowRefAudio =
+          FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
+      var useSectionScoped = section.hasSample && section.sampleUrl.isNotEmpty;
+      var targetPath = section.sampleUrl;
+      if (!useSectionScoped && allowRefAudio && section.audioUrl.isNotEmpty) {
+        useSectionScoped = true;
+        targetPath = section.audioUrl;
+      }
+      var url = useSectionScoped
+          ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, targetPath)))
           : null;
-      if (gen != _playGen) return;
+      if (gen != _playGen || !mounted) return;
       if (url == null) {
         if (!allowRefAudio) {
-          if (!mounted) return;
-          setState(() => _error = context.read<LocaleProvider>().strings.youtubeNoAudioYet);
+          final localWav = (await _fetchNativeSectionWav(dio, detail, section, _detailEpoch)) ??
+              LocalLessonEngine.synthesizeSectionWav(detail, section);
+          if (gen != _playGen || !mounted) return;
+          await _playLocalWav(
+            localWav,
+            loop: false,
+            gen: gen,
+            clipStartSec: clipStartSec,
+            clipEndSec: clipEndSec,
+          );
+          if (gen != _playGen || !mounted) return;
+          setState(() {
+            _looping.clear();
+            _playingSample.clear();
+          });
           return;
         }
-        useSample = false;
+        useSectionScoped = false;
+        targetPath = basePath;
         url = _signedRefUrl ?? (await _signPath(dio, basePath));
-        if (gen != _playGen) return;
+        if (gen != _playGen || !mounted) return;
         url ??= '${dio.options.baseUrl}$basePath';
       }
-      final base = useSample ? 0.0 : section.start;
+      final base = useSectionScoped ? 0.0 : section.start;
       final clipStart = Duration(milliseconds: (math.max(0, base + start - leadIn) * 1000).round());
       final clipEnd = Duration(milliseconds: ((base + end) * 1000).round());
       try {
         await _playSegment(url, clipStart: clipStart, clipEnd: clipEnd, loop: false, gen: gen);
       } catch (_) {
-        if (gen != _playGen) return;
-        final path = useSample ? section.sampleUrl : basePath;
-        final resigned = await _signPath(dio, path);
-        if (gen != _playGen) return;
+        if (gen != _playGen || !mounted) return;
+        final resigned = await _signPath(dio, targetPath);
+        if (gen != _playGen || !mounted) return;
         if (resigned == null || resigned == url) rethrow;
-        if (useSample) {
+        if (useSectionScoped) {
           _signedSampleUrls[section.index] = resigned;
         } else {
           _signedRefUrl = resigned;
@@ -778,9 +1244,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       raf = await File(path).open();
       final len = await raf.length();
       if (len < 44 + needBytes) return null;
-      final start = math.max(44, len - needBytes);
+      final raw = len - needBytes;
+      final start = raw <= 44 ? 44 : 44 + (((raw - 44) ~/ 2) * 2);
+      final readLen = ((len - start) ~/ 2) * 2;
+      if (readLen < needBytes) return null;
       await raf.setPosition(start);
-      final tail = await raf.read(len - start);
+      final tail = await raf.read(readLen);
       return LocalPitch.estimateLiveF0(tail);
     } catch (_) {
       return null;
@@ -793,12 +1262,15 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
 
   void _startVuPolling([LessonSection? section]) {
     _vuTimer?.cancel();
+    _vuTickBusy = false;
     _heardVoice = false;
     _lastVoiceAt = null;
     _livePitch.value = null;
     final epoch = _rec.epoch;
     const period = kIsWeb ? Duration(milliseconds: 200) : Duration(milliseconds: 120);
     _vuTimer = Timer.periodic(period, (_) async {
+      if (_vuTickBusy) return;
+      _vuTickBusy = true;
       try {
         final amp = await _rec.currentAmplitude();
         if (!mounted || epoch != _rec.epoch) return;
@@ -823,16 +1295,19 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         if (_vuLevel.value > -35) {
           _heardVoice = true;
           _lastVoiceAt = DateTime.now();
-        } else if (_heardVoice && _lastVoiceAt != null) {
+        } else if (_heardVoice && _lastVoiceAt != null && _recElapsed.value >= 1.2) {
           final quietFor = DateTime.now().difference(_lastVoiceAt!).inMilliseconds;
-          if (quietFor > 1200 && mounted && _rec.isSectionRecording && epoch == _rec.epoch) {
+          if (quietFor > 3800 && mounted && _rec.isSectionRecording && epoch == _rec.epoch) {
             _vuTimer?.cancel();
             _livePitch.value = null;
             _activeRecordPath = null;
             _stopActiveRecording();
           }
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        _vuTickBusy = false;
+      }
     });
   }
 
@@ -913,6 +1388,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       return;
     }
     if (_rec.arming || _rec.stopping || _stopUiLock != null) return;
+    await _stopSamplePlayback();
+    if (!mounted) return;
     _rec.arming = true;
     final lessonAtStart = _selected?.id;
     setState(() => _countInSection = section.index);
@@ -960,7 +1437,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       _error = null;
       _takePreview = null;
       _takePreviewNo = null;
-      _analyzingPreview = false;
+      _analyzingPreviewSection = null;
       _countInSection = null;
     });
     _recStartAt = DateTime.now();
@@ -988,33 +1465,75 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     final detail = _detail;
     if (detail == null) return;
     final selectedTake = _selectedTakeRec(section.index);
-    final bytes = selectedTake?.bytes;
+    final history = context.read<HistoryService>();
+    final server = context.read<ServerConfig>();
+    final rawTakeBytes = selectedTake?.bytes;
     final takeNo = selectedTake?.no;
     final path = _recordPaths[section.index];
-    if (bytes == null && path == null) return;
+    if (rawTakeBytes == null && path == null) return;
     setState(() {
       _practicingSection = section.index;
       _error = null;
     });
     try {
-      final dio = context.read<ServerConfig>().api.dio;
-      final api = LessonApi(dio);
-      _uploadProgress.value = 0.0;
-      PracticeResult result;
-      if (bytes != null) {
-        result = await api.practiceBytes(detail.id, section.index, bytes, onProgress: (sent, total) {
-          if (!mounted) return;
-          if (total > 0) _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
-        });
+      Uint8List bytes;
+      if (rawTakeBytes != null) {
+        bytes = AudioWavUtils.ensureWavBytes(rawTakeBytes);
       } else if (kIsWeb) {
-        final webBytes = await XFile(path!).readAsBytes();
-        result = await api.practiceBytes(detail.id, section.index, webBytes);
+        bytes = AudioWavUtils.ensureWavBytes(await XFile(path!).readAsBytes());
       } else {
-        result = await api.practiceFile(detail.id, section.index, path!);
+        bytes = AudioWavUtils.ensureWavBytes(await File(path!).readAsBytes());
+      }
+      final selectedTake = _selectedTakeRec(section.index);
+      final effectiveSpeed = selectedTake?.speed ?? _speed;
+      final dio = server.api.dio;
+      final api = LessonApi(dio);
+      final isBuiltIn = LocalLessonEngine.isBuiltInLesson(detail.id);
+      final useOnline = !_offlineMode &&
+          !isBuiltIn &&
+          await ConnectivityGuard.instance.isOnline;
+
+      PracticeResult result;
+      bool gradedOffline = false;
+      if (!useOnline) {
+        gradedOffline = true;
+        result = await LocalLessonEngine.gradeSection(
+          lesson: detail,
+          section: section,
+          rawBytes: bytes,
+          speed: effectiveSpeed,
+        );
+      } else {
+        try {
+          _uploadProgress.value = 0.0;
+          result = await api.practiceBytes(
+            detail.id,
+            section.index,
+            bytes,
+            speed: effectiveSpeed,
+            onProgress: (sent, total) {
+              if (!mounted) return;
+              if (total > 0) _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
+            },
+          );
+        } on DioException catch (e) {
+          final isNetwork = e.type == DioExceptionType.connectionError ||
+              e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout;
+          if (!isNetwork) rethrow;
+          gradedOffline = true;
+          result = await LocalLessonEngine.gradeSection(
+            lesson: detail,
+            section: section,
+            rawBytes: bytes,
+            speed: effectiveSpeed,
+          );
+        }
       }
       if (!mounted || _selected?.id != detail.id) return;
       final stillSelectedTake = _selectedTakeRec(section.index)?.no == takeNo;
       setState(() {
+        if (gradedOffline) _offlineMode = true;
         if (takeNo != null) {
           final m = _takeResults[section.index] ?? <int, PracticeResult>{};
           m[takeNo] = result;
@@ -1024,7 +1543,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           _results[section.index] = result;
         }
       });
-      context.read<HistoryService>().add(
+      history.add(
             HistoryEntry(
               id: HistoryService.newId(),
               kind: 'practice',
@@ -1035,19 +1554,40 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               detail: detail.id,
             ),
           );
-      try {
-        final page = await api.myProgress(limit: 400);
+      if (gradedOffline) {
+        final nowIso = DateTime.now().toIso8601String();
+        await _offlineStore.appendProgress(ProgressEntry(
+          lessonId: detail.id,
+          section: section.index,
+          score: result.metrics.score,
+          pitchScore: result.metrics.pitchScore,
+          rhythmScore: result.metrics.rhythmScore,
+          stabilityScore: result.metrics.stabilityScore,
+          createdAt: nowIso,
+        ));
+        final offlineAll = await _offlineStore.loadProgress();
         if (mounted && _selected?.id == detail.id) {
           setState(() {
-            _allProgress = page.items;
-            _serverProgress = page.items.where((e) => e.lessonId == detail.id).toList();
-            _serverToday = parsePracticeDate(
-              page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
-              utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
-            ) ?? _serverToday;
+            _allProgress = offlineAll;
+            _serverProgress = offlineAll.where((e) => e.lessonId == detail.id).toList();
+            _serverProgressAvailable = offlineAll.isNotEmpty;
           });
         }
-      } catch (_) {}
+      } else {
+        try {
+          final page = await api.myProgress(limit: 400);
+          if (mounted && _selected?.id == detail.id) {
+            setState(() {
+              _allProgress = page.items;
+              _serverProgress = page.items.where((e) => e.lessonId == detail.id).toList();
+              _serverToday = parsePracticeDate(
+                page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
+                utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
+              ) ?? _serverToday;
+            });
+          }
+        } catch (_) {}
+      }
     } catch (e) {
       if (mounted) setState(() => _error = _localizedError(e));
     } finally {
@@ -1130,6 +1670,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       return;
     }
     if (_rec.arming || _rec.stopping || _stopUiLock != null) return;
+    await _stopSamplePlayback();
+    if (!mounted) return;
     _rec.arming = true;
     setState(() {
       _scaleError = null;
@@ -1184,25 +1726,49 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     if (_scaleBusy) return;
     final scale = _selectedScale;
     final path = _scalePath;
-    if (scale == null || path == null) return;
+    if (scale == null || (path == null && _scaleBytes == null)) return;
+    final history = context.read<HistoryService>();
+    final server = context.read<ServerConfig>();
     setState(() {
       _scaleBusy = true;
       _scaleError = null;
       _scaleCanRetry = false;
     });
     try {
-      final dio = context.read<ServerConfig>().api.dio;
+      final rawBytes = _scaleBytes ??
+          (kIsWeb ? await XFile(path!).readAsBytes() : await File(path!).readAsBytes());
+      final bytes = AudioWavUtils.ensureWavBytes(rawBytes);
+      final dio = server.api.dio;
       final api = LessonApi(dio);
-      Uint8List bytes;
-      if (kIsWeb) {
-        bytes = await XFile(path).readAsBytes();
+      final useOnline = !_offlineMode &&
+          await ConnectivityGuard.instance.isOnline;
+
+      ScalePractice result;
+      if (!useOnline) {
+        result = await LocalScaleEngine.practiceScale(
+          scale.id,
+          bytes,
+          transpose: _scaleTranspose,
+        );
       } else {
-        bytes = await File(path).readAsBytes();
+        try {
+          result = await api.scalePracticeBytes(scale.id, bytes, transpose: _scaleTranspose);
+        } on DioException catch (e) {
+          final isNetwork = e.type == DioExceptionType.connectionError ||
+              e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout;
+          if (!isNetwork) rethrow;
+          result = await LocalScaleEngine.practiceScale(
+            scale.id,
+            bytes,
+            transpose: _scaleTranspose,
+          );
+          if (mounted) setState(() => _offlineMode = true);
+        }
       }
-      final result = await api.scalePracticeBytes(scale.id, bytes, transpose: _scaleTranspose);
       if (!mounted) return;
       setState(() => _scaleResult = result);
-      context.read<HistoryService>().add(
+      history.add(
             HistoryEntry(
               id: HistoryService.newId(),
               kind: 'practice',
@@ -1216,7 +1782,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _scaleError = ApiClient.describe(e);
+          _scaleError = _localizedError(e);
           _scaleCanRetry = true;
         });
       }
@@ -1246,7 +1812,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           )
         else ...[
           DropdownButtonFormField<Lesson>(
-            initialValue: _selected,
+            key: ValueKey(_selected?.id ?? ''),
+            initialValue: _lessons.where((l) => l.id == _selected?.id).firstOrNull,
             isExpanded: true,
             decoration: InputDecoration(labelText: strings.practicePickLesson, border: const OutlineInputBorder()),
             items: [
@@ -1257,6 +1824,14 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               if (l != null) _openLesson(l);
             },
           ),
+          if (_offlineMode)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(
+                strings.practiceOfflineModeBadge,
+                style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ),
           if (_selected != null) _buildLessonHeader(),
         ],
         if (_loadError != null)
@@ -1303,7 +1878,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             recordPath: _scalePath,
             result: _scaleResult,
             transpose: _scaleTranspose,
-              onTransposeChanged: (v) => setState(() {
+            isOffline: _offlineMode,
+            scaleReferenceBytes: _cachedScaleRefBytes(),
+            onTransposeChanged: (v) => setState(() {
                 _scaleTranspose = v;
                 _scaleResult = null;
                 _scaleError = null;
@@ -1317,6 +1894,20 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           ],
         ],
     );
+  }
+
+  Uint8List? _cachedScaleRefBytes() {
+    if (!_offlineMode || _selectedScale == null) return null;
+    final key = '${_selectedScale!.id}_$_scaleTranspose';
+    if (_offlineScaleCacheKey == key && _offlineScaleRefBytes != null) {
+      return _offlineScaleRefBytes;
+    }
+    _offlineScaleCacheKey = key;
+    _offlineScaleRefBytes = LocalScaleEngine.referenceWav(
+      _selectedScale!.id,
+      transpose: _scaleTranspose,
+    );
+    return _offlineScaleRefBytes;
   }
 
   Widget _buildPracticeToolbar() {
@@ -1368,16 +1959,50 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   Widget _buildLessonHeader() {
     final d = _detail;
     final sel = _selected!;
+    final canDownloadOffline = !kIsWeb &&
+        d != null &&
+        !LocalLessonEngine.isBuiltInLesson(d.id) &&
+        !_offlineMode &&
+        d.sections.isNotEmpty;
+    final allCached = !kIsWeb &&
+        d != null &&
+        !LocalLessonEngine.isBuiltInLesson(d.id) &&
+        d.sections.isNotEmpty &&
+        _offlineCachedSections >= d.sections.length;
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.sm),
       child: Wrap(
-        spacing: 8,
-        runSpacing: 4,
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (sel.type.isNotEmpty) Chip(label: Text(sel.type, style: const TextStyle(fontSize: AppFontSize.xs))),
           if (sel.modeSystem.isNotEmpty) Chip(label: Text(strings.lessonModeChip(sel.modeSystem), style: const TextStyle(fontSize: AppFontSize.xs))),
           if (sel.bpm != null) Chip(label: Text('${sel.bpm!.toStringAsFixed(0)} BPM', style: const TextStyle(fontSize: AppFontSize.xs))),
           if (d != null) Chip(label: Text(strings.lessonSectionCount(d.sections.length), style: const TextStyle(fontSize: AppFontSize.xs))),
+          if (!kIsWeb && d != null && !LocalLessonEngine.isBuiltInLesson(d.id))
+            if (_downloadingOffline)
+              Chip(
+                avatar: const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                label: Text(
+                  strings.practiceDownloadingOffline(_offlineDownDone, _offlineDownTotal),
+                  style: const TextStyle(fontSize: AppFontSize.xs),
+                ),
+              )
+            else if (allCached)
+              Chip(
+                avatar: HueIcon(HueIcons.checkCircle, size: 16, color: AppTheme.statusReadable(context, AppStatusKind.success)),
+                label: Text(
+                  strings.practiceOfflineAudioReady(d.sections.length),
+                  style: const TextStyle(fontSize: AppFontSize.xs),
+                ),
+              )
+            else if (canDownloadOffline)
+              ActionChip(
+                avatar: const HueIcon(HueIcons.download, size: 16),
+                label: Text(strings.practiceDownloadOfflineBtn, style: const TextStyle(fontSize: AppFontSize.xs)),
+                onPressed: _downloadLessonOffline,
+              ),
         ],
       ),
     );
@@ -1599,7 +2224,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               ),
               _buildTakeScoreRow(section),
               AudioPlayerBar(bytes: _selectedTakeRec(section.index)?.bytes),
-            ] else if (recorded && !kIsWeb && _recordPaths[section.index] != null) ...[
+            ] else if (recorded && _recordPaths[section.index] != null) ...[
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -1613,10 +2238,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                   ),
                 ],
               ),
-              AudioPlayerBar(filePath: _recordPaths[section.index]),
+              if (kIsWeb)
+                AudioPlayerBar(url: _recordPaths[section.index])
+              else
+                AudioPlayerBar(filePath: _recordPaths[section.index]),
             ],
             if (_takePreview != null && recorded && result == null && _previewTakeMatches(section)) _buildTakePreview(section),
-            if (_analyzingPreview && recorded && result == null) _buildAnalyzingRow(),
+            if (_analyzingPreviewSection == section.index && recorded && result == null) _buildAnalyzingRow(),
             if (recorded && result == null && _practicingSection != section.index)
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.sm),
@@ -1977,82 +2605,109 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             RepaintBoundary(
               child: SizedBox(
                 height: 110,
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _recElapsed,
-                  builder: (context, elapsed, _) {
-                    final active = _rec.isSectionRecording && _rec.activeSection == section.index;
-                    final maxX = math.max(1.0, section.duration);
-                    final guidePos = active ? elapsed * _speed : 0.0;
-                    return LineChart(
-                    LineChartData(
-                      minX: 0,
-                      maxX: maxX,
-                      minY: 0,
-                      maxY: maxY * 1.15,
-                      gridData: const FlGridData(show: false),
-                      borderData: FlBorderData(show: true, border: Border.all(color: Theme.of(context).dividerColor)),
-                      titlesData: const FlTitlesData(show: false),
-                      lineTouchData: const LineTouchData(enabled: false),
-                      extraLinesData: ExtraLinesData(
-                        verticalLines: [
-                          if (guidePos > 0 && guidePos <= maxX)
-                            VerticalLine(x: guidePos, color: scheme.primary, strokeWidth: 1.2),
-                          for (final bx in boundaries)
-                            VerticalLine(x: bx, color: scheme.onSurfaceVariant.withAlpha(90), strokeWidth: 0.8, dashArray: const [3, 3]),
-                        ],
-                      ),
-                      lineBarsData: [
-                        LineChartBarData(
-                          spots: spots,
-                          isCurved: false,
-                          barWidth: 2,
-                          color: palette.reference,
-                          dotData: const FlDotData(show: false),
+                child: () {
+                  final recActive = _rec.isSectionRecording && _rec.activeSection == section.index;
+                  final playActive = !recActive &&
+                      ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
+                  final maxX = math.max(1.0, section.duration);
+                  Widget buildChart(double guidePos) => LineChart(
+                        LineChartData(
+                          minX: 0,
+                          maxX: maxX,
+                          minY: 0,
+                          maxY: maxY * 1.15,
+                          gridData: const FlGridData(show: false),
+                          borderData: FlBorderData(show: true, border: Border.all(color: Theme.of(context).dividerColor)),
+                          titlesData: const FlTitlesData(show: false),
+                          lineTouchData: const LineTouchData(enabled: false),
+                          extraLinesData: ExtraLinesData(
+                            verticalLines: [
+                              if (guidePos > 0 && guidePos <= maxX)
+                                VerticalLine(x: guidePos, color: scheme.primary, strokeWidth: 1.2),
+                              for (final bx in boundaries)
+                                VerticalLine(x: bx, color: scheme.onSurfaceVariant.withAlpha(90), strokeWidth: 0.8, dashArray: const [3, 3]),
+                            ],
+                          ),
+                          lineBarsData: [
+                            LineChartBarData(
+                              spots: spots,
+                              isCurved: false,
+                              barWidth: 2,
+                              color: palette.reference,
+                              dotData: const FlDotData(show: false),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      );
+                  if (!recActive && !playActive) {
+                    return buildChart(0.0);
+                  }
+                  return AnimatedBuilder(
+                    animation: Listenable.merge([_recElapsed, _samplePos]),
+                    builder: (context, _) {
+                      final rAct = _rec.isSectionRecording && _rec.activeSection == section.index;
+                      final pAct = !rAct &&
+                          ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
+                      final guidePos = rAct
+                          ? _recElapsed.value * _speed
+                          : (pAct ? _samplePos.value : 0.0);
+                      return buildChart(guidePos);
+                    },
                   );
-                  },
-                ),
+                }(),
               ),
             ),
           if (lines.isNotEmpty)
-            ValueListenableBuilder<double>(
-              valueListenable: _recElapsed,
-              builder: (context, elapsed, _) {
-                final active = _rec.isSectionRecording && _rec.activeSection == section.index;
-                final current = active
-                    ? currentLineIndex(
-                        lineTimes: section.lineTimes,
-                        lineCount: lines.length,
-                        duration: section.duration,
-                        elapsed: elapsed * _speed,
-                        offset: section.start,
-                      )
-                    : -1;
-                return Padding(
-                  padding: const EdgeInsets.only(top: AppSpacing.xs),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < lines.length; i++)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 0),
-                          child: Text(
-                            lines[i],
-                            style: TextStyle(
-                              fontSize: i == current ? 14 : 12,
-                              height: 1.35,
-                              fontWeight: i == current ? FontWeight.bold : FontWeight.w400,
-                              color: i == current ? AppTheme.goldReadable(context) : scheme.onSurfaceVariant,
+            () {
+              final recActive = _rec.isSectionRecording && _rec.activeSection == section.index;
+              final playActive = !recActive &&
+                  ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
+              Widget buildLines(int current) => Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < lines.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 0),
+                            child: Text(
+                              lines[i],
+                              style: TextStyle(
+                                fontSize: i == current ? 14 : 12,
+                                height: 1.35,
+                                fontWeight: i == current ? FontWeight.bold : FontWeight.w400,
+                                color: i == current ? AppTheme.goldReadable(context) : scheme.onSurfaceVariant,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                );
-              },
-            ),
+                      ],
+                    ),
+                  );
+              if (!recActive && !playActive) {
+                return buildLines(-1);
+              }
+              return AnimatedBuilder(
+                animation: Listenable.merge([_recElapsed, _samplePos]),
+                builder: (context, _) {
+                  final rAct = _rec.isSectionRecording && _rec.activeSection == section.index;
+                  final pAct = !rAct &&
+                      ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
+                  final activePos = rAct
+                      ? _recElapsed.value * _speed
+                      : (pAct ? _samplePos.value : -1.0);
+                  final current = activePos >= 0
+                      ? currentLineIndex(
+                          lineTimes: section.lineTimes,
+                          lineCount: lines.length,
+                          duration: section.duration,
+                          elapsed: activePos,
+                          offset: section.start,
+                        )
+                      : -1;
+                  return buildLines(current);
+                },
+              );
+            }(),
         ],
       ),
     );
@@ -2082,9 +2737,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         target.addAll(pts);
       }
     }
+    final takeSpeed = _selectedTakeRec(section.index)?.speed ?? _speed;
     final taken = <FlSpot>[];
     for (final p in preview.points) {
-      if (p.f0 > 0) taken.add(FlSpot(p.t, p.f0));
+      if (p.f0 > 0) taken.add(FlSpot(p.t * takeSpeed, p.f0));
     }
     if (taken.isEmpty) return const SizedBox.shrink();
     final all = [...taken, ...target];

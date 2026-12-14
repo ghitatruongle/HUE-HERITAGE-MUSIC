@@ -264,11 +264,12 @@ def _moving_median(vals, window=5):
     return out
 
 
-def _note_stats(times, f0, note):
+def _note_stats(times, f0, note, speed=1.0):
     frames = [f for t, f in zip(times, f0) if note["start"] - 1e-6 <= t <= note["end"] + 1e-6 and f > 0]
     if len(frames) < 4:
         return None
-    dur = max(1e-3, note["end"] - note["start"])
+    sp = max(0.4, min(1.5, float(speed)))
+    dur = max(1e-3, (note["end"] - note["start"]) / sp)
     med = sorted(frames)[len(frames) // 2]
     if med <= 0:
         return None
@@ -485,7 +486,7 @@ def _match_note_sequences(ref_notes, user_notes, octave_normalize=True):
     return pairs
 
 
-def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_normalize=True, include_warped_full=False):
+def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_normalize=True, include_warped_full=False, speed=1.0):
     if not s_times or not u_times:
         raise CompareEmptyError("no_voice", "empty pitch contour")
     s_smooth = pitch_service.smooth_series(s_f0, 7)
@@ -579,7 +580,7 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
         rel_onset_ms = round((nt["start"] - (start_off_ms / 1000.0) - rn["start"]) * 1000.0, 1)
         onset_errs.append(abs(rel_onset_ms))
         dur_ratio = (nt["end"] - nt["start"]) / max(1e-3, rn["end"] - rn["start"])
-        stats = _note_stats(u_times, u_f0, nt)
+        stats = _note_stats(u_times, u_f0, nt, speed=speed)
         code = verdict_code(err)
         hint, hint_codes = _hint_for(err, onset_ms, dur_ratio, stats, True)
         if octave_diff:
@@ -740,9 +741,17 @@ def wav_duration_seconds(data):
         return None
 
 
-def compare(sample_data, user_data, sample_key=None, include_warped_full=False):
+def compare(sample_data, user_data, sample_key=None, include_warped_full=False, speed=1.0):
+    try:
+        sp = float(speed)
+    except (TypeError, ValueError):
+        sp = 1.0
+    if not math.isfinite(sp) or sp <= 0.0:
+        sp = 1.0
+    sp = max(0.4, min(1.5, sp))
     state = _reference_state(sample_data, sample_key)
-    u_samples, u_sr = pitch_service.read_mono_wav(user_data, max_seconds=MAX_COMPARE_SECONDS)
+    user_max_sec = min(90.0, MAX_COMPARE_SECONDS / sp)
+    u_samples, u_sr = pitch_service.read_mono_wav(user_data, max_seconds=user_max_sec)
     u_samples, u_sr = pitch_service.resample_16k(u_samples, u_sr)
     u_times, u_f0 = pitch_service.estimate_f0(u_samples, u_sr, hop=256, fmin=70.0)
     if u_sr and len(u_samples) < int(u_sr * 0.05):
@@ -764,10 +773,13 @@ def compare(sample_data, user_data, sample_key=None, include_warped_full=False):
         raise CompareEmptyError("no_voice", "no voiced frames after trim")
     s_times = state["times"]
     s_f0 = state["f0"]
-    u_times = [u_times[i] for i in u_keep]
+    if abs(sp - 1.0) > 1e-3:
+        u_times = [round(u_times[i] * sp, 4) for i in u_keep]
+    else:
+        u_times = [u_times[i] for i in u_keep]
     u_f0 = [u_f0[i] for i in u_keep]
-    start_off = round(u_a - state["onset_a"], 3)
-    result = compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=start_off * 1000.0, include_warped_full=include_warped_full)
+    start_off = round(u_a * sp - state["onset_a"], 3)
+    result = compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=start_off * 1000.0, include_warped_full=include_warped_full, speed=sp)
     m = result.get("metrics")
     if m is not None:
         m["uploaded_seconds"] = uploaded_seconds

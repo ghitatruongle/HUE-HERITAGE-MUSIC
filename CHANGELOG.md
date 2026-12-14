@@ -1,5 +1,24 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.6 (2026-12-14)
+
+> Phát hành **0.0.6 chính thức (6 nền tảng: macOS Apple Silicon, iOS 13+ / iPhone 11+, Windows 64-bit, Linux 64-bit, Android 10+ 64-bit, Web)**: chạy tạo nhạc AI trực tiếp trên thiết bị qua `acestep.cpp` (`ggml` + GGUF LoKr tích hợp sẵn) không cần mạng · đại tu Học hát Ca Huế (tách giọng Demucs, căn câu/chữ theo dải năng lượng, chỉnh phân đoạn & nghe câu mẫu cho quản trị trưởng `ghitatruongle`, tải câu mẫu dùng offline & DTW theo tốc độ) · thống nhất Cover & Hát nguyên bản (bài di sản hoặc tệp âm thanh trên cả Server API lẫn Local AI) · tối ưu vùng an toàn Dynamic Island trên iOS & vá bảo mật phát âm thanh.
+
+### 1 — AI tạo nhạc Local đa nền tảng (`acestep.cpp` + `ggml`)
+- **Đóng gói 5 nền tảng native**: macOS Apple Silicon (`Metal` + Accelerate), iOS iPhone 11 trở lên (`Metal` + stream từng tầng DiT với `uint64_t` pread an toàn cho GGUF lớn & release cache khi cảnh báo RAM/background), Windows 64-bit (`Vulkan`/`CPU` SIMD), Linux 64-bit (`Vulkan`/`CPU`), và Android 10+ `arm64-v8a` (`Vulkan`/`CPU` SIMD, JNI bridge + WakeLock + release cache)
+- **Tối ưu suy luận & bộ nhớ**: Cache ấm tách khóa `store_key`/`ctx_key` tránh nạp lại trọng số khi đổi chế độ; chế độ **Nhanh** / **Chuẩn** tự động gợi ý theo phần cứng (`inferenceSteps` 16–32, `cfgEndRatio` 0.75–1.0, `vaeChunk` 128–768), prefetch nhóm tầng có kiểm tra hủy sớm và RAII dọn buffer an toàn
+- **Quản lý gói GGUF**: Tải từ Hugging Face (`HF` mirror/resume + kiểm tra SHA-256 + dự phòng 512 MB ổ đĩa), tự động kích hoạt chế độ Local và giải phóng bộ nhớ khi đóng plugin
+
+### 2 — Học hát Ca Huế (Offline & Online đồng bộ)
+- **Tách giọng & căn nhịp chuẩn xác**: `lesson_service.py` dùng Demucs tách giọng hát chính trước khi trích F0/căn phân đoạn theo dải năng lượng vocal, lưu nguyên bảng chữ theo thời gian thực và bỏ qua Demucs thừa khi admin chỉ sửa lời
+- **Công cụ quản trị cho `ghitatruongle`**: tab Học hát trong Admin cho phép dựng lại phân đoạn tự động, thêm/sửa/xóa mốc giây & lời từng câu (`PUT /api/lessons/{id}/sections`), tải lên/xóa câu mẫu riêng và nghe trước an toàn
+- **Học offline & chấm điểm chuẩn**: tải trọn bộ câu mẫu về máy (tự hủy cache WAV cũ theo `sample_rev` / mốc giây / `alignmentMode`), truyền đúng `speed` đã hát của từng lần thu vào DTW (`compare_service.py` & `local_lesson_engine.dart`), xuất mốc từ tuyệt đối & `octaveShift` đồng nhất server/app, sửa decode Web/MP3/Ogg trong `audio_wav_utils.dart`
+
+### 3 — Sáng tạo & Cover thống nhất · Giao diện iOS & Bảo mật
+- **Cover & Hát nguyên bản hợp nhất**: chọn nguồn từ Kho di sản (hỗ trợ tải bản gốc `/api/heritage/{id}/local-source` lưu cục bộ) hoặc từ tệp âm thanh người dùng trên cả Server API (`/api/music/cover-upload`) và Local AI (`coverAudio`), chặn gửi nhầm `[Instrumental]` kèm `vocal_language=vi`
+- **Giao diện iPhone 11+ & Dynamic Island**: áp dụng `SafeArea` đỉnh màn hình chuẩn trên `ResponsiveScaffold`, tách `AnimatedBuilder` chỉ cho câu đang phát/thu trong `LessonPracticeView` để giảm giật cuộn
+- **Siết bảo mật API & nâng phiên bản**: chặn giả mạo `X-Hue-Client: native-app` từ trình duyệt qua header `Origin`/`Sec-Fetch-*`, áp dụng `heritage_audio_public` thống nhất trên `/api/music/heritage-tunes`, giới hạn whitelist `/api/lessons/` trên `/api/music/play-url` và nâng đồng bộ `0.0.6+16` (Flutter) / `0.0.6` (FastAPI)
+
 ## 0.0.5 (2026-12-06)
 
 > Phát hành **0.0.5 chính thức (5 nền tảng: Windows, macOS, Linux, Android, Web)**: hoàn thiện giao diện sắc tím Huế biên tập tinh gọn · hoàn thiện khả năng chạy & xuất âm thanh đồng bộ trên đủ 5 nền tảng · xây nền móng kiến trúc + dò cấu hình phần cứng `Tạo nhạc trên máy (Beta)` cho Windows/macOS (chưa hỗ trợ chính thức, hoàn thiện ở bản kế tiếp) · nâng chuẩn Server AI cho **`GHM V1 - Preview`**, hợp nhất các bản `0.0.5-preview` → `0.0.5-beta3`.

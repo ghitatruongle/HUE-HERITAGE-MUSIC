@@ -232,7 +232,7 @@ class AppStrings {
   String get practiceRegrade => isVi ? 'Chấm lại' : 'Re-grade';
   String get practiceSlowSpeed => isVi ? 'Tốc độ nghe' : 'Playback speed';
   String get practiceTakePreview => isVi ? 'Xem trước giọng (trên máy) — so với đường mục tiêu' : 'Local pitch preview — vs target contour';
-  String get practiceSilenceStopHint => isVi ? 'Tự dừng khi bạn ngắt giọng ~1.2s' : 'Auto-stops ~1.2s after you pause';
+  String get practiceSilenceStopHint => isVi ? 'Tự dừng khi bạn ngắt giọng ~3.8s' : 'Auto-stops ~3.8s after you pause';
   String get practiceServerProgress => isVi ? 'Tiến độ trên máy chủ' : 'Server-side progress';
   String get practiceLocalProgress => isVi ? 'Tiến độ trên máy này' : 'On-device progress';
   String get practiceTranspose => isVi ? 'Tone nền' : 'Backing tone';
@@ -255,6 +255,25 @@ class AppStrings {
   String adminLearningStatLine(int sessions, int users, int recent) => isVi
       ? '$sessions lượt luyện · $users người tập · $recent lượt 7 ngày qua'
       : '$sessions sessions · $users learners · $recent in last 7 days';
+  String get adminLearningRebuildBtn => isVi ? 'Tự căn lại (Demucs)' : 'Auto-align (Demucs)';
+  String get adminLearningRebuilding => isVi ? 'Đang tách giọng & căn đoạn...' : 'Isolating vocals & aligning...';
+  String get adminLearningRebuildDone => isVi ? 'Đã căn lại các đoạn từ bản thu và lời mới.' : 'Re-aligned phrases from audio and latest lyrics.';
+  String get adminLearningModeManual => isVi ? 'Đã chỉnh thủ công' : 'Manual timing';
+  String get adminLearningModeDemucs => isVi ? 'Tách giọng Demucs' : 'Demucs vocal align';
+  String get adminLearningModeDsp => isVi ? 'Tự động DSP' : 'DSP auto-align';
+  String get adminLearningPreviewAudio => isVi ? 'Nghe đoạn cắt' : 'Listen cut';
+  String get adminLearningStopPreview => isVi ? 'Đóng nghe' : 'Close audio';
+  String get adminLearningEditSection => isVi ? 'Chỉnh mốc & lời' : 'Edit timing & lyrics';
+  String adminLearningEditSectionTitle(int n) => isVi ? 'Chỉnh Câu $n' : 'Edit Phrase $n';
+  String get adminLearningStartSec => isVi ? 'Bắt đầu (giây)' : 'Start (sec)';
+  String get adminLearningEndSec => isVi ? 'Kết thúc (giây)' : 'End (sec)';
+  String get adminLearningLyricsLabel => isVi ? 'Lời câu hát' : 'Phrase lyrics';
+  String get adminLearningAddSection => isVi ? 'Thêm đoạn' : 'Add phrase';
+  String get adminLearningDeleteSection => isVi ? 'Xóa đoạn' : 'Delete phrase';
+  String get adminLearningSaveSection => isVi ? 'Lưu & cắt lại' : 'Save & re-slice';
+  String get adminLearningSectionsSaved => isVi ? 'Đã lưu mốc thời gian và cắt lại đoạn audio.' : 'Saved section bounds and re-sliced audio.';
+  String get adminLearningInvalidBounds => isVi ? 'Mốc bắt đầu phải nhỏ hơn kết thúc (tối thiểu 0.5 giây).' : 'Start must be less than end (min 0.5s).';
+  String get adminLearningEmptyLyrics => isVi ? 'Chưa gán lời cho đoạn này' : 'No lyrics assigned to this phrase';
   String get listenTabTitle => isVi ? 'Thu & phân tích' : 'Record & analyze';
   String get practiceTabTitle => isVi ? 'Luyện tập theo bài' : 'Practice by lesson';
   String get learnRecordBtn => isVi ? 'Thu âm giọng hát' : 'Record your voice';
@@ -399,7 +418,58 @@ class AppStrings {
   String get sheetEmpty => isVi ? 'Chưa có nốt nhạc để hiển thị' : 'No notes to display';
   String get waveformEmpty => isVi ? 'Chưa có dữ liệu sóng âm' : 'No waveform data';
   String get taskStatusLabel => isVi ? 'Trạng thái tác vụ:' : 'Task status:';
-  String taskNotice(String reason) => isVi ? 'Thông báo: $reason' : 'Notice: $reason';
+  String taskNotice(String reason) {
+    if (reason.startsWith('dit_step:')) {
+      final parts = reason.substring(9).split(':');
+      if (parts.length == 2) {
+        return isVi
+            ? 'Đang tạo nhạc AI (DiT) — Bước ${parts[0]} (Tầng ${parts[1]})'
+            : 'Synthesizing music (DiT) — Step ${parts[0]} (Layer ${parts[1]})';
+      }
+    }
+    if (reason.startsWith('vae_tile:')) {
+      final tileInfo = reason.substring(9).trim();
+      if (tileInfo.isNotEmpty) {
+        return isVi
+            ? 'Đang giải mã âm thanh (VAE) — Khối $tileInfo'
+            : 'Decoding waveform (VAE) — Tile $tileInfo';
+      }
+    }
+    final mapped = switch (reason) {
+      'loading_audio' => isVi ? 'Đang đọc âm thanh gốc...' : 'Reading reference audio...',
+      'loading_models' => isVi ? 'Đang nạp mô hình lượng tử hóa trên máy...' : 'Loading quantized on-device models...',
+      'encoding_and_dit' => isVi ? 'Đang tổng hợp nhạc trên thiết bị (DiT)...' : 'Synthesizing music on-device (DiT)...',
+      'vae_decoding' => isVi ? 'Đang giải mã âm thanh (VAE)...' : 'Decoding waveform (VAE)...',
+      'saving_wav' => isVi ? 'Đang xuất tệp WAV chuẩn -1.0 dB...' : 'Writing -1.0 dB headroom WAV...',
+      'cancelling' => isVi ? 'Đang dừng tác vụ an toàn...' : 'Stopping on-device task safely...',
+      'local_busy' => isVi
+          ? 'Đang có một tác vụ tạo nhạc trên máy chạy. Vui lòng chờ hoàn tất hoặc bấm Hủy trước.'
+          : 'Another on-device synthesis task is already running. Wait for it to finish or cancel first.',
+      'failed to decode source audio' => isVi
+          ? 'Không giải mã được file nhạc Cover (chỉ hỗ trợ WAV hoặc MP3 chuẩn).'
+          : 'Could not decode source Cover audio (only WAV and MP3 are supported).',
+      'local_engine_unavailable' => localAiPlatformSupportNotice,
+      'local_model_not_installed' => isVi
+          ? 'Chưa tải gói mô hình Local. Hãy vào Cài đặt để tải từ Hugging Face.'
+          : 'Local model bundle not installed. Download a bundle from Hugging Face in Settings.',
+      'local_unsupported_web' => isVi
+          ? 'Chế độ chạy trên máy không khả dụng trên trình duyệt Web.'
+          : 'On-device synthesis is unavailable on Web.',
+      'cancelled' => isVi ? 'Đã hủy tác vụ.' : 'Task cancelled.',
+      _ => null,
+    };
+    if (mapped != null) return mapped;
+    return isVi ? 'Thông báo: $reason' : 'Notice: $reason';
+  }
+
+  String taskProgressMeta(int percent, String elapsed, String eta) {
+    if (eta.isNotEmpty) {
+      return isVi
+          ? '$percent% · Đã chạy $elapsed · Còn ~$eta'
+          : '$percent% · Elapsed $elapsed · ETA ~$eta';
+    }
+    return isVi ? '$percent% · Đã chạy $elapsed' : '$percent% · Elapsed $elapsed';
+  }
   String get taskBlockedNote => isVi
       ? 'Máy chủ AI đang tạm thời sẵn sàng chờ mô hình di sản. Vui lòng thử lại sau ít phút hoặc liên hệ quản trị viên.'
       : 'The AI server is waiting for the heritage music model to become ready. Please try again shortly or contact an administrator.';
@@ -413,36 +483,143 @@ class AppStrings {
   String get localAiSectionTitle => isVi ? 'Tạo nhạc trên máy (Beta)' : 'On-Device Music AI (Beta)';
   String get localAiBetaBadge => 'BETA';
   String get localAiBetaNotice => isVi
-      ? 'Tính năng đang ở giai đoạn Beta — chưa hỗ trợ chính thức, sẽ ra mắt đầy đủ ở phiên bản kế tiếp (Windows & macOS).'
-      : 'Beta preview — not officially supported yet; full support arrives in the next release (Windows & macOS).';
+      ? 'Chạy trực tiếp mô hình GGUF trên thiết bị hoặc chuyển qua chế độ API bất cứ lúc nào. Tải gói mô hình trực tiếp từ Hugging Face thay vì đóng gói sẵn trong ứng dụng.'
+      : 'Run quantized GGUF models directly on-device or switch to the API server anytime. Download bundles straight from Hugging Face instead of bundling them inside the app.';
   String get localAiCheckHardwareBtn => isVi ? 'Kiểm tra cấu hình máy' : 'Check hardware';
   String get localAiChecking => isVi ? 'Đang kiểm tra phần cứng...' : 'Probing hardware...';
   String get localAiChipLabel => isVi ? 'Vi xử lý' : 'Processor';
   String get localAiGpuLabel => 'GPU';
   String get localAiRamLabel => isVi ? 'RAM hệ thống' : 'System RAM';
   String get localAiDiskLabel => isVi ? 'Ổ đĩa trống' : 'Free disk';
+  String get localAiAvailMemLabel => isVi ? 'RAM khả dụng' : 'Available memory';
+  String get localAiEngineStatusLabel => isVi ? 'Bộ chạy C++ Local' : 'Native C++ engine';
+  String get localAiEngineReady => isVi ? 'Đã sẵn sàng (GPU / CPU)' : 'Linked & ready (GPU / CPU)';
+  String get localAiEngineMissing => isVi ? 'Chưa gắn trên nền tảng này' : 'Not linked on this platform yet';
   String get localAiVramUnknown => isVi ? 'Tự động nhận diện' : 'Auto-detected';
   String get localAiTierOptimal => isVi
-      ? 'Đạt chuẩn tối ưu — Khuyên dùng gói Chuẩn (~3.5 GB)'
-      : 'Optimal ready — Recommended Q8_0 bundle (~3.5 GB)';
+      ? 'Đạt chuẩn tối ưu cho tạo nhạc trên máy'
+      : 'Optimal ready for on-device synthesis';
   String get localAiTierMinimum => isVi
-      ? 'Đạt mức tối thiểu — Khuyên dùng gói Nhẹ (~2.5 GB)'
-      : 'Minimum ready — Recommended Q4_K_M bundle (~2.5 GB)';
+      ? 'Đạt mức tối thiểu (khuyên dùng gói gọn)'
+      : 'Minimum ready (compact bundle advised)';
   String get localAiTierCpuSlow => isVi
-      ? 'Tương thích chậm — Chạy bằng CPU, khuyên dùng gói Nhẹ (~2.5 GB)'
-      : 'Slow compatibility — CPU fallback, Q4_K_M bundle (~2.5 GB)';
+      ? 'Tương thích chậm (chạy bằng CPU)'
+      : 'Slow compatibility (CPU fallback)';
   String get localAiTierUnsupported => isVi
       ? 'Chưa đạt yêu cầu phần cứng tối thiểu'
       : 'Does not meet minimum hardware requirements';
+  String localAiTierRecommendation(String quant, double downloadGb) => isVi
+      ? 'Đề xuất tốt nhất cho máy này: $quant (~${downloadGb.toStringAsFixed(2)} GB từ Hugging Face)'
+      : 'Recommended for this device: $quant (~${downloadGb.toStringAsFixed(2)} GB from Hugging Face)';
   String localAiReasonLabel(String code) => switch (code) {
         'low_ram' => isVi ? 'RAM dưới 8 GB' : 'Less than 8 GB RAM',
-        'low_disk' => isVi ? 'Dung lượng trống dưới 5 GB' : 'Less than 5 GB free disk space',
+        'low_disk' => isVi ? 'Dung lượng trống dưới 4 GB' : 'Less than 4 GB free disk space',
+        'mobile_low_ram' => isVi
+            ? 'RAM dưới ngưỡng an toàn (iOS >= 4 GB, Android >= 6 GB)'
+            : 'Device RAM below safe threshold (iOS >= 4 GB, Android >= 6 GB)',
+        'mobile_low_disk' => isVi ? 'Bộ nhớ trống dưới mức tối thiểu (3.0 GB)' : 'Free storage below minimum (3.0 GB)',
+        'mobile_32bit_cpu' => isVi ? 'Thiết bị dùng CPU 32-bit, không chạy được mô hình 64-bit Local' : '32-bit mobile CPU cannot run 64-bit GGUF inference',
+        'android_old_os' => isVi ? 'Cần Android 10 (API 29) trở lên để chạy AI cục bộ' : 'Requires Android 10 (API 29) or newer for local AI',
+        'ios_metal_ready' => isVi ? 'iPhone hỗ trợ GPU Metal + Stream từng tầng DiT (~0.9–1.1 GB RAM)' : 'iOS Metal GPU + per-layer DiT streaming ready (~0.9–1.1 GB RAM)',
+        'ios_metal_unsupported' => isVi ? 'Cần iPhone 11 trở lên (chip A13 / Metal Apple6+)' : 'Requires iPhone 11 or newer (A13 / Metal Apple6+)',
+        'ios_simulator_cpu' => isVi ? 'Máy ảo iOS chạy CPU + Accelerate (máy thật dùng GPU Metal)' : 'iOS Simulator runs CPU + Accelerate (physical device uses Metal GPU)',
+        'android_vulkan_ready' => isVi ? 'Android 64-bit hỗ trợ GPU Vulkan 1.2+' : '64-bit Android with Vulkan 1.2+ GPU support',
+        'vulkan_12_missing' => isVi ? 'Chưa có GPU Vulkan 1.2+ đạt chuẩn — đang dự phòng CPU (chậm hơn GPU)' : 'No Vulkan 1.2+ GPU detected — CPU fallback (slower than GPU)',
+        'igpu_vulkan' => isVi ? 'GPU tích hợp Vulkan dùng chung RAM hệ thống (khuyên dùng RAM >= 12 GB)' : 'Integrated Vulkan GPU sharing system RAM (>= 12 GB advised)',
+        'linux_desktop' => isVi ? 'Linux 64-bit (Vulkan / CPU đa luồng)' : '64-bit Linux (Vulkan / multi-thread CPU)',
+        'windows_desktop' => isVi ? 'Windows 64-bit (Vulkan / CPU đa luồng)' : '64-bit Windows (Vulkan / multi-thread CPU)',
+        'tight_disk_compact_quant' => isVi ? 'Ổ lưu trữ còn ít — ưu tiên gói siêu gọn Q3_K_M (1.74 GB)' : 'Tight storage — compact Q3_K_M bundle (1.74 GB) advised',
         'apple_silicon' => isVi ? 'Apple Silicon (hỗ trợ Metal)' : 'Apple Silicon (Metal ready)',
         'dedicated_gpu' => isVi ? 'Có GPU rời đạt mức VRAM khuyến nghị' : 'Dedicated GPU meets VRAM target',
         'cpu_fallback' => isVi ? 'Chưa thấy GPU rời đủ VRAM — dự kiến chạy CPU' : 'No dedicated GPU with target VRAM — CPU fallback',
-        'non_desktop' => isVi ? 'Chỉ hỗ trợ trên máy tính Windows & macOS' : 'Available on Windows & macOS desktops only',
+        'non_desktop' => isVi ? 'Không hỗ trợ chạy Local trên nền tảng này' : 'On-device inference unavailable on this platform',
         _ => code,
       };
+  String get localAiPlatformSupportNotice => isVi
+      ? 'Bản 0.0.6 hỗ trợ tạo nhạc Local trên macOS Apple Silicon (M1+), iOS (iPhone 11+), Windows/Linux 64-bit (RAM >= 8 GB) và Android 10+ 64-bit (RAM >= 6 GB). Thiết bị khác vui lòng dùng Chế độ API.'
+      : 'v0.0.6 supports on-device Local AI on Apple Silicon Macs (M1+), iOS (iPhone 11+), 64-bit Windows/Linux (>= 8 GB RAM), and 64-bit Android 10+ (>= 6 GB RAM). Other devices please use API Mode.';
+  String get localAiDeleteBundleTitle => isVi ? 'Xóa gói mô hình' : 'Delete model bundle';
+  String localAiDeleteBundleConfirm(String name) => isVi
+      ? 'Xóa "$name" khỏi bộ nhớ máy? Các thành phần dùng chung bởi gói khác sẽ được giữ lại.'
+      : 'Remove "$name" from device storage? Shared components still used by another bundle will be kept.';
+  String localAiErrorText(String raw) {
+    if (raw == 'local_engine_unavailable') {
+      return localAiPlatformSupportNotice;
+    }
+    if (raw == 'insufficient_disk_space') {
+      return isVi
+          ? 'Bộ nhớ trống trên máy không đủ để tải gói này (cần thêm tối thiểu 512 MB đệm an toàn).'
+          : 'Not enough free storage to download this bundle (requires at least 512 MB safety headroom).';
+    }
+    if (raw.contains('manifest_invalid') || raw.contains('SocketException') || raw.contains('connection')) {
+      return isVi
+          ? 'Không kết nối được tới Hugging Face. Kiểm tra mạng rồi thử làm mới lại.'
+          : 'Could not reach Hugging Face. Check your connection and try refreshing.';
+    }
+    return raw;
+  }
+  String get localAiModeTitle => isVi ? 'Chế độ vận hành' : 'Inference Mode';
+  String get localAiModeRemote => isVi ? 'Qua API (Kết nối trực tuyến)' : 'Remote API (Online)';
+  String get localAiModeLocal => isVi ? 'Chạy Local trên máy (Hugging Face)' : 'On-Device Local (Hugging Face)';
+  String get localAiModeRemoteShort => isVi ? 'Chế độ API' : 'API Mode';
+  String get localAiModeLocalShort => isVi ? 'Chạy trên máy' : 'Local AI';
+  String get localAiHfSectionTitle => isVi
+      ? 'Kho mô hình Hugging Face (GHM V1 Preview GGUF)'
+      : 'Hugging Face Model Store (GHM V1 Preview GGUF)';
+  String get localAiWifiNotice => isVi
+      ? 'Khuyên dùng Wi-Fi khi tải gói 1.7–3.1 GB. Hỗ trợ tải tiếp nếu tạm dừng và kiểm tra SHA256 tự động.'
+      : 'Wi-Fi recommended for 1.7–3.1 GB downloads. Supports HTTP Range resume and automatic SHA256 verification.';
+  String get localAiHfRefreshBtn => isVi ? 'Làm mới từ Hugging Face' : 'Refresh from HF';
+  String localAiDiskUsedLabel(double gb) => isVi
+      ? 'Đã chiếm bộ nhớ trên máy: ${gb.toStringAsFixed(2)} GB'
+      : 'Local model storage used: ${gb.toStringAsFixed(2)} GB';
+  String localAiBundleTitle(String id, String quant) => switch (id) {
+        'high_precision_q8_q5_embq6' => isVi ? 'Chuẩn cao nhất ($quant + TE Q5-embQ6)' : 'High Precision ($quant + TE Q5-embQ6)',
+        'candidate_1_quality_first' => isVi ? 'Ứng viên #1: Ưu tiên chất giọng ($quant)' : 'Candidate #1: Quality First ($quant)',
+        'candidate_2_compact_speed' => isVi ? 'Ứng viên #2: Gọn & nhanh ($quant)' : 'Candidate #2: Compact & Fast ($quant)',
+        'ultra_compact_q3_q4_embq6' => isVi ? 'Siêu gọn nhẹ ($quant)' : 'Ultra-Compact ($quant)',
+        _ => quant,
+      };
+  String localAiBundleDesc(String id) => switch (id) {
+        'high_precision_q8_q5_embq6' => isVi ? 'Sát BF16 gốc nhất — hợp Mac, PC hoặc iPhone/Android RAM từ 8 GB.' : 'Closest to original BF16 — best for Mac, PC, or 8 GB+ devices.',
+        'candidate_1_quality_first' => isVi ? 'HNR Ca Huế cao nhất trên iPhone 4 GB (~0.90 GB RAM stream).' : 'Best Ca Hue vocal quality for 4 GB mobile (~0.90 GB streamed RAM).',
+        'candidate_2_compact_speed' => isVi ? 'Nhẹ hơn ~288 MiB, tốc độ CPU nhanh hơn ~20–23%.' : '~288 MiB smaller and ~20–23% faster CPU DiT throughput.',
+        'ultra_compact_q3_q4_embq6' => isVi ? 'Dung lượng thấp nhất (1.74 GB), giọng ổn định, T2M trôi nhẹ.' : 'Smallest footprint (1.74 GB), stable vocal HNR with mild T2M drift.',
+        _ => '',
+      };
+  String get localAiRecommendedBadge => isVi ? 'Khuyên dùng' : 'Recommended';
+  String get localAiInstalledBadge => isVi ? 'Đã cài' : 'Installed';
+  String get localAiActiveBadge => isVi ? 'Đang chọn' : 'Active';
+  String get localAiPartialBadge => isVi ? 'Tải dở' : 'Partial';
+  String get localAiDownloadBtn => isVi ? 'Tải về máy' : 'Download';
+  String get localAiResumeBtn => isVi ? 'Tải tiếp' : 'Resume';
+  String get localAiDeleteBtn => isVi ? 'Xóa gói' : 'Delete';
+  String get localAiUseBtn => isVi ? 'Dùng gói này' : 'Select';
+  String get localAiVerifyingSha => isVi ? 'Đang kiểm tra toàn vẹn SHA256...' : 'Verifying SHA256 checksum...';
+  String localAiDownloadProgressText(String fileName, int idx, int total, double recvMb, double totalMb) => isVi
+      ? 'Đang tải ($idx/$total) $fileName · ${recvMb.toStringAsFixed(0)} / ${totalMb.toStringAsFixed(0)} MB'
+      : 'Downloading ($idx/$total) $fileName · ${recvMb.toStringAsFixed(0)} / ${totalMb.toStringAsFixed(0)} MB';
+  String get localAiNeedModelAction => isVi
+      ? 'Chưa có gói mô hình cho chế độ Local. Hãy tải mô hình từ Hugging Face trong Cài đặt.'
+      : 'No model bundle installed for Local mode. Download one from Hugging Face in Settings.';
+  String get localAiOpenSettingsBtn => isVi ? 'Mở Cài đặt tải mô hình' : 'Open Settings to download';
+  String get localAiCoverFileBtn => isVi ? 'Chọn nhạc gốc Cover WAV/MP3 (tùy chọn)' : 'Pick local Cover WAV/MP3 (optional)';
+  String get localAiClearCoverBtn => isVi ? 'Bỏ file Cover' : 'Clear audio';
+  String get localAiSpeedModeLabel => isVi ? 'Tốc độ AI cục bộ' : 'Local AI speed';
+  String get localAiSpeedFast => isVi ? 'Nhanh (20 bước)' : 'Fast (20 steps)';
+  String get localAiSpeedStandard => isVi ? 'Chuẩn (32 bước)' : 'Standard (32 steps)';
+  String localAiCoverSelectedText(String name) => isVi
+      ? 'File Cover trên máy: $name (Sáng tác có khung giai điệu gốc, cắt an toàn ≤ 78s)'
+      : 'Local Cover source: $name (SDEdit guided, safely capped at 78s)';
+  String get localAiNoCoverHint => isVi
+      ? 'Không chọn file WAV/MP3 trên máy: chạy sáng tác thuần (Text2Music) 100% offline.'
+      : 'No local WAV/MP3 picked: runs pure Text2Music 100% offline.';
+  String get localAiCoverFormatError => isVi
+      ? 'Chế độ Cover offline chỉ hỗ trợ định dạng .wav hoặc .mp3.'
+      : 'Offline Cover only supports .wav or .mp3 audio files.';
+  String get localAiKeepAwakeHint => isVi
+      ? 'Khi chạy trên iPhone thật, giữ ứng dụng mở và màn hình sáng để GPU Metal hoàn tất bản nhạc.'
+      : 'On physical iOS devices, keep the app open and screen awake while Metal runs.';
   String get taskFailedGeneric => isVi ? 'Tác vụ thất bại.' : 'Task failed.';
 
   String modulesCount(int n) => isVi ? '$n chức năng' : '$n modules';
@@ -532,6 +709,8 @@ class AppStrings {
   String get historyStatusDone => isVi ? 'Hoàn thành' : 'Done';
   String get historyStatusError => isVi ? 'Lỗi' : 'Error';
   String get historyStatusRunning => isVi ? 'Đang chạy' : 'Running';
+  String get historyPlayLocalBtn => isVi ? 'Nghe bản đã tạo' : 'Play local audio';
+  String get historyHidePlayerBtn => isVi ? 'Thu gọn trình phát' : 'Hide player';
   String historyScore(String score) => isVi ? '$score đ' : '$score pts';
   String historySingOriginal(String title) => isVi ? 'Hát nguyên bản: $title' : 'Sing original: $title';
   String historySingNew(String title) => isVi ? 'Sáng tạo mới: $title' : 'New creation: $title';
@@ -879,6 +1058,10 @@ class AppStrings {
       'admin_features_updated': 'Cập nhật trạng thái bảo trì tính năng',
       'heritage_youtube_created': 'Thêm bài hát di sản từ YouTube',
       'heritage_updated': 'Cập nhật thông tin bài hát di sản',
+      'lesson_sections_updated': 'Cập nhật phân đoạn bài học hát',
+      'lesson_rebuilt': 'Dựng lại phân đoạn bài học hát',
+      'lesson_sample_uploaded': 'Tải câu mẫu bài học hát',
+      'lesson_sample_deleted': 'Xóa câu mẫu bài học hát',
     };
     final en = <String, String>{
       'login_success': 'Login success',
@@ -911,6 +1094,10 @@ class AppStrings {
       'admin_features_updated': 'Feature maintenance toggles updated',
       'heritage_youtube_created': 'YouTube heritage track added',
       'heritage_updated': 'Heritage track metadata updated',
+      'lesson_sections_updated': 'Lesson sections updated',
+      'lesson_rebuilt': 'Lesson sections rebuilt',
+      'lesson_sample_uploaded': 'Lesson section sample uploaded',
+      'lesson_sample_deleted': 'Lesson section sample deleted',
     };
     if (isVi) {
       return vi[event] ?? event;
@@ -991,9 +1178,18 @@ class AppStrings {
   String lyricsDownloadedNotice(String name) => isVi ? 'Đã tải lời bài hát: $name' : 'Downloaded lyrics: $name';
   String lyricsSavedNotice(String path) => isVi ? 'Đã lưu lời bài hát tại $path' : 'Saved lyrics to $path';
   String get heritageFilterAll => isVi ? 'Tất cả' : 'All';
+  String get heritageFilterAiCreations => isVi ? 'Nhạc AI đã tạo' : 'AI Creations';
   String get heritageFilterCaHue => isVi ? 'Ca Huế' : 'Ca Hue';
   String get heritageFilterNhaNhac => isVi ? 'Nhã nhạc' : 'Nha Nhac';
   String get heritageFilterInstrumental => isVi ? 'Khí nhạc & Độc tấu' : 'Instrumental';
+  String get localCreationSavedToLibrary => isVi
+      ? 'Đã tự động lưu vào Thư viện để bạn nghe lại bất kỳ lúc nào.'
+      : 'Saved to your Library for offline playback anytime.';
+  String get localCreationDeleteTitle => isVi ? 'Xóa bản nhạc đã tạo' : 'Delete generated track';
+  String localCreationDeleteConfirm(String title) => isVi
+      ? 'Xóa "$title" khỏi Thư viện và bộ nhớ máy?'
+      : 'Remove "$title" from your Library and device storage?';
+  String get localCreationDeleted => isVi ? 'Đã xóa bản nhạc khỏi Thư viện.' : 'Removed track from Library.';
   String get lyricsFontDecrease => isVi ? 'Thu nhỏ chữ' : 'Smaller text';
   String get lyricsFontIncrease => isVi ? 'Phóng to chữ' : 'Larger text';
   String get homeFeaturedTitle => isVi ? 'Khám phá nổi bật từ Kho di sản' : 'Featured Heritage Works';
@@ -1005,4 +1201,72 @@ class AppStrings {
   String get heritageLyricsBadge => isVi ? 'Có lời' : 'Lyrics';
   String get analysisMeanF0Label => isVi ? 'Tần số F0 trung bình' : 'Mean F0';
   String get analysisFramesCount => isVi ? 'Số khung phân tích' : 'Frames';
+  String get analysisLocalModeBadge => isVi
+      ? 'Đang phân tích cao độ trực tiếp trên máy (Offline DSP)'
+      : 'Analyzing pitch locally on device (Offline DSP)';
+  String get practiceOfflineModeBadge => isVi
+      ? 'Chế độ học hát Offline — dùng bài mẫu tích hợp & chấm cao độ trên máy'
+      : 'Offline Singing Practice — built-in/cached guides & on-device pitch scoring';
+  String get practiceOfflineScaleNotice => isVi
+      ? 'Đang phát thang âm & chấm bám thang 100% trên máy (không cần mạng).'
+      : 'Playing scale guide & grading pentatonic adherence 100% on-device (offline).';
+  String get practiceDownloadOfflineBtn => isVi
+      ? 'Tải audio bài học offline'
+      : 'Save lesson audio offline';
+  String practiceDownloadingOffline(int done, int total) => isVi
+      ? 'Đang tải offline ($done/$total câu)...'
+      : 'Saving offline ($done/$total)...';
+  String practiceOfflineAudioReady(int count) => isVi
+      ? 'Đã tải audio offline ($count câu)'
+      : 'Saved offline audio ($count)';
+  String get practiceOfflineDownloadDone => isVi
+      ? 'Đã lưu audio bài học để luyện hát khi không có mạng.'
+      : 'Saved lesson audio for offline singing practice.';
+  String get practiceOfflineDownloadFailed => isVi
+      ? 'Không tải được audio bài học về máy — hãy kiểm tra kết nối và thử lại.'
+      : 'Could not save lesson audio offline — check your connection and try again.';
+  String get creationTabCover => isVi ? 'Cover AI' : 'AI Cover';
+  String get coverSourceSectionTitle => isVi ? 'Nguồn âm thanh gốc để Cover' : 'Source Audio for Cover';
+  String get coverSourceHeritage => isVi ? 'Bài bản từ Kho di sản' : 'Archive Heritage Track';
+  String get coverSourceFile => isVi ? 'File nhạc từ thiết bị' : 'Audio File from Device';
+  String get coverPickAudioBtn => isVi
+      ? 'Chọn file âm thanh (WAV / MP3 / M4A)'
+      : 'Choose Audio File (WAV / MP3 / M4A)';
+  String get coverSelectedFileLabel => isVi ? 'Đã chọn file gốc:' : 'Selected source file:';
+  String get coverStyleLabel => isVi ? 'Phong cách phối / nhạc cụ Cover' : 'Cover Arrangement Style';
+  String get coverStyleHint => isVi
+      ? 'Ví dụ: Ca Huế thính phòng đàn Tranh, đàn Nguyệt, hòa tấu cung đình mộc mạc...'
+      : 'e.g. Authentic acoustic Ca Hue chamber with Dan Tranh & Dan Nguyet...';
+  String get coverRunBtn => isVi ? 'Tạo bản Cover' : 'Generate Cover';
+  String get coverPickFileRequired => isVi
+      ? 'Vui lòng chọn file âm thanh gốc trên thiết bị để chạy Cover.'
+      : 'Please pick a source audio file on your device to run Cover.';
+  String get coverNoHeritageAudioFallback => isVi
+      ? 'Bài di sản này chưa có file âm thanh tải sẵn trên máy — hãy chọn "File nhạc từ thiết bị" hoặc chuyển sang Chế độ API có mạng.'
+      : 'This archive item has no offline audio cached on device — choose "Audio File from Device" or switch to Online API mode.';
+  String get coverLocalAudioFormatUnsupported => isVi
+      ? 'Trên nền tảng này Cover offline chỉ đọc trực tiếp .wav hoặc .mp3.'
+      : 'On this platform offline Cover directly decodes .wav or .mp3 files.';
+  String get coverFileUnreadable => isVi
+      ? 'Không đọc được tệp âm thanh đã chọn — hãy chọn lại file WAV hoặc MP3 hợp lệ.'
+      : 'Selected audio file is unreadable — please pick a valid WAV or MP3 file.';
+  String get coverOptionalLyricsLabel => isVi
+      ? 'Lời ca cho bản Cover (để trống nếu phối theo lời mặc định / không lời)'
+      : 'Lyrics for Cover (leave blank for default lyrics / instrumental)';
+  String historyCoverTitle(String title) => isVi ? 'Cover: $title' : 'Cover: $title';
+  String get creationDownloadSourceBtn => isVi
+      ? 'Tải nguồn audio chạy Local'
+      : 'Download source audio for Local';
+  String get creationDownloadingSource => isVi
+      ? 'Đang tải nguồn audio...'
+      : 'Downloading source audio...';
+  String get creationSourceCachedBadge => isVi
+      ? 'Đã có nguồn audio trên máy (Cover Local)'
+      : 'Source audio cached on device (Local Cover)';
+  String get creationSourceDownloadDone => isVi
+      ? 'Đã tải nguồn audio bài di sản về máy để chạy Cover / Hát nguyên bản Local.'
+      : 'Saved heritage audio locally for on-device Cover / Original recreation.';
+  String get creationSourceDownloadFailed => isVi
+      ? 'Chưa tải được file âm thanh gốc từ server (có thể bài chưa có audio hoặc server chưa cập nhật).'
+      : 'Could not download source audio from server (track may have no audio or server needs update).';
 }

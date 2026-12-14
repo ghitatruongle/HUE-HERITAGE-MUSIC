@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -32,6 +34,8 @@ class ScalePracticeCard extends StatelessWidget {
   final ValueListenable<int>? countInLeft;
   final String? errorMessage;
   final VoidCallback? onRetryError;
+  final Uint8List? scaleReferenceBytes;
+  final bool isOffline;
 
   const ScalePracticeCard({
     super.key,
@@ -50,6 +54,8 @@ class ScalePracticeCard extends StatelessWidget {
     this.countInLeft,
     this.errorMessage,
     this.onRetryError,
+    this.scaleReferenceBytes,
+    this.isOffline = false,
   });
 
   String _scoreVerdict(double v) {
@@ -134,12 +140,27 @@ class ScalePracticeCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              AudioPlayerBar(
-                url: LessonApi(dio).scaleReferenceUrl(scale.id, transpose: transpose),
-                label: strings.practiceScaleSample,
-                dio: dio,
-                key: ValueKey('${scale.id}_$transpose'),
-              ),
+              if (isOffline)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                  child: Text(
+                    strings.practiceOfflineScaleNotice,
+                    style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              if (scaleReferenceBytes != null)
+                AudioPlayerBar(
+                  bytes: scaleReferenceBytes,
+                  label: strings.practiceScaleSample,
+                  key: ValueKey('local_${scale.id}_$transpose'),
+                )
+              else
+                AudioPlayerBar(
+                  url: LessonApi(dio).scaleReferenceUrl(scale.id, transpose: transpose),
+                  label: strings.practiceScaleSample,
+                  dio: dio,
+                  key: ValueKey('${scale.id}_$transpose'),
+                ),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,

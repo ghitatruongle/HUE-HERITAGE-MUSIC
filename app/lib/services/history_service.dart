@@ -11,6 +11,7 @@ class HistoryEntry {
   final DateTime at;
   final double? score;
   final String detail;
+  final String localFilePath;
 
   HistoryEntry({
     required this.id,
@@ -20,6 +21,7 @@ class HistoryEntry {
     required this.at,
     this.score,
     this.detail = '',
+    this.localFilePath = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -30,6 +32,7 @@ class HistoryEntry {
         'at': at.toIso8601String(),
         if (score != null) 'score': score,
         'detail': detail,
+        if (localFilePath.isNotEmpty) 'localFilePath': localFilePath,
       };
 
   static HistoryEntry fromJson(Map<String, dynamic> j) => HistoryEntry(
@@ -40,6 +43,7 @@ class HistoryEntry {
         at: DateTime.tryParse(j['at']?.toString() ?? '') ?? DateTime.now(),
         score: double.tryParse(j['score']?.toString() ?? ''),
         detail: j['detail']?.toString() ?? '',
+        localFilePath: j['localFilePath']?.toString() ?? '',
       );
 }
 
@@ -84,7 +88,7 @@ class HistoryService extends ChangeNotifier {
     await _persist();
   }
 
-  Future<void> updateStatus(String id, String status) async {
+  Future<void> updateStatus(String id, String status, {String? localFilePath}) async {
     final idx = _entries.indexWhere((e) => e.id == id);
     if (idx >= 0) {
       _entries[idx] = HistoryEntry(
@@ -95,6 +99,9 @@ class HistoryService extends ChangeNotifier {
         at: _entries[idx].at,
         score: _entries[idx].score,
         detail: _entries[idx].detail,
+        localFilePath: (localFilePath != null && localFilePath.isNotEmpty)
+            ? localFilePath
+            : _entries[idx].localFilePath,
       );
       notifyListeners();
       await _persist();

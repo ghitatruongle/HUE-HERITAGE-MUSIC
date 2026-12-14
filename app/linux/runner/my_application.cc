@@ -6,6 +6,7 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "local_ai_plugin.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -61,6 +62,7 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  local_ai_plugin_register(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -89,10 +91,12 @@ static void my_application_startup(GApplication* application) {
 }
 
 static void my_application_shutdown(GApplication* application) {
+  local_ai_plugin_cleanup();
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
 
 static void my_application_dispose(GObject* object) {
+  local_ai_plugin_cleanup();
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

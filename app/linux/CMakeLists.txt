@@ -106,6 +106,15 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+if(DEFINED ENV{ACESTEP_PREBUILT_DIR} AND EXISTS "$ENV{ACESTEP_PREBUILT_DIR}")
+  file(GLOB ACESTEP_SOS "$ENV{ACESTEP_PREBUILT_DIR}/*.so")
+  if(ACESTEP_SOS)
+    install(FILES ${ACESTEP_SOS}
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  endif()
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

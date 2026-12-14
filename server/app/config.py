@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     generated_retention_days: int = 14
     practice_midi_retention_days: int = 7
     lesson_cache_retention_days: int = 30
+    lesson_vocal_isolation: str = "auto"
+    lesson_demucs_model: str = "htdemucs"
     analysis_retention_days: int = 30
     reference_segmentation: str = "v2"
     web_dir: Path = BASE_DIR / "app" / "build" / "web"

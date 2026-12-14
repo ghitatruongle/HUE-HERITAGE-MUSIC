@@ -1,22 +1,29 @@
 PODS:
+  - AceStepNative (0.1.0):
+    - Flutter
+    - FlutterMacOS
   - flutter_secure_storage_macos (6.1.3):
     - FlutterMacOS
   - FlutterMacOS (1.0.0)
 
 DEPENDENCIES:
+  - AceStepNative (from `../native/acestep_apple`)
   - flutter_secure_storage_macos (from `Flutter/ephemeral/.symlinks/plugins/flutter_secure_storage_macos/macos`)
   - FlutterMacOS (from `Flutter/ephemeral`)
 
 EXTERNAL SOURCES:
+  AceStepNative:
+    :path: "../native/acestep_apple"
   flutter_secure_storage_macos:
     :path: Flutter/ephemeral/.symlinks/plugins/flutter_secure_storage_macos/macos
   FlutterMacOS:
     :path: Flutter/ephemeral
 
 SPEC CHECKSUMS:
+  AceStepNative: 80f14d39fff364ff9ed30b73ba13abc52743865d
   flutter_secure_storage_macos: 7f45e30f838cf2659862a4e4e3ee1c347c2b3b54
   FlutterMacOS: d0db08ddef1a9af05a5ec4b724367152bb0500b1
 
-PODFILE CHECKSUM: b60d37ed9977c4f5b4e77e453ec15d6ed65807e1
+PODFILE CHECKSUM: 0e16d2bc2c122b554b5d875229c13753aca2ebd6
 
 COCOAPODS: 1.17.0

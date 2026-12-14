@@ -21,6 +21,7 @@ class HueIcons {
   static const IconData chevronRight = Icons.chevron_right_outlined;
   static const IconData cleaningServices = Icons.cleaning_services_outlined;
   static const IconData close = Icons.close_outlined;
+  static const IconData cloud = Icons.cloud_outlined;
   static const IconData compareArrows = Icons.compare_arrows_outlined;
   static const IconData computer = Icons.computer_outlined;
   static const IconData confirmationNumber = Icons.confirmation_number_outlined;
@@ -90,6 +91,7 @@ class HueIcons {
   static const IconData settingsSuggest = Icons.settings_suggest_outlined;
   static const IconData shuffle = Icons.shuffle_outlined;
   static const IconData smartDisplay = Icons.smart_display_outlined;
+  static const IconData smartphone = Icons.smartphone_outlined;
   static const IconData stop = Icons.stop_outlined;
   static const IconData storage = Icons.storage_outlined;
   static const IconData task = Icons.task_outlined;
@@ -124,6 +126,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.chevronRight: 'Mở rộng',
   HueIcons.cleaningServices: 'Dọn dẹp',
   HueIcons.close: 'Đóng',
+  HueIcons.cloud: 'API trực tuyến',
   HueIcons.compareArrows: 'So sánh',
   HueIcons.computer: 'Thiết bị',
   HueIcons.confirmationNumber: 'Phiếu',
@@ -193,6 +196,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.settingsSuggest: 'Gợi ý cài đặt',
   HueIcons.shuffle: 'Ngẫu nhiên',
   HueIcons.smartDisplay: 'YouTube',
+  HueIcons.smartphone: 'Thiết bị di động',
   HueIcons.stop: 'Dừng',
   HueIcons.storage: 'Lưu trữ',
   HueIcons.task: 'Tác vụ',

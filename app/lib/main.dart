@@ -16,7 +16,11 @@ import 'services/crash_log.dart';
 import 'services/feature_flags_provider.dart';
 import 'services/history_service.dart';
 import 'services/linux_audio_init.dart';
+import 'services/local_ai/local_ai_controller.dart';
+import 'services/local_ai/local_creations_store.dart';
 import 'services/locale_provider.dart';
+import 'services/music_backend/local_on_device_music_backend.dart';
+import 'services/music_backend/music_generation_backend.dart';
 import 'services/server_config.dart';
 import 'services/session_media.dart';
 import 'services/theme_provider.dart';
@@ -38,13 +42,21 @@ Future<void> main() async {
   final locale = LocaleProvider();
   final auth = AuthService();
   final featureFlags = FeatureFlagsProvider();
+  final localAi = LocalAiController();
+  final localCreations = LocalCreationsStore();
   await Future.wait([
     config.load(),
     theme.load(),
     history.load(),
     locale.load(),
     auth.load(),
+    localAi.load(),
+    localCreations.load(),
   ]);
+  final localBackend = LocalOnDeviceMusicBackend(
+    localAi,
+    creationsStore: localCreations,
+  );
   try {
     final info = await PackageInfo.fromPlatform();
     if (info.version.isNotEmpty) {
@@ -58,6 +70,9 @@ Future<void> main() async {
     locale: locale,
     auth: auth,
     featureFlags: featureFlags,
+    localAi: localAi,
+    localCreations: localCreations,
+    localBackend: localBackend,
   ));
   if (config.hasServer) {
     unawaited(featureFlags.refresh(config.api.dio, serverUrl: config.baseUrl));
@@ -75,6 +90,9 @@ class HueHeritageApp extends StatelessWidget {
   final LocaleProvider locale;
   final AuthService auth;
   final FeatureFlagsProvider? featureFlags;
+  final LocalAiController? localAi;
+  final LocalCreationsStore? localCreations;
+  final LocalOnDeviceMusicBackend? localBackend;
 
   const HueHeritageApp({
     super.key,
@@ -84,6 +102,9 @@ class HueHeritageApp extends StatelessWidget {
     required this.locale,
     required this.auth,
     this.featureFlags,
+    this.localAi,
+    this.localCreations,
+    this.localBackend,
   });
 
   @override
@@ -99,6 +120,24 @@ class HueHeritageApp extends StatelessWidget {
           ChangeNotifierProvider<FeatureFlagsProvider>.value(value: featureFlags!)
         else
           ChangeNotifierProvider<FeatureFlagsProvider>(create: (_) => FeatureFlagsProvider()),
+        if (localAi != null)
+          ChangeNotifierProvider<LocalAiController>.value(value: localAi!)
+        else
+          ChangeNotifierProvider<LocalAiController>(create: (_) => LocalAiController()),
+        if (localCreations != null)
+          ChangeNotifierProvider<LocalCreationsStore>.value(value: localCreations!)
+        else
+          ChangeNotifierProvider<LocalCreationsStore>(create: (_) => LocalCreationsStore()),
+        if (localBackend != null)
+          Provider<LocalOnDeviceMusicBackend>.value(value: localBackend!)
+        else
+          Provider<LocalOnDeviceMusicBackend>(
+            create: (ctx) => LocalOnDeviceMusicBackend(
+              ctx.read<LocalAiController>(),
+              creationsStore: ctx.read<LocalCreationsStore>(),
+            ),
+            dispose: (_, b) => unawaited(b.dispose()),
+          ),
         ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
       ],
       child: Consumer3<ThemeProvider, LocaleProvider, AuthService>(
@@ -151,6 +190,9 @@ class _OfflineBannerState extends State<OfflineBanner> {
   @override
   Widget build(BuildContext context) {
     final locale = context.watch<LocaleProvider>();
+    final localAi = LocalAiController.maybeOf(context);
+    final suppressOffline =
+        localAi != null && localAi.mode == MusicBackendKind.localOnDevice && localAi.isLocalModeReady;
     return StreamBuilder<List<ConnectivityResult>>(
       stream: _connectivity.onConnectivityChanged,
       builder: (context, snapshot) {
@@ -160,7 +202,7 @@ class _OfflineBannerState extends State<OfflineBanner> {
             : _offline;
         return Column(
           children: [
-            if (offline)
+            if (offline && !suppressOffline)
               Material(
                 color: Theme.of(context).colorScheme.errorContainer,
                 child: SizedBox(

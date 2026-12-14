@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 
 import '../../api/endpoints/music_api.dart';
@@ -71,6 +73,60 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
         strength: strength,
         duration: duration,
         seed: seed,
+      );
+
+  @override
+  Future<MusicTask> coverHeritage({
+    required String heritageId,
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
+  }) =>
+      _api.coverHeritage(
+        heritageId: heritageId,
+        style: style,
+        lyrics: lyrics,
+        vocal: vocal,
+        tempo: tempo,
+        mood: mood,
+        lora: lora,
+        strength: strength,
+        duration: duration,
+      );
+
+  @override
+  Future<MusicTask> coverAudio({
+    String? filePath,
+    Uint8List? bytes,
+    String fileName = 'cover_source.wav',
+    String heritageId = '',
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
+  }) =>
+      _api.coverUpload(
+        filePath: filePath,
+        bytes: bytes,
+        fileName: fileName,
+        heritageId: heritageId,
+        style: style,
+        lyrics: lyrics,
+        vocal: vocal,
+        tempo: tempo,
+        mood: mood,
+        lora: lora,
+        strength: strength,
+        duration: duration,
       );
 
   @override

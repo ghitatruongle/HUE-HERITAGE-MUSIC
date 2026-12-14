@@ -10,7 +10,9 @@ import '../../models/heritage_item.dart';
 import '../../services/auth_service.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
+import '../../services/local_ai/local_ai_controller.dart';
 import '../../services/locale_provider.dart';
+import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/practice_resume.dart';
 import '../../services/server_config.dart';
 import '../../services/session_media.dart';
@@ -158,7 +160,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _maybeShowOnboarding(BuildContext context) {
     final server = context.read<ServerConfig>();
-    if (!server.hasServer && !_onboardingShown) {
+    final localAi = LocalAiController.maybeOf(context, listen: false);
+    if (!server.hasServer &&
+        !_onboardingShown &&
+        !ServerOnboardingDialog.dismissedThisSession &&
+        localAi?.mode != MusicBackendKind.localOnDevice) {
       _onboardingShown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;

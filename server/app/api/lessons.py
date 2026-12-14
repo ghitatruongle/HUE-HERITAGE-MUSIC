@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 import asyncio
 import hashlib
 import logging
@@ -9,16 +9,17 @@ import time
 
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 
 from ..config import settings
-from ..database.session import get_db
+from ..database.session import acquire_write_slot, get_db
 from ..database import crud
-from ..services import lesson_service, compare_service, scale_service, user_inflight
+from ..services import compare_service, feature_flags, heritage_service, lesson_service, scale_service, user_inflight
 from ..storage import manager
 from ..audio_access import require_audio_access, verify_path
-from .auth import require_user, resolve_bearer_user, require_admin_fresh
+from .auth import require_user, resolve_bearer_user, require_admin, require_admin_fresh
 
 router = APIRouter(prefix="/lessons", tags=["lessons"])
 MAX_BYTES = manager.MAX_ANALYSIS_BYTES
@@ -105,6 +106,74 @@ def get_lesson_sample(request: Request, lesson_id: str, section: int, db: Sessio
     if not path.exists():
         raise HTTPException(status_code=404, detail="sample not found")
     return FileResponse(path, media_type="audio/wav")
+
+
+@router.get("/{lesson_id}/sections/{section}/audio.wav")
+def get_lesson_section_audio(request: Request, lesson_id: str, section: int, db: Session = Depends(get_db)):
+    item = crud.get_item(db, lesson_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    _lesson_audio_guard(request, item, db)
+    if not feature_flags.is_heritage_audio_public(db):
+        raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
+    sha = item.sha256 or item.id
+    path = manager.lesson_sample_path(sha, section)
+    if not path.exists():
+        try:
+            path = lesson_service.section_wav(item, section)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="section audio not found")
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail="section audio not found")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-cache"})
+
+
+@router.get("/{lesson_id}/sections/{section}/local-audio.wav")
+def get_lesson_section_local_audio(request: Request, lesson_id: str, section: int, db: Session = Depends(get_db)):
+    item = crud.get_item(db, lesson_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    _lesson_audio_guard(request, item, db)
+    has_browser_headers = bool(
+        request.headers.get("origin")
+        or request.headers.get("sec-fetch-mode")
+        or request.headers.get("sec-fetch-site")
+    )
+    is_native = request.headers.get("x-hue-client", "").strip().lower() == "native-app" and not has_browser_headers
+    if not feature_flags.is_heritage_audio_public(db) and not is_native:
+        raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
+    sha = item.sha256 or item.id
+    path = manager.lesson_sample_path(sha, section)
+    if not path.exists():
+        try:
+            path = lesson_service.section_wav(item, section)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="section audio not found")
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail="section audio not found")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/{lesson_id}/sections/{section}/admin-audio.wav")
+def get_lesson_section_admin_audio(
+    lesson_id: str,
+    section: int,
+    admin_id: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    item = crud.get_item(db, lesson_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    sha = item.sha256 or item.id
+    path = manager.lesson_sample_path(sha, section)
+    if not path.exists():
+        try:
+            path = lesson_service.section_wav(item, section)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="section audio not found")
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail="section audio not found")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
 
 
 @router.delete("/{lesson_id}/sections/{section}/sample.wav")
@@ -246,25 +315,36 @@ def my_progress(
     }
 
 
-@router.get("/{lesson_id}")
-def lesson_detail(request: Request, lesson_id: str, db: Session = Depends(get_db)):
-    viewer = resolve_bearer_user(request, db)
-    item = crud.get_item(db, lesson_id)
-    if not item or not crud.can_view_item(item, viewer):
-        raise HTTPException(status_code=404, detail="lesson not found")
-    try:
-        lesson = lesson_service.get_lesson(item)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+class SectionEditItem(BaseModel):
+    start: float
+    end: float
+    lyrics: str = ""
+
+
+class UpdateSectionsRequest(BaseModel):
+    sections: List[SectionEditItem]
+
+
+def _enrich_lesson_detail(lesson: dict, item, db: Session) -> dict:
+    lesson_id = item.id
     lyrics_text = "\n".join(lesson_service.clean_lyric_lines(item.lyrics_with_ornaments or item.lyrics or ""))
     sha = item.sha256 or item.id
     contour = lesson.get("contour") or {}
     c_times = contour.get("times", [])
     c_f0 = contour.get("f0", [])
+    public_audio = feature_flags.is_heritage_audio_public(db)
+    has_audio = heritage_service.has_local_audio(item)
     for s in lesson.get("sections", []):
-        has_sample = manager.lesson_sample_path(sha, s["index"]).exists()
+        sample_path = manager.lesson_sample_path(sha, s["index"])
+        has_sample = sample_path.exists()
         s["has_sample"] = has_sample
+        s["sample_rev"] = int(sample_path.stat().st_mtime_ns) if has_sample else 0
         s["sample_url"] = f"/api/lessons/{lesson_id}/sections/{s['index']}/sample.wav" if has_sample else ""
+        s["audio_url"] = (
+            s["sample_url"]
+            if has_sample
+            else (f"/api/lessons/{lesson_id}/sections/{s['index']}/audio.wav" if (public_audio and has_audio) else "")
+        )
         sec_lines = lesson_service.clean_lyric_lines(s.get("lyrics") or "")
         lt = s.get("line_times")
         if lt is None:
@@ -276,9 +356,89 @@ def lesson_detail(request: Request, lesson_id: str, db: Session = Depends(get_db
             "mode_system": item.mode_system,
             "bpm": item.bpm,
             "verse_structure": item.verse_structure,
+            "alignment_mode": lesson.get("alignment_mode") or "auto_dsp",
+            "manual_aligned": bool(lesson.get("manual_aligned", False)),
+            "audio_duration": float(lesson.get("audio_duration") or 0.0),
+            "lyrics_hash": lesson.get("lyrics_hash") or "",
         }
     )
     return lesson
+
+
+@router.get("/{lesson_id}")
+def lesson_detail(request: Request, lesson_id: str, db: Session = Depends(get_db)):
+    viewer = resolve_bearer_user(request, db)
+    item = crud.get_item(db, lesson_id)
+    if not item or not crud.can_view_item(item, viewer):
+        raise HTTPException(status_code=404, detail="lesson not found")
+    try:
+        lesson = lesson_service.get_lesson(item)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _enrich_lesson_detail(lesson, item, db)
+
+
+@router.put("/{lesson_id}/sections")
+async def update_lesson_sections(
+    lesson_id: str,
+    req: UpdateSectionsRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    item = crud.get_item(db, lesson_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    raw_sections = [{"start": s.start, "end": s.end, "lyrics": s.lyrics} for s in req.sections]
+    def _save():
+        worker_item = _load_item(lesson_id)
+        if not worker_item:
+            return None
+        return lesson_service.save_manual_sections(worker_item, raw_sections)
+
+    try:
+        lesson = await asyncio.to_thread(_save)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    from .. import security_log
+
+    security_log.security_event("lesson_sections_updated", admin=admin_id, lesson=lesson_id, sections=len(raw_sections))
+    return _enrich_lesson_detail(lesson, item, db)
+
+
+@router.post("/{lesson_id}/rebuild")
+async def rebuild_lesson_sections(
+    lesson_id: str,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+):
+    item = crud.get_item(db, lesson_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    def _rebuild():
+        worker_item = _load_item(lesson_id)
+        if not worker_item:
+            return None
+        return lesson_service.build_lesson(worker_item, True)
+
+    try:
+        lesson = await asyncio.to_thread(_rebuild)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    from .. import security_log
+
+    security_log.security_event(
+        "lesson_rebuilt",
+        admin=admin_id,
+        lesson=lesson_id,
+        mode=lesson.get("alignment_mode", "auto_dsp"),
+        sections=len(lesson.get("sections", [])),
+    )
+    return _enrich_lesson_detail(lesson, item, db)
 
 
 def _load_practice_item(lesson_id: str, user_id: Optional[str]):
@@ -331,6 +491,7 @@ async def practice_section(
     request: Request,
     lesson_id: str,
     section: int,
+    speed: float = 1.0,
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(require_user),
 ):
@@ -348,14 +509,27 @@ async def practice_section(
             reference = sample_path.read_bytes()
             reference_kind = "sample"
         else:
-            wav_path = lesson_service.section_wav(item, section)
+            wav_path = lesson_service.section_grading_wav(item, section)
             if wav_path is None:
                 return None
             reference = wav_path.read_bytes()
-            reference_kind = "original"
+            reference_kind = "vocal" if wav_path.name.endswith("_vocal.wav") else "original"
         ref_hash = hashlib.sha256(reference).hexdigest()[:16]
         ref_key = f"lesson:{item.sha256 or item.id}:{section}:{reference_kind}:{ref_hash}"
-        result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True)
+        try:
+            result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed)
+        except compare_service.CompareEmptyError as exc:
+            if reference_kind == "vocal" and exc.code == "reference_invalid":
+                fallback_path = lesson_service.section_wav(item, section)
+                if fallback_path is None:
+                    raise
+                reference = fallback_path.read_bytes()
+                reference_kind = "original"
+                ref_hash = hashlib.sha256(reference).hexdigest()[:16]
+                ref_key = f"lesson:{item.sha256 or item.id}:{section}:{reference_kind}:{ref_hash}"
+                result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed)
+            else:
+                raise
         section_info = None
         lesson = lesson_service.get_lesson(item)
         for s in lesson.get("sections", []):

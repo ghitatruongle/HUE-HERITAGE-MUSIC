@@ -46,6 +46,7 @@ LARGE_BODY_PATHS = (
     "/api/music/restore",
     "/api/music/transcribe",
     "/api/music/evaluate",
+    "/api/music/cover-upload",
 )
 NO_GZIP_MEDIA_PREFIXES = (
     "/api/music/restored/",
@@ -109,7 +110,7 @@ class NoGzipAudioMiddleware:
         if scope["type"] == "http":
             path = scope.get("path", "")
             low = path.lower()
-            if low.endswith(AUDIO_SUFFIXES) or low.endswith("/audio") or low.startswith(NO_GZIP_MEDIA_PREFIXES):
+            if low.endswith(AUDIO_SUFFIXES) or low.endswith("/audio") or low.endswith("/local-source") or low.startswith(NO_GZIP_MEDIA_PREFIXES):
                 headers = MutableHeaders(scope=scope)
                 if "accept-encoding" in headers:
                     headers["accept-encoding"] = "identity"
@@ -349,27 +350,30 @@ def _warmup_lessons():
         return
     db.close()
     for item_id in ids:
+        item = None
         db = SessionLocal()
         try:
             item = crud.get_item(db, item_id)
-            if item is None or lesson_service.is_instrumental_item(item):
-                continue
-            if lesson_service._lesson_cache_path(item).exists():
-                continue
-            try:
-                lesson_service.build_lesson(item)
-            except ValueError as exc:
-                logging.getLogger(__name__).warning(
-                    "lesson warmup skipped for item %s: %s", item_id, exc
-                )
-                continue
-            except Exception:
-                logging.getLogger(__name__).warning(
-                    "lesson warmup failed for item %s", item_id, exc_info=True
-                )
-                continue
+            if item is not None and item in db:
+                db.expunge(item)
         finally:
             db.close()
+        if item is None or lesson_service.is_instrumental_item(item):
+            continue
+        if lesson_service._try_cached_lesson(item) is not None:
+            continue
+        try:
+            lesson_service.get_lesson(item)
+        except ValueError as exc:
+            logging.getLogger(__name__).warning(
+                "lesson warmup skipped for item %s: %s", item_id, exc
+            )
+            continue
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "lesson warmup failed for item %s", item_id, exc_info=True
+            )
+            continue
 
 
 def _raise_fd_limit():
@@ -451,7 +455,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.5",
+        version="0.0.6",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -503,8 +507,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.5",
-            "stage": "0.0.5",
+            "version": "0.0.6",
+            "stage": "0.0.6",
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio

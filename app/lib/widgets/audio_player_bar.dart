@@ -113,7 +113,10 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     if (!kIsWeb) return rawUrl;
     final parsed = Uri.tryParse(rawUrl);
     if (parsed == null) return rawUrl;
-    if (!parsed.hasScheme || parsed.host.isEmpty) {
+    if (parsed.scheme == 'blob' || parsed.scheme == 'data') {
+      return rawUrl;
+    }
+    if (!parsed.hasScheme) {
       return Uri.base.resolve(rawUrl).toString();
     }
     if ((parsed.host == '127.0.0.1' || parsed.host == 'localhost') &&
@@ -125,7 +128,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
 
   Future<String?> _signedUrl(String rawUrl, {bool forceResign = false}) async {
     final dio = widget.dio;
-    if (dio == null) {
+    if (dio == null || rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
       return null;
     }
     final parsedRaw = Uri.tryParse(rawUrl);
@@ -213,11 +216,35 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     }
   }
 
-  Future<AudioSource> _bytesSource(Uint8List bytes) async {
-    if (kIsWeb) {
-      return AudioSource.uri(Uri.dataFromBytes(bytes, mimeType: 'audio/wav'));
+  ({String mime, String ext}) _detectBytesFormat(Uint8List b) {
+    if (b.length >= 4 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46) {
+      return (mime: 'audio/wav', ext: '.wav');
     }
-    final file = File('${Directory.systemTemp.path}/hue_play_${identityHashCode(this)}_${DateTime.now().millisecondsSinceEpoch}.wav');
+    if ((b.length >= 3 && b[0] == 0x49 && b[1] == 0x44 && b[2] == 0x33) ||
+        (b.length >= 2 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0)) {
+      return (mime: 'audio/mpeg', ext: '.mp3');
+    }
+    if (b.length >= 4 && b[0] == 0x66 && b[1] == 0x4C && b[2] == 0x61 && b[3] == 0x43) {
+      return (mime: 'audio/flac', ext: '.flac');
+    }
+    if (b.length >= 4 && b[0] == 0x4F && b[1] == 0x67 && b[2] == 0x67 && b[3] == 0x53) {
+      return (mime: 'audio/ogg', ext: '.ogg');
+    }
+    if (b.length >= 8 && b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70) {
+      return (mime: 'audio/mp4', ext: '.m4a');
+    }
+    if (b.length >= 4 && b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3) {
+      return (mime: 'audio/webm', ext: '.webm');
+    }
+    return (mime: 'audio/wav', ext: '.wav');
+  }
+
+  Future<AudioSource> _bytesSource(Uint8List bytes) async {
+    final fmt = _detectBytesFormat(bytes);
+    if (kIsWeb) {
+      return AudioSource.uri(Uri.dataFromBytes(bytes, mimeType: fmt.mime));
+    }
+    final file = File('${Directory.systemTemp.path}/hue_play_${identityHashCode(this)}_${DateTime.now().millisecondsSinceEpoch}${fmt.ext}');
     await file.writeAsBytes(bytes);
     final previous = _lastTempPlayPath;
     _lastTempPlayPath = file.path;

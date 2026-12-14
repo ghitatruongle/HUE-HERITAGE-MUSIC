@@ -6,9 +6,11 @@ import math
 import re
 import threading
 import time
+import uuid
+from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
@@ -51,6 +53,9 @@ PLAYABLE_SUFFIXES = (
 )
 
 LESSON_SAMPLE_RE = re.compile(r"^/api/lessons/([A-Za-z0-9-]+)/sections/(\d+)/sample\.wav$")
+LESSON_SECTION_AUDIO_RE = re.compile(r"^/api/lessons/([A-Za-z0-9-]+)/sections/(\d+)/audio\.wav$")
+LESSON_SCALE_REF_RE = re.compile(r"^/api/lessons/scales/([A-Za-z0-9_-]+)/reference\.wav$")
+LESSON_PRACTICE_MIDI_RE = re.compile(r"^/api/lessons/practice-midi/([A-Za-z0-9_.-]+\.mid)$")
 SHA_PLAYABLE_RE = re.compile(r"^/api/music/(?:restored|midi|musicxml)/([a-fA-F0-9]{64})$")
 
 
@@ -74,12 +79,18 @@ def issue_play_url(
     scope = ""
     m = HERITAGE_AUDIO_RE.match(cleaned)
     sm = LESSON_SAMPLE_RE.match(cleaned)
-    if m or sm:
+    am = LESSON_SECTION_AUDIO_RE.match(cleaned)
+    if cleaned.startswith("/api/lessons/") and not (
+        sm or am or LESSON_SCALE_REF_RE.match(cleaned) or LESSON_PRACTICE_MIDI_RE.match(cleaned)
+    ):
+        raise HTTPException(status_code=400, detail="bad path")
+    matched = m or sm or am
+    if matched:
         viewer = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
-        item = crud.get_item(db, m.group(1) if m else sm.group(1))
+        item = crud.get_item(db, matched.group(1))
         if item is None or not crud.can_view_item(item, viewer):
             raise HTTPException(status_code=404, detail="not found")
-        if m and not feature_flags.is_heritage_audio_public(db):
+        if (m or am) and not feature_flags.is_heritage_audio_public(db):
             raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
         scope = f"vis:{getattr(item, 'visibility', None) or 'public'}"
     for prefix in ("/api/music/midi/", "/api/music/musicxml/", "/api/music/restored/"):
@@ -177,6 +188,7 @@ def cover(
     request: Request,
     heritage_id: str = "",
     style: str = "",
+    lyrics: str = "",
     duration: int = 60,
     lora: str = "",
     strength: float = 0.8,
@@ -197,8 +209,20 @@ def cover(
     if not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="heritage item not found")
     prompt = f"cover heritage {heritage_id.strip()}: {style.strip()}"
-    lyrics_text = "" if getattr(item, "is_instrumental", False) else (item.lyrics_with_ornaments or item.lyrics)
-    effective_vocal = "Không lời" if getattr(item, "is_instrumental", False) and not vocal.strip() else vocal
+    inst_item = getattr(item, "is_instrumental", False)
+    vocal_clean = vocal.strip()
+    is_inst = vocal_clean.lower() in ("không lời", "khong loi", "instrumental", "none") or (
+        inst_item and not vocal_clean and not lyrics.strip()
+    )
+    if is_inst:
+        lyrics_text = ""
+        effective_vocal = "Không lời"
+    elif lyrics.strip():
+        lyrics_text = lyrics.strip()
+        effective_vocal = vocal_clean or "Nữ"
+    else:
+        lyrics_text = item.lyrics_with_ornaments or item.lyrics
+        effective_vocal = vocal_clean
     return generator_service.create_task(
         "cover", prompt, duration, lora.strip(), strength, 0,
         extra=_extra(
@@ -215,13 +239,87 @@ def cover(
     )
 
 
+@router.post("/music/cover-upload")
+async def cover_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    style: str = Form(""),
+    lyrics: str = Form(""),
+    heritage_id: str = Form(""),
+    duration: int = Form(60),
+    lora: str = Form(""),
+    strength: float = Form(0.8),
+    tempo: str = Form("Vừa"),
+    mood: str = Form("Trữ tình"),
+    vocal: str = Form("Nữ"),
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+    _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
+):
+    _validate_generation(duration, strength)
+    hid_clean = heritage_id.strip()
+    if hid_clean:
+        item = crud.get_item(db, hid_clean)
+        viewer = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
+        if not item or not crud.can_view_item(item, viewer):
+            raise HTTPException(status_code=404, detail="heritage item not found")
+    if manager.content_length_exceeds(request, manager.MAX_ANALYSIS_BYTES):
+        raise HTTPException(status_code=413, detail="file too large")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in manager.ALLOWED_EXT:
+        raise HTTPException(status_code=400, detail="unsupported type")
+    data = await manager.read_upload_limited(file, manager.MAX_ANALYSIS_BYTES)
+    if not manager.audio_magic_ok(ext, data[:16]):
+        raise HTTPException(status_code=400, detail="file content does not match its extension")
+    style_clean = style.strip() or "Traditional Hue folk arrangement"
+    vocal_clean = vocal.strip()
+    is_inst = vocal_clean.lower() in ("không lời", "khong loi", "instrumental", "none")
+    lyrics_text = "" if is_inst else lyrics.strip()
+    effective_vocal = "Không lời" if is_inst else (vocal_clean or "Nữ")
+    tmp_path = manager.temp_dir() / f"cover_src_{uuid.uuid4().hex}{ext}"
+    prompt = f"cover uploaded audio: {style_clean}"
+    extra_payload = _extra(
+        heritage_id=hid_clean,
+        uploaded_src_path=str(tmp_path.resolve()),
+        style=style_clean,
+        lyrics=lyrics_text,
+        tempo=tempo.strip(),
+        mood=mood.strip(),
+        vocal=effective_vocal,
+    )
+
+    def _write_and_enqueue():
+        try:
+            tmp_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_bytes(data)
+            task = generator_service.create_task(
+                "cover",
+                prompt,
+                duration,
+                lora.strip(),
+                strength,
+                0,
+                extra=extra_payload,
+                user_id=user_id,
+            )
+            if task.get("status") in ("rejected", "blocked"):
+                tmp_path.unlink(missing_ok=True)
+            return task
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    return await asyncio.to_thread(_write_and_enqueue)
+
+
 @router.get("/music/heritage-tunes")
 def list_heritage_tunes(request: Request, db: Session = Depends(get_db)):
     viewer = resolve_bearer_user(request, db)
     items = crud.get_creation_tunes(db, viewer=viewer)
     if not items:
         items = crud.list_items(db, limit=50, viewer=viewer)
-    return [heritage_service.item_to_dict(i) for i in items]
+    expose = feature_flags.is_heritage_audio_public(db)
+    return [heritage_service.item_to_dict(i, expose_audio=expose) for i in items]
 
 
 @router.post("/music/sing-original")

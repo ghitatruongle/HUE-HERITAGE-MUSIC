@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -7,12 +9,18 @@ import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/auth_service.dart';
 import '../../services/local_ai/hardware_probe_service.dart';
+import '../../services/local_ai/local_ai_controller.dart';
+import '../../services/local_ai/local_model_manager.dart';
+import '../../services/local_ai/local_model_manifest.dart';
 import '../../services/locale_provider.dart';
+import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/server_config.dart';
 import '../../services/theme_provider.dart';
 import '../../widgets/app_logo.dart';
 import '../../widgets/avatar_view.dart';
+import '../../widgets/error_panel.dart';
 import '../../widgets/hue_button.dart';
+import '../../widgets/hue_chip.dart';
 import '../../widgets/server_onboarding_dialog.dart';
 import '../../widgets/storage_quota_card.dart';
 import '../../widgets/hue_icons.dart';
@@ -32,7 +40,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   HardwareProbeResult? _hardwareProbe;
   bool _probingHardware = false;
 
-  bool get _showLocalAiBeta => widget.isDesktopOverride ?? HardwareProbeService.isDesktopSupported;
+  bool get _showLocalAiBeta =>
+      widget.isDesktopOverride ?? HardwareProbeService.isLocalAiSupported;
 
   @override
   void initState() {
@@ -45,7 +54,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         auth.validateSession(config.baseUrl);
       }
       if (_showLocalAiBeta && (widget.probeOverride != null || HardwareProbeService.shouldAutoProbe)) {
-        _runHardwareProbe();
+        if (widget.probeOverride != null) {
+          _runHardwareProbe();
+        } else {
+          final localAi = LocalAiController.maybeOf(context, listen: false);
+          if (localAi != null) {
+            unawaited(localAi.inspectDiskState());
+            if (localAi.probeResult == null) {
+              _runHardwareProbe();
+            }
+          } else {
+            _runHardwareProbe();
+          }
+        }
       }
     });
   }
@@ -54,7 +75,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_probingHardware) return;
     setState(() => _probingHardware = true);
     try {
-      final res = await (widget.probeOverride ?? HardwareProbeService.probe)();
+      HardwareProbeResult res;
+      if (widget.probeOverride != null) {
+        res = await widget.probeOverride!();
+      } else {
+        final localAi = LocalAiController.maybeOf(context, listen: false);
+        if (localAi != null) {
+          await localAi.probeHardware();
+          res = localAi.probeResult ?? await HardwareProbeService.probe();
+        } else {
+          res = await HardwareProbeService.probe();
+        }
+      }
       if (mounted) {
         setState(() => _hardwareProbe = res);
       }
@@ -361,7 +393,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildLocalAiBetaSection(BuildContext context, dynamic strings) {
     final scheme = Theme.of(context).colorScheme;
-    final probe = _hardwareProbe;
+    final localAi = LocalAiController.maybeOf(context);
+    final probe = _hardwareProbe ?? localAi?.probeResult;
     final gold = AppTheme.goldReadable(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -407,6 +440,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   strings.localAiBetaNotice,
                   style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant),
                 ),
+                if (localAi != null) ...[
+                  const SizedBox(height: AppSpacing.md),
+                  Text(
+                    strings.localAiModeTitle,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.sm),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.sm,
+                    children: [
+                      HueChip(
+                        label: strings.localAiModeRemote,
+                        icon: HueIcons.cloud,
+                        selected: localAi.mode == MusicBackendKind.remoteServer,
+                        onTap: () => unawaited(localAi.setMode(MusicBackendKind.remoteServer)),
+                      ),
+                      Opacity(
+                        opacity: localAi.canUseLocalAi ? 1.0 : 0.55,
+                        child: HueChip(
+                          label: strings.localAiModeLocal,
+                          icon: HueIcons.smartphone,
+                          selected: localAi.mode == MusicBackendKind.localOnDevice,
+                          onTap: localAi.canUseLocalAi
+                              ? () => unawaited(localAi.setMode(MusicBackendKind.localOnDevice))
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (!localAi.canUseLocalAi) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppSpacing.sm),
+                      decoration: BoxDecoration(
+                        color: AppTheme.statusReadable(context, AppStatusKind.warning).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(AppRadius.xs),
+                        border: Border.all(
+                          color: AppTheme.statusReadable(context, AppStatusKind.warning).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        strings.localAiPlatformSupportNotice,
+                        style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurface),
+                      ),
+                    ),
+                  ],
+                ],
                 if (probe != null) ...[
                   const SizedBox(height: AppSpacing.md),
                   Builder(
@@ -434,13 +516,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 HueIcon(HueIcons.memory, size: 18, color: statusColor, decorative: true),
                                 const SizedBox(width: AppSpacing.sm),
                                 Expanded(
-                                  child: Text(
-                                    _tierText(strings, probe.tier),
-                                    style: TextStyle(
-                                      color: statusColor,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: AppFontSize.sm,
-                                    ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _tierText(strings, probe.tier),
+                                        style: TextStyle(
+                                          color: statusColor,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: AppFontSize.sm,
+                                        ),
+                                      ),
+                                      if (probe.recommendedQuant.isNotEmpty) ...[
+                                        const SizedBox(height: AppSpacing.xs),
+                                        Text(
+                                          strings.localAiTierRecommendation(
+                                            probe.recommendedQuant,
+                                            probe.estimatedDownloadGb,
+                                          ),
+                                          style: TextStyle(
+                                            color: scheme.onSurface,
+                                            fontSize: AppFontSize.xs,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
                               ],
@@ -458,10 +558,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             strings.localAiRamLabel,
                             '${probe.ramGb.toStringAsFixed(1)} GB',
                           ),
+                          if ((probe.availableMemoryMb ?? 0) > 0)
+                            _infoRow(
+                              context,
+                              strings.localAiAvailMemLabel,
+                              '${probe.availableMemoryMb!.toStringAsFixed(0)} MB',
+                            ),
                           _infoRow(
                             context,
                             strings.localAiDiskLabel,
                             '${probe.freeDiskGb.toStringAsFixed(1)} GB',
+                          ),
+                          _infoRow(
+                            context,
+                            strings.localAiEngineStatusLabel,
+                            probe.nativeEngineAvailable
+                                ? (probe.backendName.isNotEmpty
+                                    ? '${strings.localAiEngineReady} (${probe.backendName})'
+                                    : strings.localAiEngineReady)
+                                : strings.localAiEngineMissing,
                           ),
                           if (probe.reasons.isNotEmpty) ...[
                             const SizedBox(height: AppSpacing.xs),
@@ -491,11 +606,278 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   loading: _probingHardware,
                   onPressed: _probingHardware ? null : _runHardwareProbe,
                 ),
+                if (localAi != null) ...[
+                  const SizedBox(height: AppSpacing.lg),
+                  _buildHuggingFaceModelManager(context, strings, localAi, probe?.recommendedBundleId ?? ''),
+                ],
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildHuggingFaceModelManager(
+    BuildContext context,
+    dynamic strings,
+    LocalAiController localAi,
+    String recommendedBundleId,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final gold = AppTheme.goldReadable(context);
+    final successColor = AppTheme.statusReadable(context, AppStatusKind.success);
+    final warnColor = AppTheme.statusReadable(context, AppStatusKind.warning);
+    final usedGb = localAi.totalDiskUsedBytes / (1024 * 1024 * 1024);
+    final bundles = localAi.manifest.bundles;
+    final dl = localAi.activeDownload;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            HueIcon(HueIcons.storage, size: 18, color: scheme.primary),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Text(
+                strings.localAiHfSectionTitle,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.md),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          strings.localAiWifiNotice,
+          style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              strings.localAiDiskUsedLabel(usedGb),
+              style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+            ),
+            HueButton(
+              label: strings.localAiHfRefreshBtn,
+              icon: HueIcons.refresh,
+              variant: HueButtonVariant.ghost,
+              size: HueButtonSize.small,
+              loading: localAi.refreshingManifest,
+              onPressed: localAi.refreshingManifest ? null : () => unawaited(localAi.refreshManifest()),
+            ),
+          ],
+        ),
+        if (localAi.lastError != null && localAi.lastError!.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.sm),
+          ErrorPanel(message: strings.localAiErrorText(localAi.lastError!)),
+        ],
+        const SizedBox(height: AppSpacing.sm),
+        for (final LocalBundleSpec bundle in bundles)
+          _buildBundleCard(
+            context: context,
+            strings: strings,
+            localAi: localAi,
+            bundle: bundle,
+            status: localAi.bundleStatuses[bundle.id],
+            isRecommended: bundle.id == recommendedBundleId,
+            isSelected: bundle.id == localAi.selectedBundleId,
+            activeProgress: (localAi.downloading && dl?.bundleId == bundle.id) ? dl : null,
+            gold: gold,
+            successColor: successColor,
+            warnColor: warnColor,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBundleCard({
+    required BuildContext context,
+    required dynamic strings,
+    required LocalAiController localAi,
+    required LocalBundleSpec bundle,
+    required LocalBundleStatus? status,
+    required bool isRecommended,
+    required bool isSelected,
+    required LocalDownloadProgress? activeProgress,
+    required Color gold,
+    required Color successColor,
+    required Color warnColor,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final state = status?.state ?? LocalBundleInstallState.notInstalled;
+    final isInstalled = state == LocalBundleInstallState.installed;
+    final isPartial = state == LocalBundleInstallState.partial;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: AppSpacing.sm),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(
+          color: isSelected
+              ? gold
+              : (isRecommended ? gold.withValues(alpha: 0.55) : scheme.outlineVariant),
+          width: isSelected ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                strings.localAiBundleTitle(bundle.id, bundle.quant),
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: AppFontSize.sm,
+                  color: scheme.onSurface,
+                ),
+              ),
+              Text(
+                '${bundle.totalGib.toStringAsFixed(2)} GiB',
+                style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+              ),
+              if (isRecommended)
+                _miniTag(context, strings.localAiRecommendedBadge, gold),
+              if (isInstalled)
+                _miniTag(context, strings.localAiInstalledBadge, successColor),
+              if (isPartial && activeProgress == null)
+                _miniTag(context, strings.localAiPartialBadge, warnColor),
+              if (isSelected && isInstalled)
+                _miniTag(context, strings.localAiActiveBadge, scheme.primary),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            strings.localAiBundleDesc(bundle.id),
+            style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+          ),
+          if (activeProgress != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            LinearProgressIndicator(value: activeProgress.fraction),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              activeProgress.verifyingChecksum
+                  ? strings.localAiVerifyingSha
+                  : strings.localAiDownloadProgressText(
+                      activeProgress.currentFileName,
+                      activeProgress.fileIndex,
+                      activeProgress.fileCount,
+                      activeProgress.bytesReceived / (1024 * 1024),
+                      activeProgress.bytesTotal / (1024 * 1024),
+                    ),
+              style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: [
+              if (activeProgress != null)
+                HueButton(
+                  label: strings.cancelBtn,
+                  icon: HueIcons.close,
+                  variant: HueButtonVariant.ghost,
+                  size: HueButtonSize.small,
+                  onPressed: localAi.cancelDownload,
+                )
+              else if (!isInstalled)
+                HueButton(
+                  label: isPartial ? strings.localAiResumeBtn : strings.localAiDownloadBtn,
+                  icon: HueIcons.download,
+                  variant: isRecommended ? HueButtonVariant.primary : HueButtonVariant.gold,
+                  size: HueButtonSize.small,
+                  onPressed: (localAi.downloading || !localAi.canUseLocalAi)
+                      ? null
+                      : () => unawaited(localAi.downloadBundle(bundle.id)),
+                ),
+              if (isInstalled && !isSelected)
+                HueButton(
+                  label: strings.localAiUseBtn,
+                  icon: HueIcons.checkCircle,
+                  variant: HueButtonVariant.gold,
+                  size: HueButtonSize.small,
+                  onPressed: localAi.canUseLocalAi
+                      ? () => unawaited(localAi.selectBundle(bundle.id))
+                      : null,
+                ),
+              if ((isInstalled || isPartial) && activeProgress == null)
+                HueButton(
+                  label: strings.localAiDeleteBtn,
+                  icon: HueIcons.delete,
+                  variant: HueButtonVariant.ghost,
+                  size: HueButtonSize.small,
+                  onPressed: localAi.downloading
+                      ? null
+                      : () => unawaited(_confirmDeleteBundle(context, strings, localAi, bundle)),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteBundle(
+    BuildContext context,
+    dynamic strings,
+    LocalAiController localAi,
+    LocalBundleSpec bundle,
+  ) async {
+    final name = strings.localAiBundleTitle(bundle.id, bundle.quant);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.localAiDeleteBundleTitle),
+        content: Text(strings.localAiDeleteBundleConfirm(name)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.cancelBtn),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(strings.deleteBtn),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await localAi.deleteBundle(bundle.id);
+    }
+  }
+
+  Widget _miniTag(BuildContext context, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(AppRadius.xs),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: AppFontSize.xs,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 

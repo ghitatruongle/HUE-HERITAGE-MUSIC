@@ -322,6 +322,10 @@ def update_heritage(
         if val is not None:
             updates[field] = val
     updated = crud.update_item_metadata(db, item_id, **updates) if updates else item
+    if any(k in updates for k in ("lyrics", "lyrics_with_ornaments", "is_instrumental")):
+        from ..services import compare_service
+
+        compare_service.invalidate_reference(f"lesson:{updated.sha256 or updated.id}:")
     from .admin import invalidate_stats_cache
 
     invalidate_stats_cache()
@@ -367,3 +371,27 @@ def issue_audio_url(request: Request, item_id: str, db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="no local audio for item")
     token = sign_path(f"/api/heritage/{item_id}/audio", scope=f"vis:{getattr(item, 'visibility', None) or 'public'}")
     return {"url": token["url"], "expires": token["expires"]}
+
+
+@router.get("/{item_id}/local-source")
+def download_local_source(request: Request, item_id: str, db: Session = Depends(get_db), user_id: Optional[str] = Depends(require_user)):
+    viewer = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
+    item = crud.get_item(db, item_id)
+    if not item or not crud.can_view_item(item, viewer):
+        raise HTTPException(status_code=404, detail="not found")
+    has_browser_headers = bool(
+        request.headers.get("origin")
+        or request.headers.get("sec-fetch-mode")
+        or request.headers.get("sec-fetch-site")
+    )
+    is_native = request.headers.get("x-hue-client", "").strip().lower() == "native-app" and not has_browser_headers
+    if not feature_flags.is_heritage_audio_public(db) and not is_native:
+        raise HTTPException(status_code=403, detail="heritage audio hidden for copyright protection")
+    if not item.filename:
+        raise HTTPException(status_code=404, detail="no local audio for item")
+    if not manager.safe_original_name(item.filename):
+        raise HTTPException(status_code=400, detail="bad filename")
+    path = manager.original_dir() / item.filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="file missing")
+    return FileResponse(path, headers={"Cache-Control": "private, no-store"})

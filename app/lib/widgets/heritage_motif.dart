@@ -237,12 +237,14 @@ class ImperialTabBar extends StatelessWidget implements PreferredSizeWidget {
   final TabController? controller;
   final List<Widget> tabs;
   final EdgeInsetsGeometry margin;
+  final bool isScrollable;
 
   const ImperialTabBar({
     super.key,
     this.controller,
     required this.tabs,
     this.margin = EdgeInsets.zero,
+    this.isScrollable = false,
   });
 
   @override
@@ -256,6 +258,8 @@ class ImperialTabBar extends StatelessWidget implements PreferredSizeWidget {
       padding: margin,
       child: TabBar(
         controller: controller,
+        isScrollable: isScrollable,
+        tabAlignment: isScrollable ? TabAlignment.center : TabAlignment.fill,
         indicatorSize: TabBarIndicatorSize.label,
         indicatorColor: gold,
         indicatorWeight: 2.6,

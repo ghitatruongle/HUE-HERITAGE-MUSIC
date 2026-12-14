@@ -1,0 +1,120 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index a13735c..6cda1fc 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -190,6 +190,9 @@ static int sched_yield (void) {
+ #else
+ 
+ #include <pthread.h>
++#if defined(__APPLE__)
++#include <pthread/qos.h>
++#endif
+ #include <stdatomic.h>
+ #include <sched.h>
+ #if defined(__FreeBSD__)
+@@ -3300,6 +3303,11 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+     struct ggml_threadpool * threadpool = state->threadpool;
+ 
+     ggml_thread_apply_priority(threadpool->prio);
++#if defined(__APPLE__)
++    if (threadpool->prio == GGML_SCHED_PRIO_NORMAL) {
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++    }
++#endif
+     if (ggml_thread_cpumask_is_valid(state->cpumask)) {
+         ggml_thread_apply_affinity(state->cpumask);
+     }
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index b421536..4f4ffde 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -11,6 +11,7 @@
+ #include <algorithm>
+ #include <cfloat>
+ #include <cmath>
++#include <vector>
+ 
+ // ggml_compute_forward_dup
+ 
+@@ -7302,6 +7303,36 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+ 
+     void * tmp = params->wdata;
+ 
++#if defined(GGML_USE_ACCELERATE)
++    bool accel_avail = false;
++#if defined(__APPLE__)
++    if (__builtin_available(iOS 16.4, macOS 13.3, *)) {
++        accel_avail = true;
++    }
++#else
++    accel_avail = true;
++#endif
++    const bool use_accel_gemm =
++        accel_avail &&
++        (kernel_type == GGML_TYPE_F16 || kernel_type == GGML_TYPE_F32) &&
++        c_out >= 16 && knl_n >= 16 && patch_total >= 16 &&
++        (c_out * knl_n <= 16 * 1024 * 1024);
++    thread_local std::vector<float> tl_conv_knl_f32;
++    const float * accel_knl_f32 = nullptr;
++    if (use_accel_gemm && params->ith == 0) {
++        if (kernel_type == GGML_TYPE_F32) {
++            accel_knl_f32 = (const float *) knl_data;
++        } else {
++            const int64_t total_k = c_out * knl_n;
++            if ((int64_t) tl_conv_knl_f32.size() < total_k) {
++                tl_conv_knl_f32.resize((size_t) total_k);
++            }
++            ggml_fp16_to_fp32_row((const ggml_fp16_t *) knl_data, tl_conv_knl_f32.data(), total_k);
++            accel_knl_f32 = tl_conv_knl_f32.data();
++        }
++    }
++#endif
++
+     for (int64_t batch_i = 0; batch_i < batch_n; ++batch_i) {
+ 
+         const int64_t patch_start_batch = batch_i * patches_per_batch;
+@@ -7351,7 +7382,31 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+         GGML_ASSERT(gemm_output + patch_n * c_out <= (float*)tmp + params->wsize);
+ 
+         // GEMM: patches[patch_n, knl_n] × kernel[knl_n, c_out] = output[patch_n, c_out]
++#if defined(GGML_USE_ACCELERATE)
++        if (use_accel_gemm && patch_n >= 16) {
++            if (params->ith == 0) {
++#if defined(__APPLE__)
++                if (__builtin_available(iOS 16.4, macOS 13.3, *)) {
++                    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
++                                (int) patch_n, (int) c_out, (int) knl_n,
++                                1.0f, (const float *) tmp, (int) knl_n,
++                                accel_knl_f32, (int) knl_n,
++                                0.0f, gemm_output, (int) c_out);
++                }
++#else
++                cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
++                            (int) patch_n, (int) c_out, (int) knl_n,
++                            1.0f, (const float *) tmp, (int) knl_n,
++                            accel_knl_f32, (int) knl_n,
++                            0.0f, gemm_output, (int) c_out);
++#endif
++            }
++        } else {
++            ggml_call_mul_mat(kernel_type, GGML_TYPE_F32, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
++        }
++#else
+         ggml_call_mul_mat(kernel_type, GGML_TYPE_F32, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
++#endif
+ 
+         ggml_barrier(params->threadpool);
+ 
+@@ -7374,6 +7429,12 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+             }
+         }
+     }
++
++#if defined(GGML_USE_ACCELERATE)
++    if (params->ith == 0 && tl_conv_knl_f32.capacity() > (size_t) (2 * 1024 * 1024)) {
++        std::vector<float>().swap(tl_conv_knl_f32);
++    }
++#endif
+ }
+ 
+ void ggml_compute_forward_conv_2d(

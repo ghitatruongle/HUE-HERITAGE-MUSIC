@@ -27,6 +27,7 @@ class HeritageItem {
   final String youtubeUrl;
   final String youtubeId;
   final bool hasAudio;
+  final String localAudioPath;
   final double? bpm;
   final String sha256;
   final int size;
@@ -64,12 +65,18 @@ class HeritageItem {
     this.youtubeUrl = '',
     this.youtubeId = '',
     this.hasAudio = true,
+    this.localAudioPath = '',
     this.bpm,
   });
+
+  bool get isLocalCreation => localAudioPath.isNotEmpty;
 
   bool get hasYoutube => youtubeId.isNotEmpty || youtubeUrl.trim().isNotEmpty;
 
   String get categoryBucket {
+    if (isLocalCreation) {
+      return 'ai_local';
+    }
     final combined = '$type $genre'.toLowerCase();
     if (combined.contains('nhã nhạc') ||
         combined.contains('nha nhac') ||

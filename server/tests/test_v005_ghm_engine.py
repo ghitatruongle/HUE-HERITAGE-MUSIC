@@ -31,8 +31,8 @@ def test_v005_health_reports_official_version(monkeypatch):
     r = client.get("/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "0.0.5"
-    assert body["stage"] == "0.0.5"
+    assert body["version"] == "0.0.6"
+    assert body["stage"] == "0.0.6"
 
 
 def test_v005_lora_adapter_discovers_ghm_v1_preview_and_blocks_traversal(monkeypatch, tmp_path):

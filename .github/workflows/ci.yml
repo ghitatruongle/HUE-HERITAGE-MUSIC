@@ -6,6 +6,7 @@ on:
     tags: ['*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   flutter:
@@ -41,36 +42,114 @@ jobs:
       - run: pytest -q
 
   flutter-windows:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     needs: [flutter, server]
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Cache Windows AceStep engine
+        id: cache-acestep-win
+        uses: actions/cache@v4
+        with:
+          path: app/native/acestep_core/.build/win-out
+          key: acestep-win-v2-${{ hashFiles('app/native/acestep_core/CMakeLists.txt', 'app/native/acestep_core/acestep_bridge.*', 'app/native/acestep_core/patches/*', 'app/tool/prepare_acestep_source.ps1') }}
+      - name: Build Windows AceStep engine
+        if: steps.cache-acestep-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $spirvCfg = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $spirvCfg) {
+            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers-src
+            if ($LASTEXITCODE -ne 0) { throw "SPIRV-Headers clone failed" }
+            cmake -S spirv-headers-src -B build-spirv-headers -DCMAKE_INSTALL_PREFIX="$env:VULKAN_SDK"
+            if ($LASTEXITCODE -ne 0) { throw "SPIRV-Headers configure failed" }
+            cmake --install build-spirv-headers
+            if ($LASTEXITCODE -ne 0) { throw "SPIRV-Headers install failed" }
+            $spirvCfg = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $spirvCfg) { throw "SPIRV-HeadersConfig.cmake not found" }
+          $spirvDir = $spirvCfg.Directory.FullName.Replace('\', '/')
+          Write-Host "Using SPIRV-Headers_DIR=$spirvDir"
+          $src = (& pwsh -NoProfile -File app/tool/prepare_acestep_source.ps1 | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $src) { throw "prepare_acestep_source.ps1 failed" }
+          cmake -S app/native/acestep_core -B build-acestep-win `
+            -DACESTEP_SOURCE_DIR="$src" `
+            -DSPIRV-Headers_DIR="$spirvDir" `
+            -DBUILD_SHARED_LIBS=ON `
+            -DGGML_BACKEND_DL=ON `
+            -DGGML_CPU_ALL_VARIANTS=ON `
+            -DGGML_VULKAN=ON `
+            -DGGML_CCACHE=OFF
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build build-acestep-win --config Release -j $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          New-Item -ItemType Directory -Force -Path app/native/acestep_core/.build/win-out | Out-Null
+          Copy-Item -Path build-acestep-win/out/*.dll -Destination app/native/acestep_core/.build/win-out/ -Force
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: 3.44.8
-      - run: flutter pub get
-      - run: flutter config --enable-windows-desktop
-      - run: flutter build windows --release
-      - name: Zip Windows portable
+      - working-directory: app
+        run: flutter pub get
+      - working-directory: app
+        run: flutter config --enable-windows-desktop
+      - working-directory: app
+        env:
+          ACESTEP_PREBUILT_DIR: ${{ github.workspace }}/app/native/acestep_core/.build/win-out
+        run: flutter build windows --release
+      - name: Verify and zip Windows portable
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath hue-heritage-music-windows.zip
+        run: |
+          $rel = "app/build/windows/x64/runner/Release"
+          if (-not (Test-Path "$rel/acestep_local.dll")) { throw "Missing acestep_local.dll" }
+          if (-not (Test-Path "$rel/ggml-vulkan.dll")) { throw "Missing ggml-vulkan.dll" }
+          $cpuDlls = Get-ChildItem -Path $rel -Filter "ggml-cpu*.dll"
+          if ($cpuDlls.Count -eq 0) { throw "Missing ggml-cpu-*.dll" }
+          Compress-Archive -Path "$rel/*" -DestinationPath "app/hue-heritage-music-windows.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-zip
           path: app/hue-heritage-music-windows.zip
 
   flutter-linux:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     needs: [flutter, server]
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config libmpv-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake libgtk-3-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config libmpv-dev libvulkan-dev spirv-headers
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Cache Linux AceStep engine
+        id: cache-acestep-linux
+        uses: actions/cache@v4
+        with:
+          path: app/native/acestep_core/.build/linux-out
+          key: acestep-linux-v2-${{ hashFiles('app/native/acestep_core/CMakeLists.txt', 'app/native/acestep_core/acestep_bridge.*', 'app/native/acestep_core/patches/*', 'app/tool/prepare_acestep_source.sh') }}
+      - name: Build Linux AceStep engine
+        if: steps.cache-acestep-linux.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          SRC_DIR="$(bash app/tool/prepare_acestep_source.sh | tail -n 1)"
+          cmake -S app/native/acestep_core -B build-acestep-linux \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DACESTEP_SOURCE_DIR="${SRC_DIR}" \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_VULKAN=ON \
+            -DGGML_CCACHE=OFF
+          cmake --build build-acestep-linux --config Release -j "$(nproc)"
+          mkdir -p app/native/acestep_core/.build/linux-out
+          cp -L build-acestep-linux/out/*.so app/native/acestep_core/.build/linux-out/
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -79,9 +158,15 @@ jobs:
       - working-directory: app
         run: flutter pub get
       - working-directory: app
+        env:
+          ACESTEP_PREBUILT_DIR: ${{ github.workspace }}/app/native/acestep_core/.build/linux-out
         run: flutter build linux --release
-      - name: Zip Linux bundle
+      - name: Verify and zip Linux bundle
         run: |
+          LIB_DIR="app/build/linux/x64/release/bundle/lib"
+          test -f "${LIB_DIR}/libacestep_local.so"
+          test -f "${LIB_DIR}/libggml-vulkan.so"
+          ls "${LIB_DIR}"/libggml-cpu*.so >/dev/null
           cd app/build/linux/x64/release/bundle
           zip -qr "$GITHUB_WORKSPACE/hue-heritage-music-linux.zip" .
       - uses: actions/upload-artifact@v4
@@ -90,26 +175,68 @@ jobs:
           path: hue-heritage-music-linux.zip
 
   flutter-android:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     needs: [flutter, server]
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build spirv-headers
+      - uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Cache Android AceStep JNI libs
+        id: cache-acestep-android
+        uses: actions/cache@v4
+        with:
+          path: app/android/app/src/main/jniLibs/arm64-v8a
+          key: acestep-android-v2-${{ hashFiles('app/native/acestep_core/CMakeLists.txt', 'app/native/acestep_core/acestep_bridge.*', 'app/native/acestep_core/patches/*', 'app/android/app/src/main/cpp/acestep_jni.cpp', 'app/tool/build_acestep_android.sh', 'app/tool/prepare_acestep_source.sh') }}
+      - name: Build Android AceStep JNI libs
+        if: steps.cache-acestep-android.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_DIR=""
+          for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${SDK_ROOT}/ndk/"27* "${SDK_ROOT}/ndk/"*; do
+            if [ -n "$d" ] && [ -f "$d/build/cmake/android.toolchain.cmake" ]; then
+              NDK_DIR="$d"
+              break
+            fi
+          done
+          if [ -z "${NDK_DIR}" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" "ndk;27.0.12077973" >/dev/null
+            NDK_DIR="${SDK_ROOT}/ndk/27.0.12077973"
+          fi
+          export ANDROID_NDK_HOME="${NDK_DIR}"
+          SRC_DIR="$(bash app/tool/prepare_acestep_source.sh | tail -n 1)"
+          ACESTEP_SRC="${SRC_DIR}" bash app/tool/build_acestep_android.sh
+      - name: Verify Android JNI libs
+        run: |
+          JNI_DIR="app/android/app/src/main/jniLibs/arm64-v8a"
+          test -f "${JNI_DIR}/libacestep_jni.so"
+          test -f "${JNI_DIR}/libggml-vulkan.so"
+          ls "${JNI_DIR}"/libggml-cpu*.so >/dev/null
+          for f in "${JNI_DIR}/libacestep_jni.so" "${JNI_DIR}/libggml-vulkan.so" "${JNI_DIR}"/libggml-cpu*.so; do
+            if readelf -d "$f" | grep -E "NEEDED.*/"; then
+              echo "Invalid DT_NEEDED path in $f"
+              exit 1
+            fi
+          done
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: 3.44.8
-      - run: flutter pub get
-      - run: flutter build apk --release
+      - working-directory: app
+        run: flutter pub get
+      - working-directory: app
+        run: flutter build apk --release
       - name: Collect APK
-        run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/hue-heritage-music-android.apk"
+        run: cp app/build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/hue-heritage-music-android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk

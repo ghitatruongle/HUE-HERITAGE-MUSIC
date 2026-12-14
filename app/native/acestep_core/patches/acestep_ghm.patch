@@ -1,0 +1,2661 @@
+diff --git a/src/backend.h b/src/backend.h
+index a68e108..3b6de69 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -10,7 +10,12 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
++#include <string>
+ #include <thread>
++#if defined(__APPLE__)
++#    include <sys/sysctl.h>
++#endif
+ 
+ struct BackendPair {
+     ggml_backend_t backend;
+@@ -26,6 +31,13 @@ static int         g_backend_refs  = 0;
+ // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
+ // so one thread per physical core is optimal.
+ static int backend_cpu_n_threads(void) {
++#if defined(__APPLE__)
++    int    perf_cores = 0;
++    size_t sz         = sizeof(perf_cores);
++    if (sysctlbyname("hw.perflevel0.physicalcpu", &perf_cores, &sz, NULL, 0) == 0 && perf_cores > 0) {
++        return perf_cores;
++    }
++#endif
+     int n = (int) std::thread::hardware_concurrency() / 2;
+     return n > 0 ? n : 1;
+ }
+@@ -83,18 +95,37 @@ static void acestep_ggml_log(enum ggml_log_level level, const char * text, void
+     fflush(stderr);
+ }
+ 
+-// Device named by --device, NULL for the best available one. Inline so
+-// every translation unit of the binary sees the one main sets.
+ inline const char * g_backend_device = NULL;
++inline std::string   g_backend_search_dir;
++
++inline std::mutex & backend_load_mutex(void) {
++    static std::mutex mtx;
++    return mtx;
++}
++
++inline void backend_set_search_dir(const char * dir) {
++    std::lock_guard<std::mutex> lock(backend_load_mutex());
++    g_backend_search_dir = dir ? dir : "";
++}
+ 
+-// Install the log callback and load every backend, once per process.
+-static void backend_load(void) {
+-    static const bool loaded = [] {
++inline void backend_load(void) {
++    std::lock_guard<std::mutex> lock(backend_load_mutex());
++    static bool        log_set = false;
++    static bool        loaded  = false;
++    static std::string loaded_dir;
++    if (!log_set) {
+         ggml_log_set(acestep_ggml_log, nullptr);
+-        ggml_backend_load_all();
+-        return true;
+-    }();
+-    (void) loaded;
++        log_set = true;
++    }
++    if (!loaded || (!g_backend_search_dir.empty() && g_backend_search_dir != loaded_dir)) {
++        if (!g_backend_search_dir.empty()) {
++            ggml_backend_load_all_from_path(g_backend_search_dir.c_str());
++        } else {
++            ggml_backend_load_all();
++        }
++        loaded     = true;
++        loaded_dir = g_backend_search_dir;
++    }
+ }
+ 
+ // Select the device of every later backend_init by name (CUDA0, Vulkan0,
+diff --git a/src/cond-enc.h b/src/cond-enc.h
+index 8fd28f7..4d96abf 100644
+--- a/src/cond-enc.h
++++ b/src/cond-enc.h
+@@ -88,7 +88,7 @@ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
+     BackendPair bp    = backend_init("CondEncoder");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+-    m->sched          = backend_sched_new(bp, 8192);
++    m->sched          = backend_sched_new(bp, 2048);
+     m->use_flash_attn = bp.has_gpu;
+     m->clamp_fp16     = false;
+ 
+@@ -185,7 +185,7 @@ static void cond_ggml_forward(CondGGML *           m,
+     size_t                  ctx_size = 4096 * ggml_tensor_overhead() + ggml_graph_overhead();
+     struct ggml_init_params gp       = { ctx_size, NULL, true };
+     struct ggml_context *   ctx      = ggml_init(gp);
+-    struct ggml_cgraph *    gf       = ggml_new_graph_custom(ctx, 8192, false);
++    struct ggml_cgraph *    gf       = ggml_new_graph_custom(ctx, 2048, false);
+ 
+     // Positions for lyric (bidirectional, 0..S_lyric-1)
+     struct ggml_tensor * lyric_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S_lyric);
+diff --git a/src/dit-graph.h b/src/dit-graph.h
+index 39c1db9..758b4cb 100644
+--- a/src/dit-graph.h
++++ b/src/dit-graph.h
+@@ -364,34 +364,30 @@ static struct ggml_tensor * dit_ggml_build_cross_attn(struct ggml_context * ctx,
+ // sa_mask: [S, S, 1, N] self-attention sliding window mask, or NULL (full attention)
+ // ca_mask: [enc_S, S, 1, N] cross-attention mask (encoder padding), or NULL
+ // Returns: updated hidden [H, S, N]
+-static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+-                                                 DiTGGML *             m,
+-                                                 int                   layer_idx,
+-                                                 struct ggml_tensor *  hidden,     // [H, S, N]
+-                                                 struct ggml_tensor *  tproj,      // [6H] f32 combined temb projection
+-                                                 struct ggml_tensor *  enc,        // [H, enc_S, N] or NULL
+-                                                 struct ggml_tensor *  positions,  // [S] int32
+-                                                 struct ggml_tensor *  sa_mask,    // [S, S, 1, N] or NULL
+-                                                 struct ggml_tensor *  ca_mask,    // [enc_S, S, 1, N] or NULL
+-                                                 int                   S,
+-                                                 int                   enc_S,
+-                                                 int                   N) {
+-    DiTGGMLConfig & c  = m->cfg;
+-    DiTGGMLLayer *  ly = &m->layers[layer_idx];
+-    int             H  = c.hidden_size;
++static struct ggml_tensor * dit_ggml_build_layer_ptr(struct ggml_context * ctx,
++                                                     DiTGGML *             m,
++                                                     DiTGGMLLayer *        ly,
++                                                     int                   layer_idx,
++                                                     struct ggml_tensor *  hidden,
++                                                     struct ggml_tensor *  tproj,
++                                                     struct ggml_tensor *  enc,
++                                                     struct ggml_tensor *  positions,
++                                                     struct ggml_tensor *  sa_mask,
++                                                     struct ggml_tensor *  ca_mask,
++                                                     int                   S,
++                                                     int                   enc_S,
++                                                     int                   N) {
++    DiTGGMLConfig & c = m->cfg;
++    int             H = c.hidden_size;
+ 
+-    // AdaLN: scale_shift_table [6, H] + tproj [6H] -> 6 vectors of [H]
+-    // scale_shift_table is stored as bf16, cast to f32 for arithmetic
+     struct ggml_tensor * ss = ly->scale_shift_table;
+     if (ss->type != GGML_TYPE_F32) {
+         ss = ggml_cast(ctx, ss, GGML_TYPE_F32);
+     }
+-    // flatten [H, 6] -> [6H] (ggml ne[0]=H, ne[1]=6, contiguous = 6H floats)
+     struct ggml_tensor * ss_flat = ggml_reshape_1d(ctx, ss, 6 * H);
+-    struct ggml_tensor * adaln   = ggml_add(ctx, ss_flat, tproj);  // [6H] f32
++    struct ggml_tensor * adaln   = ggml_add(ctx, ss_flat, tproj);
+ 
+-    // extract 6 modulation vectors [H] each
+-    size_t               Hb        = H * sizeof(float);
++    size_t               Hb        = (size_t) H * sizeof(float);
+     struct ggml_tensor * shift_sa  = ggml_view_1d(ctx, adaln, H, 0 * Hb);
+     struct ggml_tensor * scale_sa  = ggml_view_1d(ctx, adaln, H, 1 * Hb);
+     struct ggml_tensor * gate_sa   = ggml_view_1d(ctx, adaln, H, 2 * Hb);
+@@ -399,7 +395,6 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+     struct ggml_tensor * scale_ffn = ggml_view_1d(ctx, adaln, H, 4 * Hb);
+     struct ggml_tensor * gate_ffn  = ggml_view_1d(ctx, adaln, H, 5 * Hb);
+ 
+-    // Self-attention with AdaLN + gated residual
+     struct ggml_tensor * residual = hidden;
+     struct ggml_tensor * norm_sa  = dit_ggml_rms_norm_weighted(ctx, hidden, ly->self_attn_norm, c.rms_norm_eps);
+     norm_sa                       = dit_ggml_adaln(ctx, norm_sa, scale_sa, shift_sa, m->scalar_one);
+@@ -409,7 +404,6 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+         ggml_set_output(norm_sa);
+     }
+ 
+-    // sa_mask is pre-selected by the caller (sliding window for layer_type=0, NULL for layer_type=1)
+     struct ggml_tensor * sa_out = dit_ggml_build_self_attn(ctx, m, ly, norm_sa, positions, sa_mask, S, N, layer_idx);
+ 
+     if (layer_idx == 0) {
+@@ -424,7 +418,6 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+         ggml_set_output(hidden);
+     }
+ 
+-    // Cross-attention (no gate, simple residual add)
+     if (enc) {
+         struct ggml_tensor * norm_ca = dit_ggml_rms_norm_weighted(ctx, hidden, ly->cross_attn_norm, c.rms_norm_eps);
+         struct ggml_tensor * ca_out =
+@@ -437,7 +430,6 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+         ggml_set_output(hidden);
+     }
+ 
+-    // FFN with AdaLN + gated residual
+     residual                      = hidden;
+     struct ggml_tensor * norm_ffn = dit_ggml_rms_norm_weighted(ctx, hidden, ly->mlp_norm, c.rms_norm_eps);
+     norm_ffn                      = dit_ggml_adaln(ctx, norm_ffn, scale_ffn, shift_ffn, m->scalar_one);
+@@ -447,6 +439,22 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+     return hidden;
+ }
+ 
++static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
++                                                 DiTGGML *             m,
++                                                 int                   layer_idx,
++                                                 struct ggml_tensor *  hidden,
++                                                 struct ggml_tensor *  tproj,
++                                                 struct ggml_tensor *  enc,
++                                                 struct ggml_tensor *  positions,
++                                                 struct ggml_tensor *  sa_mask,
++                                                 struct ggml_tensor *  ca_mask,
++                                                 int                   S,
++                                                 int                   enc_S,
++                                                 int                   N) {
++    return dit_ggml_build_layer_ptr(ctx, m, &m->layers[layer_idx], layer_idx, hidden, tproj, enc, positions, sa_mask,
++                                    ca_mask, S, enc_S, N);
++}
++
+ // Build the full DiT forward graph (all layers).
+ // Returns the final output tensor (velocity prediction).
+ // N = batch size (number of samples to denoise in parallel).
+@@ -612,3 +620,199 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
+ 
+     return gf;
+ }
++
++static struct ggml_cgraph * dit_ggml_build_pre_graph(DiTGGML *             m,
++                                                     struct ggml_context * ctx,
++                                                     int                   T,
++                                                     int                   enc_S,
++                                                     int                   N,
++                                                     struct ggml_tensor ** p_input,
++                                                     struct ggml_tensor ** p_enc_in,
++                                                     struct ggml_tensor ** p_t,
++                                                     struct ggml_tensor ** p_tr,
++                                                     struct ggml_tensor ** p_hidden_out,
++                                                     struct ggml_tensor ** p_enc_out,
++                                                     struct ggml_tensor ** p_tproj_out,
++                                                     struct ggml_tensor ** p_temb_out) {
++    DiTGGMLConfig & c = m->cfg;
++    int             S = T / c.patch_size;
++    int             P = c.patch_size;
++
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 256, false);
++
++    struct ggml_tensor * input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, c.in_channels, T, N);
++    ggml_set_name(input, "input_latents");
++    ggml_set_input(input);
++    *p_input = input;
++
++    int                  H_enc      = (int) m->cond_emb_w->ne[0];
++    struct ggml_tensor * enc_hidden = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, H_enc, enc_S, N);
++    ggml_set_name(enc_hidden, "enc_hidden");
++    ggml_set_input(enc_hidden);
++    *p_enc_in = enc_hidden;
++
++    struct ggml_tensor * t_val = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++    ggml_set_name(t_val, "t");
++    ggml_set_input(t_val);
++    *p_t = t_val;
++
++    struct ggml_tensor * tr_val = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++    ggml_set_name(tr_val, "t_r");
++    ggml_set_input(tr_val);
++    *p_tr = tr_val;
++
++    struct ggml_tensor * tproj_t = nullptr;
++    struct ggml_tensor * temb_t  = dit_ggml_build_temb(ctx, &m->time_embed, t_val, &tproj_t, "_t");
++    struct ggml_tensor * tproj_r = nullptr;
++    struct ggml_tensor * t_diff  = ggml_sub(ctx, t_val, tr_val);
++    struct ggml_tensor * temb_r  = dit_ggml_build_temb(ctx, &m->time_embed_r, t_diff, &tproj_r, "_r");
++
++    struct ggml_tensor * temb = ggml_add(ctx, temb_t, temb_r);
++    ggml_set_name(temb, "pre_temb");
++    ggml_set_output(temb);
++    *p_temb_out = temb;
++
++    struct ggml_tensor * tproj = ggml_add(ctx, tproj_t, tproj_r);
++    ggml_set_name(tproj, "pre_tproj");
++    ggml_set_output(tproj);
++    *p_tproj_out = tproj;
++
++    struct ggml_tensor * patched = ggml_reshape_3d(ctx, input, c.in_channels * P, S, N);
++    struct ggml_tensor * hidden  = dit_ggml_linear_bias(ctx, m->proj_in_w, m->proj_in_b, patched);
++    ggml_set_name(hidden, "pre_hidden");
++    ggml_set_output(hidden);
++    *p_hidden_out = hidden;
++
++    struct ggml_tensor * enc = dit_ggml_linear_bias(ctx, m->cond_emb_w, m->cond_emb_b, enc_hidden);
++    ggml_set_name(enc, "pre_enc");
++    ggml_set_output(enc);
++    *p_enc_out = enc;
++
++    ggml_build_forward_expand(gf, temb);
++    ggml_build_forward_expand(gf, tproj);
++    ggml_build_forward_expand(gf, hidden);
++    ggml_build_forward_expand(gf, enc);
++
++    return gf;
++}
++
++static struct ggml_cgraph * dit_ggml_build_layer_group_graph(DiTGGML *             m,
++                                                             DiTGGMLLayer *        layers,
++                                                             int                   n_group,
++                                                             struct ggml_context * ctx,
++                                                             int                   S,
++                                                             int                   enc_S,
++                                                             int                   N,
++                                                             struct ggml_tensor ** p_hidden_in,
++                                                             struct ggml_tensor ** p_tproj_in,
++                                                             struct ggml_tensor ** p_enc_in,
++                                                             struct ggml_tensor ** p_pos_in,
++                                                             struct ggml_tensor ** p_sa_mask_in,
++                                                             struct ggml_tensor ** p_ca_mask_in,
++                                                             struct ggml_tensor ** p_hidden_out) {
++    DiTGGMLConfig & c = m->cfg;
++    int             H = c.hidden_size;
++
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 512 * n_group, false);
++
++    struct ggml_tensor * hidden_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, H, S, N);
++    ggml_set_name(hidden_in, "layer_hidden_in");
++    ggml_set_input(hidden_in);
++    *p_hidden_in = hidden_in;
++
++    struct ggml_tensor * tproj_in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 6 * H);
++    ggml_set_name(tproj_in, "layer_tproj_in");
++    ggml_set_input(tproj_in);
++    *p_tproj_in = tproj_in;
++
++    struct ggml_tensor * enc_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, H, enc_S, N);
++    ggml_set_name(enc_in, "layer_enc_in");
++    ggml_set_input(enc_in);
++    *p_enc_in = enc_in;
++
++    struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S * N);
++    ggml_set_name(positions, "positions");
++    ggml_set_input(positions);
++    *p_pos_in = positions;
++
++    bool need_sa = false;
++    for (int g = 0; g < n_group; g++) {
++        if (layers[g].layer_type == 0) {
++            need_sa = true;
++            break;
++        }
++    }
++    struct ggml_tensor * sa_mask_in = nullptr;
++    if (need_sa) {
++        sa_mask_in = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, S, S, 1, N);
++        ggml_set_name(sa_mask_in, "sa_mask_sw");
++        ggml_set_input(sa_mask_in);
++    }
++    *p_sa_mask_in = sa_mask_in;
++
++    struct ggml_tensor * ca_mask_in = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, enc_S, S, 1, N);
++    ggml_set_name(ca_mask_in, "ca_mask");
++    ggml_set_input(ca_mask_in);
++    *p_ca_mask_in = ca_mask_in;
++
++    struct ggml_tensor * cur = hidden_in;
++    for (int g = 0; g < n_group; g++) {
++        cur = dit_ggml_build_layer_ptr(ctx, m, &layers[g], -1, cur, tproj_in, enc_in, positions,
++                                       layers[g].layer_type == 0 ? sa_mask_in : nullptr, ca_mask_in, S, enc_S, N);
++    }
++    ggml_set_name(cur, "layer_hidden_out");
++    ggml_set_output(cur);
++    *p_hidden_out = cur;
++
++    ggml_build_forward_expand(gf, cur);
++    return gf;
++}
++
++static struct ggml_cgraph * dit_ggml_build_post_graph(DiTGGML *             m,
++                                                      struct ggml_context * ctx,
++                                                      int                   T,
++                                                      int                   N,
++                                                      struct ggml_tensor ** p_hidden_in,
++                                                      struct ggml_tensor ** p_temb_in,
++                                                      struct ggml_tensor ** p_output) {
++    DiTGGMLConfig & c = m->cfg;
++    int             S = T / c.patch_size;
++    int             H = c.hidden_size;
++
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 256, false);
++
++    struct ggml_tensor * hidden_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, H, S, N);
++    ggml_set_name(hidden_in, "post_hidden_in");
++    ggml_set_input(hidden_in);
++    *p_hidden_in = hidden_in;
++
++    struct ggml_tensor * temb_in = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, H);
++    ggml_set_name(temb_in, "post_temb_in");
++    ggml_set_input(temb_in);
++    *p_temb_in = temb_in;
++
++    struct ggml_tensor * oss = m->out_scale_shift;
++    if (oss->type != GGML_TYPE_F32) {
++        oss = ggml_cast(ctx, oss, GGML_TYPE_F32);
++    }
++    struct ggml_tensor * oss_flat = ggml_reshape_1d(ctx, oss, 2 * H);
++
++    size_t               Hb        = (size_t) H * sizeof(float);
++    struct ggml_tensor * out_shift = ggml_view_1d(ctx, oss_flat, H, 0);
++    struct ggml_tensor * out_scale = ggml_view_1d(ctx, oss_flat, H, Hb);
++    out_shift                      = ggml_add(ctx, out_shift, temb_in);
++    out_scale                      = ggml_add(ctx, out_scale, temb_in);
++
++    struct ggml_tensor * norm_out = dit_ggml_rms_norm_weighted(ctx, hidden_in, m->norm_out, c.rms_norm_eps);
++    norm_out                      = dit_ggml_adaln(ctx, norm_out, out_scale, out_shift, m->scalar_one);
++
++    struct ggml_tensor * output = dit_ggml_linear_bias(ctx, m->proj_out_w, m->proj_out_b, norm_out);
++    output                      = ggml_reshape_3d(ctx, output, c.out_channels, T, N);
++
++    ggml_set_name(output, "velocity");
++    ggml_set_output(output);
++    *p_output = output;
++
++    ggml_build_forward_expand(gf, output);
++    return gf;
++}
+diff --git a/src/dit-sampler.h b/src/dit-sampler.h
+index 15f32a2..c7e75c3 100644
+--- a/src/dit-sampler.h
++++ b/src/dit-sampler.h
+@@ -11,11 +11,33 @@
+ #include "solvers/solver-registry.h"
+ #include "static-graph.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <future>
+ #include <vector>
+ 
++static float dit_cfg_end_ratio_env(void) {
++    int ov = g_dit_cfg_end_ratio_milli.load(std::memory_order_relaxed);
++    if (ov > 0) {
++        float v = (float) ov / 1000.0f;
++        if (v > 1.0f) {
++            return 1.0f;
++        }
++        return v < 0.2f ? 0.2f : v;
++    }
++    const char * s = getenv("DIT_CFG_END_RATIO");
++    if (!s || s[0] == '\0') {
++        return 1.0f;
++    }
++    float v = (float) atof(s);
++    if (v <= 0.0f || v > 1.0f) {
++        return 1.0f;
++    }
++    return v < 0.2f ? 0.2f : v;
++}
++
+ // APG (Adaptive Projected Guidance) for DiT CFG
+ // Matches Python ACE-Step-1.5 acestep/models/base/apg_guidance.py
+ struct APGMomentumBuffer {
+@@ -130,6 +152,744 @@ static void apg_forward(const float *       pred_cond,
+ // enc_hidden:       [enc_S * H_enc * N]  per-batch encoder outputs (caller-stacked)
+ // schedule:         array of num_steps timestep values
+ // output:           [N * T * Oc]  generated latents (caller-allocated)
++inline thread_local void (*g_dit_stream_progress_fn)(int, int, int, int, void *) = nullptr;
++inline thread_local void * g_dit_stream_progress_ud = nullptr;
++
++static int dit_ggml_generate_streamed(DiTGGML *           model,
++                                      const float *       noise,
++                                      const float *       context_latents,
++                                      const float *       enc_hidden_data,
++                                      int                 enc_S,
++                                      int                 T,
++                                      int                 N,
++                                      int                 num_steps,
++                                      const float *       schedule,
++                                      float *             output,
++                                      float               guidance_scale,
++                                      const DebugDumper * dbg,
++                                      const float *       context_switch,
++                                      int                 cover_steps,
++                                      bool (*cancel)(void *),
++                                      void *          cancel_data,
++                                      const int *     real_enc_S,
++                                      const float *   enc_switch,
++                                      const int *     real_enc_S_switch,
++                                      const int64_t * seeds,
++                                      bool            use_batch_cfg,
++                                      float           dcw_scaler,
++                                      float           dcw_high_scaler,
++                                      const char *    dcw_mode,
++                                      const char *    solver_name,
++                                      int             stork_substeps) {
++    (void) dbg;
++    DiTGGMLConfig & c       = model->cfg;
++    int             Oc      = c.out_channels;
++    int             ctx_ch  = c.in_channels - Oc;
++    int             in_ch   = c.in_channels;
++    int             H       = c.hidden_size;
++    int             S       = T / c.patch_size;
++    int             n_per   = T * Oc;
++    int             n_total = N * n_per;
++
++    bool do_cfg    = (guidance_scale > 1.0f) && model->null_condition_emb;
++    bool batch_cfg = do_cfg && use_batch_cfg;
++    int  N_graph   = batch_cfg ? 2 * N : N;
++
++    if (guidance_scale > 1.0f && !model->null_condition_emb) {
++        fprintf(stderr, "[DiT-Stream] WARNING: guidance_scale=%.1f but null_condition_emb not found. Disabling CFG.\n",
++                guidance_scale);
++    }
++
++    fprintf(stderr, "[DiT-Stream] Batch N=%d, T=%d, S=%d, enc_S=%d%s\n", N, T, S, enc_S,
++            batch_cfg ? ", CFG batched 2N" : (do_cfg ? ", CFG 2-pass" : ""));
++
++    size_t                  pre_ctx_size = ggml_tensor_overhead() * 512 + ggml_graph_overhead_custom(256, false);
++    std::vector<uint8_t>    pre_ctx_buf(pre_ctx_size);
++    struct ggml_context *   pre_ctx         = nullptr;
++    struct ggml_tensor *    t_pre_in        = nullptr;
++    struct ggml_tensor *    t_pre_enc_in    = nullptr;
++    struct ggml_tensor *    t_pre_t         = nullptr;
++    struct ggml_tensor *    t_pre_tr        = nullptr;
++    struct ggml_tensor *    t_pre_h_out     = nullptr;
++    struct ggml_tensor *    t_pre_enc_out   = nullptr;
++    struct ggml_tensor *    t_pre_tproj_out = nullptr;
++    struct ggml_tensor *    t_pre_temb_out  = nullptr;
++    struct ggml_cgraph *    pre_gf          = nullptr;
++
++    size_t                  post_ctx_size = ggml_tensor_overhead() * 512 + ggml_graph_overhead_custom(256, false);
++    std::vector<uint8_t>    post_ctx_buf(post_ctx_size);
++    struct ggml_context *   post_ctx       = nullptr;
++    struct ggml_tensor *    t_post_h_in    = nullptr;
++    struct ggml_tensor *    t_post_temb_in = nullptr;
++    struct ggml_tensor *    t_post_out     = nullptr;
++    struct ggml_cgraph *    post_gf        = nullptr;
++
++    StaticGraph pre_graph;
++    StaticGraph post_graph;
++    ggml_gallocr_t layer_galloc = nullptr;
++
++    struct StreamCleanupGuard {
++        DiTGGML *               m;
++        ggml_gallocr_t &        layer_galloc;
++        StaticGraph &           pre_graph;
++        StaticGraph &           post_graph;
++        struct ggml_context * & pre_ctx;
++        struct ggml_context * & post_ctx;
++        ~StreamCleanupGuard() {
++            if (layer_galloc) {
++                ggml_gallocr_free(layer_galloc);
++                layer_galloc = nullptr;
++            }
++            static_graph_release(&post_graph, m->sched);
++            static_graph_release(&pre_graph, m->sched);
++            if (post_ctx) {
++                ggml_free(post_ctx);
++                post_ctx = nullptr;
++            }
++            if (pre_ctx) {
++                ggml_free(pre_ctx);
++                pre_ctx = nullptr;
++            }
++        }
++    } stream_guard{ model, layer_galloc, pre_graph, post_graph, pre_ctx, post_ctx };
++
++    auto rebuild_pre_post = [&]() {
++        static_graph_release(&post_graph, model->sched);
++        static_graph_release(&pre_graph, model->sched);
++        if (post_ctx) {
++            ggml_free(post_ctx);
++            post_ctx = nullptr;
++            post_gf  = nullptr;
++        }
++        if (pre_ctx) {
++            ggml_free(pre_ctx);
++            pre_ctx = nullptr;
++            pre_gf  = nullptr;
++        }
++        pre_graph  = StaticGraph{};
++        post_graph = StaticGraph{};
++
++        struct ggml_init_params pre_gp = { pre_ctx_size, pre_ctx_buf.data(), true };
++        pre_ctx                        = ggml_init(pre_gp);
++        pre_gf                         = dit_ggml_build_pre_graph(
++            model, pre_ctx, T, enc_S, N_graph, &t_pre_in, &t_pre_enc_in, &t_pre_t, &t_pre_tr, &t_pre_h_out,
++            &t_pre_enc_out, &t_pre_tproj_out, &t_pre_temb_out);
++
++        if (static_graph_backend_supports(model->backend, pre_gf)) {
++            pre_graph.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model->backend));
++            if (pre_graph.galloc && ggml_gallocr_alloc_graph(pre_graph.galloc, pre_gf)) {
++                pre_graph.direct = true;
++            } else if (pre_graph.galloc) {
++                ggml_gallocr_free(pre_graph.galloc);
++                pre_graph.galloc = nullptr;
++            }
++        }
++        if (!pre_graph.direct) {
++            ggml_free(pre_ctx);
++            pre_ctx = nullptr;
++            pre_gf  = nullptr;
++        }
++
++        struct ggml_init_params post_gp = { post_ctx_size, post_ctx_buf.data(), true };
++        post_ctx                        = ggml_init(post_gp);
++        post_gf                         = dit_ggml_build_post_graph(
++            model, post_ctx, T, N_graph, &t_post_h_in, &t_post_temb_in, &t_post_out);
++
++        if (static_graph_backend_supports(model->backend, post_gf)) {
++            post_graph.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model->backend));
++            if (post_graph.galloc && ggml_gallocr_alloc_graph(post_graph.galloc, post_gf)) {
++                post_graph.direct = true;
++            } else if (post_graph.galloc) {
++                ggml_gallocr_free(post_graph.galloc);
++                post_graph.galloc = nullptr;
++            }
++        }
++        if (!post_graph.direct) {
++            ggml_free(post_ctx);
++            post_ctx = nullptr;
++            post_gf  = nullptr;
++        }
++    };
++
++    rebuild_pre_post();
++
++    layer_galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model->backend));
++    if (!layer_galloc) {
++        fprintf(stderr, "[DiT-Stream] FATAL: failed to create layer_galloc\n");
++        return -1;
++    }
++
++    int H_enc = (int) model->cond_emb_w->ne[0];
++
++    std::vector<int32_t> pos_data((size_t) S * (size_t) N_graph);
++    for (int bi = 0; bi < N_graph; bi++) {
++        for (int si = 0; si < S; si++) {
++            pos_data[(size_t) bi * (size_t) S + (size_t) si] = si;
++        }
++    }
++
++    int                   win = c.sliding_window;
++    std::vector<uint16_t> sa_sw_data((size_t) S * (size_t) S * (size_t) N_graph);
++    for (int bi = 0; bi < N; bi++) {
++        for (int qi = 0; qi < S; qi++) {
++            for (int ki = 0; ki < S; ki++) {
++                int    dist   = (qi > ki) ? (qi - ki) : (ki - qi);
++                bool   in_win = (win <= 0) || (S <= win) || (dist <= win);
++                size_t off    = (size_t) bi * (size_t) S * (size_t) S + (size_t) qi * (size_t) S + (size_t) ki;
++                sa_sw_data[off] = ggml_fp32_to_fp16(in_win ? 0.0f : -INFINITY);
++            }
++        }
++        if (batch_cfg) {
++            memcpy(&sa_sw_data[(size_t) (N + bi) * (size_t) S * (size_t) S],
++                   &sa_sw_data[(size_t) bi * (size_t) S * (size_t) S],
++                   (size_t) S * (size_t) S * sizeof(uint16_t));
++        }
++    }
++
++    std::vector<uint16_t> ca_data((size_t) enc_S * (size_t) S * (size_t) N_graph);
++    for (int bi = 0; bi < N; bi++) {
++        int re = real_enc_S ? real_enc_S[bi] : enc_S;
++        for (int qi = 0; qi < S; qi++) {
++            for (int ki = 0; ki < enc_S; ki++) {
++                float  v   = (ki < re) ? 0.0f : -INFINITY;
++                size_t off = (size_t) bi * (size_t) enc_S * (size_t) S + (size_t) qi * (size_t) enc_S + (size_t) ki;
++                ca_data[off] = ggml_fp32_to_fp16(v);
++            }
++        }
++        if (batch_cfg) {
++            memcpy(&ca_data[(size_t) (N + bi) * (size_t) enc_S * (size_t) S],
++                   &ca_data[(size_t) bi * (size_t) enc_S * (size_t) S],
++                   (size_t) enc_S * (size_t) S * sizeof(uint16_t));
++        }
++    }
++
++    std::vector<APGMomentumBuffer> apg_mbufs;
++    std::vector<float>             null_enc_buf;
++    if (do_cfg) {
++        apg_mbufs.resize((size_t) N);
++    }
++
++    std::vector<float> xt(noise, noise + n_total);
++    std::vector<float> vt((size_t) n_total);
++    std::vector<float> vt_cond;
++    std::vector<float> vt_uncond;
++    std::vector<float> full_output;
++    if (do_cfg) {
++        vt_cond.resize((size_t) n_total);
++        vt_uncond.resize((size_t) n_total);
++    }
++    if (batch_cfg) {
++        full_output.resize((size_t) n_per * (size_t) N_graph);
++    }
++
++    std::vector<float> input_buf((size_t) in_ch * (size_t) T * (size_t) N_graph);
++    for (int bi = 0; bi < N; bi++) {
++        for (int ti = 0; ti < T; ti++) {
++            memcpy(&input_buf[(size_t) bi * (size_t) T * (size_t) in_ch + (size_t) ti * (size_t) in_ch],
++                   &context_latents[(size_t) bi * (size_t) T * (size_t) ctx_ch + (size_t) ti * (size_t) ctx_ch],
++                   (size_t) ctx_ch * sizeof(float));
++        }
++        if (batch_cfg) {
++            memcpy(&input_buf[(size_t) (N + bi) * (size_t) T * (size_t) in_ch],
++                   &input_buf[(size_t) bi * (size_t) T * (size_t) in_ch],
++                   (size_t) T * (size_t) in_ch * sizeof(float));
++        }
++    }
++
++    std::vector<float> enc_buf((size_t) H_enc * (size_t) enc_S * (size_t) N_graph);
++    memcpy(enc_buf.data(), enc_hidden_data, (size_t) H_enc * (size_t) enc_S * (size_t) N * sizeof(float));
++    if (do_cfg) {
++        int                emb_n = (int) ggml_nelements(model->null_condition_emb);
++        std::vector<float> null_emb((size_t) emb_n);
++        if (model->null_condition_emb->type == GGML_TYPE_BF16) {
++            std::vector<uint16_t> bf16_buf((size_t) emb_n);
++            ggml_backend_tensor_get(model->null_condition_emb, bf16_buf.data(), 0, (size_t) emb_n * sizeof(uint16_t));
++            for (int k = 0; k < emb_n; k++) {
++                uint32_t w = (uint32_t) bf16_buf[(size_t) k] << 16;
++                memcpy(&null_emb[(size_t) k], &w, 4);
++            }
++        } else {
++            ggml_backend_tensor_get(model->null_condition_emb, null_emb.data(), 0, (size_t) emb_n * sizeof(float));
++        }
++        std::vector<float> null_enc_single((size_t) H_enc * (size_t) enc_S);
++        for (int si = 0; si < enc_S; si++) {
++            memcpy(&null_enc_single[(size_t) si * (size_t) H_enc], null_emb.data(), (size_t) H_enc * sizeof(float));
++        }
++        if (batch_cfg) {
++            for (int bi = 0; bi < N; bi++) {
++                memcpy(enc_buf.data() + (size_t) (N + bi) * (size_t) enc_S * (size_t) H_enc, null_enc_single.data(),
++                       (size_t) enc_S * (size_t) H_enc * sizeof(float));
++            }
++        } else {
++            null_enc_buf.resize((size_t) H_enc * (size_t) enc_S * (size_t) N);
++            for (int bi = 0; bi < N; bi++) {
++                memcpy(null_enc_buf.data() + (size_t) bi * (size_t) enc_S * (size_t) H_enc, null_enc_single.data(),
++                       (size_t) enc_S * (size_t) H_enc * sizeof(float));
++            }
++        }
++    }
++
++    size_t               hidden_elems   = (size_t) H * (size_t) S * (size_t) N_graph;
++    size_t               enc_proj_elems = (size_t) H * (size_t) enc_S * (size_t) N_graph;
++    size_t               tproj_bytes    = (size_t) (6 * H) * sizeof(float);
++    size_t               temb_bytes     = (size_t) H * sizeof(float);
++    std::vector<float>   hidden_buf(hidden_elems);
++    std::vector<float>   enc_proj_buf(enc_proj_elems);
++    std::vector<float>   tproj_buf((size_t) (6 * H));
++    std::vector<float>   temb_buf((size_t) H);
++    int                  group_size     = std::max(1, std::min(c.n_layers, model->stream_group_size));
++    bool                 use_prefetch   = model->stream_prefetch && (c.n_layers > group_size);
++    size_t               layer_ctx_size = ggml_tensor_overhead() * (size_t) (512 * group_size) +
++                                          ggml_graph_overhead_custom((size_t) (512 * group_size), false);
++    std::vector<uint8_t> layer_ctx_buf(layer_ctx_size);
++    float                cfg_end_ratio  = dit_cfg_end_ratio_env();
++
++    fprintf(stderr, "[DiT-Stream] group=%d, prefetch=%d, cfg_end=%.2f\n", group_size, use_prefetch ? 1 : 0,
++            cfg_end_ratio);
++
++    int active_step = 0;
++
++    auto run_forward = [&](int N_step, const float * in_lat, const float * in_enc, float t_val,
++                           float * vel_out) -> bool {
++        size_t step_hidden_bytes   = (size_t) H * (size_t) S * (size_t) N_step * sizeof(float);
++        size_t step_enc_proj_bytes = (size_t) H * (size_t) enc_S * (size_t) N_step * sizeof(float);
++
++        if (!pre_graph.direct) {
++            struct ggml_init_params sp_gp = { pre_ctx_size, pre_ctx_buf.data(), true };
++            struct ggml_context * sp_ctx = ggml_init(sp_gp);
++            struct ggml_tensor * sp_in        = nullptr;
++            struct ggml_tensor * sp_enc_in    = nullptr;
++            struct ggml_tensor * sp_t         = nullptr;
++            struct ggml_tensor * sp_tr        = nullptr;
++            struct ggml_tensor * sp_h_out     = nullptr;
++            struct ggml_tensor * sp_enc_out   = nullptr;
++            struct ggml_tensor * sp_tproj_out = nullptr;
++            struct ggml_tensor * sp_temb_out  = nullptr;
++            struct ggml_cgraph * sp_gf        = dit_ggml_build_pre_graph(
++                model, sp_ctx, T, enc_S, N_step, &sp_in, &sp_enc_in, &sp_t, &sp_tr,
++                &sp_h_out, &sp_enc_out, &sp_tproj_out, &sp_temb_out);
++            bool sp_direct = static_graph_backend_supports(model->backend, sp_gf);
++            struct SpPreGuard {
++                ggml_backend_sched_t  sched;
++                bool                  direct;
++                struct ggml_context * ctx;
++                ~SpPreGuard() {
++                    if (!direct) ggml_backend_sched_reset(sched);
++                    if (ctx) ggml_free(ctx);
++                }
++            } sp_guard{ model->sched, sp_direct, sp_ctx };
++            bool sp_ok = false;
++            if (sp_direct) {
++                sp_ok = ggml_gallocr_alloc_graph(layer_galloc, sp_gf);
++            } else {
++                ggml_backend_sched_reset(model->sched);
++                sp_ok = ggml_backend_sched_alloc_graph(model->sched, sp_gf);
++            }
++            if (!sp_ok) {
++                return false;
++            }
++            ggml_backend_tensor_set(sp_in, in_lat, 0, (size_t) in_ch * (size_t) T * (size_t) N_step * sizeof(float));
++            ggml_backend_tensor_set(sp_enc_in, in_enc, 0,
++                                    (size_t) H_enc * (size_t) enc_S * (size_t) N_step * sizeof(float));
++            ggml_backend_tensor_set(sp_t, &t_val, 0, sizeof(float));
++            ggml_backend_tensor_set(sp_tr, &t_val, 0, sizeof(float));
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++            enum ggml_status sp_st = sp_direct ? ggml_backend_graph_compute(model->backend, sp_gf) :
++                                                 ggml_backend_sched_graph_compute(model->sched, sp_gf);
++            if (sp_st != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++            ggml_backend_tensor_get(sp_h_out, hidden_buf.data(), 0, step_hidden_bytes);
++            ggml_backend_tensor_get(sp_enc_out, enc_proj_buf.data(), 0, step_enc_proj_bytes);
++            ggml_backend_tensor_get(sp_tproj_out, tproj_buf.data(), 0, tproj_bytes);
++            ggml_backend_tensor_get(sp_temb_out, temb_buf.data(), 0, temb_bytes);
++        } else {
++            ggml_backend_tensor_set(t_pre_in, in_lat, 0, (size_t) in_ch * (size_t) T * (size_t) N_step * sizeof(float));
++            ggml_backend_tensor_set(t_pre_enc_in, in_enc, 0,
++                                    (size_t) H_enc * (size_t) enc_S * (size_t) N_step * sizeof(float));
++            ggml_backend_tensor_set(t_pre_t, &t_val, 0, sizeof(float));
++            ggml_backend_tensor_set(t_pre_tr, &t_val, 0, sizeof(float));
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++            if (ggml_backend_graph_compute(model->backend, pre_gf) != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++            ggml_backend_tensor_get(t_pre_h_out, hidden_buf.data(), 0, step_hidden_bytes);
++            ggml_backend_tensor_get(t_pre_enc_out, enc_proj_buf.data(), 0, step_enc_proj_bytes);
++            ggml_backend_tensor_get(t_pre_tproj_out, tproj_buf.data(), 0, tproj_bytes);
++            ggml_backend_tensor_get(t_pre_temb_out, temb_buf.data(), 0, temb_bytes);
++        }
++
++        std::future<DitPrefetchedGroup> next_fut;
++        struct PrefetchDrainGuard {
++            std::future<DitPrefetchedGroup> & fut;
++            ~PrefetchDrainGuard() {
++                if (fut.valid()) {
++                    try {
++                        (void) fut.get();
++                    } catch (...) {
++                    }
++                }
++            }
++        } prefetch_guard{ next_fut };
++
++        DitPrefetchedGroup cur_grp =
++            dit_stream_read_group_cpu(model, 0, std::min(group_size, c.n_layers), cancel, cancel_data);
++        for (int li = 0; li < c.n_layers; li += group_size) {
++            int g_count = std::min(group_size, c.n_layers - li);
++            int next_li = li + g_count;
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++            if (!cur_grp.ok) {
++                return false;
++            }
++
++            WeightCtx                 lwctx = {};
++            std::vector<DiTGGMLLayer> glayers;
++            struct ggml_context *     lctx   = nullptr;
++            bool                      direct = false;
++            struct LayerStepGuard {
++                ggml_backend_sched_t    sched;
++                bool &                  direct;
++                struct ggml_context * & lctx;
++                WeightCtx &             lwctx;
++                ~LayerStepGuard() {
++                    if (lctx) {
++                        if (!direct) ggml_backend_sched_reset(sched);
++                        ggml_free(lctx);
++                        lctx = nullptr;
++                    }
++                    wctx_free(&lwctx);
++                }
++            } layer_step_guard{ model->sched, direct, lctx, lwctx };
++
++            if (!dit_stream_upload_group(model, cur_grp, &lwctx, glayers)) {
++                return false;
++            }
++            cur_grp = DitPrefetchedGroup{};
++
++            if (use_prefetch && next_li < c.n_layers) {
++                int next_cnt = std::min(group_size, c.n_layers - next_li);
++                next_fut     = std::async(std::launch::async, dit_stream_read_group_cpu, model, next_li, next_cnt,
++                                          cancel, cancel_data);
++            }
++
++            struct ggml_init_params lgp = { layer_ctx_size, layer_ctx_buf.data(), true };
++            lctx                        = ggml_init(lgp);
++
++            struct ggml_tensor * t_l_h_in    = nullptr;
++            struct ggml_tensor * t_l_tproj   = nullptr;
++            struct ggml_tensor * t_l_enc     = nullptr;
++            struct ggml_tensor * t_l_pos     = nullptr;
++            struct ggml_tensor * t_l_sa_mask = nullptr;
++            struct ggml_tensor * t_l_ca_mask = nullptr;
++            struct ggml_tensor * t_l_h_out   = nullptr;
++            struct ggml_cgraph * lgf         = dit_ggml_build_layer_group_graph(
++                model, glayers.data(), g_count, lctx, S, enc_S, N_step, &t_l_h_in, &t_l_tproj, &t_l_enc, &t_l_pos,
++                &t_l_sa_mask, &t_l_ca_mask, &t_l_h_out);
++
++            direct        = static_graph_backend_supports(model->backend, lgf);
++            bool alloc_ok = false;
++            if (direct) {
++                alloc_ok = ggml_gallocr_alloc_graph(layer_galloc, lgf);
++            } else {
++                ggml_backend_sched_reset(model->sched);
++                alloc_ok = ggml_backend_sched_alloc_graph(model->sched, lgf);
++            }
++            if (!alloc_ok) {
++                fprintf(stderr, "[DiT-Stream] FATAL: failed to alloc layer group %d\n", li);
++                return false;
++            }
++
++            ggml_backend_tensor_set(t_l_h_in, hidden_buf.data(), 0, step_hidden_bytes);
++            ggml_backend_tensor_set(t_l_tproj, tproj_buf.data(), 0, tproj_bytes);
++            ggml_backend_tensor_set(t_l_enc, enc_proj_buf.data(), 0, step_enc_proj_bytes);
++            ggml_backend_tensor_set(t_l_pos, pos_data.data(), 0, (size_t) S * (size_t) N_step * sizeof(int32_t));
++            if (t_l_sa_mask) {
++                ggml_backend_tensor_set(t_l_sa_mask, sa_sw_data.data(), 0,
++                                        (size_t) S * (size_t) S * (size_t) N_step * sizeof(uint16_t));
++            }
++            ggml_backend_tensor_set(t_l_ca_mask, ca_data.data(), 0,
++                                    (size_t) enc_S * (size_t) S * (size_t) N_step * sizeof(uint16_t));
++
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++
++            enum ggml_status st = direct ? ggml_backend_graph_compute(model->backend, lgf) :
++                                           ggml_backend_sched_graph_compute(model->sched, lgf);
++            if (st != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++
++            ggml_backend_tensor_get(t_l_h_out, hidden_buf.data(), 0, step_hidden_bytes);
++
++            if (!direct) {
++                ggml_backend_sched_reset(model->sched);
++            }
++            ggml_free(lctx);
++            lctx = nullptr;
++            wctx_free(&lwctx);
++
++            int done_li = li + g_count;
++            if (g_dit_stream_progress_fn && (li == 0 || done_li % 4 == 0 || done_li >= c.n_layers)) {
++                g_dit_stream_progress_fn(active_step + 1, num_steps, done_li, c.n_layers, g_dit_stream_progress_ud);
++            }
++
++            if (next_li < c.n_layers) {
++                if (cancel && cancel(cancel_data)) {
++                    return false;
++                }
++                if (use_prefetch && next_fut.valid()) {
++                    try {
++                        cur_grp = next_fut.get();
++                    } catch (...) {
++                        cur_grp = DitPrefetchedGroup{};
++                    }
++                } else {
++                    int next_cnt = std::min(group_size, c.n_layers - next_li);
++                    cur_grp      = dit_stream_read_group_cpu(model, next_li, next_cnt, cancel, cancel_data);
++                }
++            }
++        }
++
++        if (!post_graph.direct) {
++            struct ggml_init_params sp_gp = { post_ctx_size, post_ctx_buf.data(), true };
++            struct ggml_context * sp_ctx = ggml_init(sp_gp);
++            struct ggml_tensor * sp_h_in    = nullptr;
++            struct ggml_tensor * sp_temb_in = nullptr;
++            struct ggml_tensor * sp_out     = nullptr;
++            struct ggml_cgraph * sp_gf      = dit_ggml_build_post_graph(
++                model, sp_ctx, T, N_step, &sp_h_in, &sp_temb_in, &sp_out);
++            bool sp_direct = static_graph_backend_supports(model->backend, sp_gf);
++            struct SpPostGuard {
++                ggml_backend_sched_t  sched;
++                bool                  direct;
++                struct ggml_context * ctx;
++                ~SpPostGuard() {
++                    if (!direct) ggml_backend_sched_reset(sched);
++                    if (ctx) ggml_free(ctx);
++                }
++            } sp_guard{ model->sched, sp_direct, sp_ctx };
++            bool sp_ok = false;
++            if (sp_direct) {
++                sp_ok = ggml_gallocr_alloc_graph(layer_galloc, sp_gf);
++            } else {
++                ggml_backend_sched_reset(model->sched);
++                sp_ok = ggml_backend_sched_alloc_graph(model->sched, sp_gf);
++            }
++            if (!sp_ok) {
++                return false;
++            }
++            ggml_backend_tensor_set(sp_h_in, hidden_buf.data(), 0, step_hidden_bytes);
++            ggml_backend_tensor_set(sp_temb_in, temb_buf.data(), 0, temb_bytes);
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++            enum ggml_status sp_st = sp_direct ? ggml_backend_graph_compute(model->backend, sp_gf) :
++                                                 ggml_backend_sched_graph_compute(model->sched, sp_gf);
++            if (sp_st != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++            ggml_backend_tensor_get(sp_out, vel_out, 0, (size_t) n_per * (size_t) N_step * sizeof(float));
++        } else {
++            ggml_backend_tensor_set(t_post_h_in, hidden_buf.data(), 0, step_hidden_bytes);
++            ggml_backend_tensor_set(t_post_temb_in, temb_buf.data(), 0, temb_bytes);
++            if (cancel && cancel(cancel_data)) {
++                return false;
++            }
++            if (ggml_backend_graph_compute(model->backend, post_gf) != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++            ggml_backend_tensor_get(t_post_out, vel_out, 0, (size_t) n_per * (size_t) N_step * sizeof(float));
++        }
++        return true;
++    };
++
++    const SolverInfo * solver_info = solver_lookup(solver_name);
++    if (!solver_info) {
++        fprintf(stderr, "[DiT-Stream] WARNING: unknown solver '%s', falling back to euler\n", solver_name);
++        solver_info = solver_lookup("euler");
++    }
++    fprintf(stderr, "[DiT-Stream] Solver: %s (%d NFE/step, order %d)\n", solver_info->display_name, solver_info->nfe,
++            solver_info->order);
++
++    SolverState solver_state;
++    solver_state.seeds          = seeds;
++    solver_state.batch_n        = N;
++    solver_state.n_per          = n_per;
++    solver_state.stork_substeps = stork_substeps;
++
++    bool switched_cover = false;
++    for (int step = 0; step < num_steps; step++) {
++        active_step = step;
++        if (cancel && cancel(cancel_data)) {
++            fprintf(stderr, "[DiT-Stream] Cancelled at step %d/%d\n", step, num_steps);
++            return -1;
++        }
++        float t_curr = schedule[step];
++
++        if (context_switch && cover_steps >= 0 && step >= cover_steps && !switched_cover) {
++            switched_cover = true;
++            for (int bi = 0; bi < N; bi++) {
++                for (int ti = 0; ti < T; ti++) {
++                    memcpy(&input_buf[(size_t) bi * (size_t) T * (size_t) in_ch + (size_t) ti * (size_t) in_ch],
++                           &context_switch[(size_t) bi * (size_t) T * (size_t) ctx_ch + (size_t) ti * (size_t) ctx_ch],
++                           (size_t) ctx_ch * sizeof(float));
++                }
++                if (batch_cfg) {
++                    memcpy(&input_buf[(size_t) (N + bi) * (size_t) T * (size_t) in_ch],
++                           &input_buf[(size_t) bi * (size_t) T * (size_t) in_ch],
++                           (size_t) T * (size_t) in_ch * sizeof(float));
++                }
++            }
++            if (enc_switch) {
++                memcpy(enc_buf.data(), enc_switch, (size_t) H_enc * (size_t) enc_S * (size_t) N * sizeof(float));
++                if (real_enc_S_switch) {
++                    for (int bi = 0; bi < N; bi++) {
++                        int re = real_enc_S_switch[bi];
++                        for (int qi = 0; qi < S; qi++) {
++                            for (int ki = 0; ki < enc_S; ki++) {
++                                float  v   = (ki < re) ? 0.0f : -INFINITY;
++                                size_t off = (size_t) bi * (size_t) enc_S * (size_t) S + (size_t) qi * (size_t) enc_S +
++                                             (size_t) ki;
++                                ca_data[off] = ggml_fp32_to_fp16(v);
++                            }
++                        }
++                        if (batch_cfg) {
++                            memcpy(&ca_data[(size_t) (N + bi) * (size_t) enc_S * (size_t) S],
++                                   &ca_data[(size_t) bi * (size_t) enc_S * (size_t) S],
++                                   (size_t) enc_S * (size_t) S * sizeof(uint16_t));
++                        }
++                    }
++                }
++            }
++            fprintf(stderr, "[DiT-Stream] Cover: switched to non-cover context at step %d/%d\n", step, num_steps);
++        }
++
++        for (int bi = 0; bi < N; bi++) {
++            for (int ti = 0; ti < T; ti++) {
++                memcpy(&input_buf[(size_t) bi * (size_t) T * (size_t) in_ch + (size_t) ti * (size_t) in_ch + ctx_ch],
++                       &xt[(size_t) bi * (size_t) n_per + (size_t) ti * (size_t) Oc], (size_t) Oc * sizeof(float));
++            }
++            if (batch_cfg) {
++                for (int ti = 0; ti < T; ti++) {
++                    memcpy(&input_buf[(size_t) (N + bi) * (size_t) T * (size_t) in_ch +
++                                      (size_t) ti * (size_t) in_ch + ctx_ch],
++                           &xt[(size_t) bi * (size_t) n_per + (size_t) ti * (size_t) Oc], (size_t) Oc * sizeof(float));
++                }
++            }
++        }
++
++        bool step_do_cfg =
++            do_cfg && (cfg_end_ratio >= 0.999f || ((float) step / (float) std::max(1, num_steps)) < cfg_end_ratio);
++
++        if (do_cfg && !step_do_cfg) {
++            if (batch_cfg) {
++                N_graph   = N;
++                batch_cfg = false;
++                do_cfg    = false;
++                rebuild_pre_post();
++                ggml_gallocr_t next_galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model->backend));
++                if (!next_galloc) {
++                    fprintf(stderr, "[DiT-Stream] FATAL: failed to recreate 1N layer_galloc\n");
++                    return -1;
++                }
++                ggml_gallocr_free(layer_galloc);
++                layer_galloc = next_galloc;
++                fprintf(stderr, "[DiT-Stream] CFG interval ended at step %d/%d -> 1N fast tail\n", step + 1, num_steps);
++            } else {
++                do_cfg = false;
++            }
++        }
++
++        if (batch_cfg && step_do_cfg) {
++            if (!run_forward(N_graph, input_buf.data(), enc_buf.data(), t_curr, full_output.data())) {
++                return -1;
++            }
++            memcpy(vt_cond.data(), full_output.data(), (size_t) n_total * sizeof(float));
++            memcpy(vt_uncond.data(), full_output.data() + n_total, (size_t) n_total * sizeof(float));
++            for (int bi = 0; bi < N; bi++) {
++                apg_forward(vt_cond.data() + (size_t) bi * (size_t) n_per,
++                            vt_uncond.data() + (size_t) bi * (size_t) n_per, guidance_scale, apg_mbufs[(size_t) bi],
++                            vt.data() + (size_t) bi * (size_t) n_per, Oc, T);
++            }
++        } else if (step_do_cfg) {
++            if (!run_forward(N, input_buf.data(), enc_buf.data(), t_curr, vt_cond.data())) {
++                return -1;
++            }
++            if (!run_forward(N, input_buf.data(), null_enc_buf.data(), t_curr, vt_uncond.data())) {
++                return -1;
++            }
++            for (int bi = 0; bi < N; bi++) {
++                apg_forward(vt_cond.data() + (size_t) bi * (size_t) n_per,
++                            vt_uncond.data() + (size_t) bi * (size_t) n_per, guidance_scale, apg_mbufs[(size_t) bi],
++                            vt.data() + (size_t) bi * (size_t) n_per, Oc, T);
++            }
++        } else {
++            if (!run_forward(N, input_buf.data(), enc_buf.data(), t_curr, vt.data())) {
++                return -1;
++            }
++        }
++
++        if (step == num_steps - 1) {
++            for (int k = 0; k < n_total; k++) {
++                output[k] = xt[(size_t) k] - vt[(size_t) k] * t_curr;
++            }
++        } else {
++            float t_next            = schedule[step + 1];
++            solver_state.step_index = step;
++            solver_info->step_fn(xt.data(), vt.data(), t_curr, t_next, n_total, solver_state, {}, vt.data());
++
++            bool dcw_active = (dcw_scaler > 0.0f || dcw_high_scaler > 0.0f) && !solver_info->injects_noise;
++            if (dcw_active) {
++                int                Tl = (T + 1) / 2;
++                std::vector<float> denoised((size_t) n_per);
++                std::vector<float> tmp_xL((size_t) Tl * (size_t) Oc), tmp_xH((size_t) Tl * (size_t) Oc);
++                std::vector<float> tmp_yL((size_t) Tl * (size_t) Oc), tmp_yH((size_t) Tl * (size_t) Oc);
++                bool               is_low    = (strcmp(dcw_mode, "low") == 0);
++                bool               is_high   = (strcmp(dcw_mode, "high") == 0);
++                bool               is_double = (strcmp(dcw_mode, "double") == 0);
++                bool               is_pix    = (strcmp(dcw_mode, "pix") == 0);
++                if (!is_low && !is_high && !is_double && !is_pix) {
++                    is_low = true;
++                }
++                float s_low      = t_curr * dcw_scaler;
++                float s_high     = (1.0f - t_curr) * dcw_scaler;
++                float s_double_h = (1.0f - t_curr) * dcw_high_scaler;
++                float s_pix      = dcw_scaler;
++                for (int bi = 0; bi < N; bi++) {
++                    const float * xt_b = xt.data() + (size_t) bi * (size_t) n_per;
++                    const float * vt_b = vt.data() + (size_t) bi * (size_t) n_per;
++                    for (int k = 0; k < n_per; k++) {
++                        denoised[(size_t) k] = xt_b[k] - vt_b[k] * t_next;
++                    }
++                    float * xt_bw = xt.data() + (size_t) bi * (size_t) n_per;
++                    if (is_low) {
++                        dcw_haar_low_inplace(xt_bw, denoised.data(), T, Oc, s_low, tmp_xL.data(), tmp_xH.data(),
++                                             tmp_yL.data(), tmp_yH.data());
++                    } else if (is_high) {
++                        dcw_haar_high_inplace(xt_bw, denoised.data(), T, Oc, s_high, tmp_xL.data(), tmp_xH.data(),
++                                              tmp_yL.data(), tmp_yH.data());
++                    } else if (is_double) {
++                        dcw_haar_double_inplace(xt_bw, denoised.data(), T, Oc, s_low, s_double_h, tmp_xL.data(),
++                                                tmp_xH.data(), tmp_yL.data(), tmp_yH.data());
++                    } else {
++                        dcw_pix_inplace(xt_bw, denoised.data(), T, Oc, s_pix);
++                    }
++                }
++            }
++        }
++        fprintf(stderr, "[DiT-Stream] Step %d/%d t=%.3f\n", step + 1, num_steps, t_curr);
++    }
++
++    return 0;
++}
++
+ static int dit_ggml_generate(DiTGGML *           model,
+                              const float *       noise,
+                              const float *       context_latents,
+@@ -181,6 +941,13 @@ static int dit_ggml_generate(DiTGGML *           model,
+     fprintf(stderr, "[DiT] Batch N=%d, T=%d, S=%d, enc_S=%d%s\n", N, T, S, enc_S,
+             batch_cfg ? ", CFG batched 2N" : (do_cfg ? ", CFG 2-pass" : ""));
+ 
++    if (model->stream_layers) {
++        return dit_ggml_generate_streamed(model, noise, context_latents, enc_hidden_data, enc_S, T, N, num_steps,
++                                            schedule, output, guidance_scale, dbg, context_switch, cover_steps, cancel,
++                                            cancel_data, real_enc_S, enc_switch, real_enc_S_switch, seeds, use_batch_cfg,
++                                            dcw_scaler, dcw_high_scaler, dcw_mode, solver_name, stork_substeps);
++    }
++
+     // Graph context (generous fixed allocation, shapes are constant across steps)
+     size_t               ctx_size = ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false);
+     std::vector<uint8_t> ctx_buf(ctx_size);
+@@ -191,6 +958,19 @@ static int dit_ggml_generate(DiTGGML *           model,
+         /*.no_alloc   =*/true,
+     };
+     struct ggml_context * ctx = ggml_init(gparams);
++    StaticGraph             dit_graph;
++    struct DitNonStreamGuard {
++        ggml_backend_sched_t    sched;
++        StaticGraph &           graph;
++        struct ggml_context * & ctx;
++        ~DitNonStreamGuard() {
++            static_graph_release(&graph, sched);
++            if (ctx) {
++                ggml_free(ctx);
++                ctx = nullptr;
++            }
++        }
++    } dit_ns_guard{ model->sched, dit_graph, ctx };
+ 
+     struct ggml_tensor * t_input  = NULL;
+     struct ggml_tensor * t_output = NULL;
+@@ -199,15 +979,8 @@ static int dit_ggml_generate(DiTGGML *           model,
+     fprintf(stderr, "[DiT] Graph: %d nodes\n", ggml_graph_n_nodes(gf));
+ 
+     struct ggml_tensor * t_enc = ggml_graph_get_tensor(gf, "enc_hidden");
+-    int                  H_enc = (int) t_enc->ne[0];  // encoder hidden size (from condition_embedder)
+-
+-    // Allocate compute buffers.
+-    // Critical: reset FIRST (clears old state), THEN force inputs to GPU, THEN alloc.
+-    // Without GPU forcing, inputs default to CPU where the scheduler aliases their
+-    // buffers with intermediates. enc_hidden is read at every cross-attn layer (24x),
+-    // so CPU aliasing corrupts it mid-graph. With N>1 the larger buffers trigger
+-    // more aggressive aliasing, causing batch sample 1+ to produce noise.
+-    StaticGraph dit_graph;
++    int                  H_enc = (int) t_enc->ne[0];
++
+     ggml_backend_sched_reset(model->sched);
+     if (model->backend != model->cpu_backend) {
+         const char * input_names[] = {
+@@ -237,7 +1010,6 @@ static int dit_ggml_generate(DiTGGML *           model,
+     }
+     if (!static_graph_alloc(&dit_graph, model->backend, model->sched, gf)) {
+         fprintf(stderr, "[DiT] FATAL: failed to allocate graph\n");
+-        ggml_free(ctx);
+         return -1;
+     }
+ 
+@@ -410,16 +1182,82 @@ static int dit_ggml_generate(DiTGGML *           model,
+     solver_state.n_per          = n_per;
+     solver_state.stork_substeps = stork_substeps;
+ 
+-    // Flow matching loop
+-    bool switched_cover = false;
++    float cfg_end_ratio  = dit_cfg_end_ratio_env();
++    bool  switched_cover = false;
+     for (int step = 0; step < num_steps; step++) {
+         if (cancel && cancel(cancel_data)) {
+             fprintf(stderr, "[DiT] Cancelled at step %d/%d\n", step, num_steps);
+-            static_graph_release(&dit_graph, model->sched);
+-            ggml_free(ctx);
+             return -1;
+         }
+-        float t_curr = schedule[step];
++        float t_curr      = schedule[step];
++        bool  step_do_cfg = do_cfg &&
++                            (cfg_end_ratio >= 0.999f || ((float) step / (float) std::max(1, num_steps)) < cfg_end_ratio);
++
++        if (do_cfg && !step_do_cfg) {
++            if (batch_cfg) {
++                static_graph_release(&dit_graph, model->sched);
++                ggml_free(ctx);
++                ctx       = nullptr;
++                N_graph   = N;
++                batch_cfg = false;
++                do_cfg    = false;
++                ctx       = ggml_init(gparams);
++                t_input   = NULL;
++                t_output  = NULL;
++                gf        = dit_ggml_build_graph(model, ctx, T, enc_S, N_graph, &t_input, &t_output);
++                t_enc     = ggml_graph_get_tensor(gf, "enc_hidden");
++                t_tr      = ggml_graph_get_tensor(gf, "t_r");
++                t_pos     = ggml_graph_get_tensor(gf, "positions");
++                t_sa_mask_sw = ggml_graph_get_tensor(gf, "sa_mask_sw");
++                t_ca_mask    = ggml_graph_get_tensor(gf, "ca_mask");
++                t_t          = ggml_graph_get_tensor(gf, "t");
++                ggml_backend_sched_reset(model->sched);
++                if (model->backend != model->cpu_backend) {
++                    const char * input_names[] = {
++                        "enc_hidden", "input_latents", "t", "t_r", "positions", "sa_mask_sw", "ca_mask"
++                    };
++                    for (const char * iname : input_names) {
++                        struct ggml_tensor * t = ggml_graph_get_tensor(gf, iname);
++                        if (t) {
++                            ggml_backend_sched_set_tensor_backend(model->sched, t, model->backend);
++                        }
++                    }
++                }
++                {
++                    const char * resident_names[] = { "enc_hidden", "positions", "sa_mask_sw", "ca_mask" };
++                    for (const char * rname : resident_names) {
++                        struct ggml_tensor * t = ggml_graph_get_tensor(gf, rname);
++                        if (t) {
++                            ggml_set_input(t);
++                            ggml_set_output(t);
++                        }
++                    }
++                }
++                dit_graph = StaticGraph{};
++                if (!static_graph_alloc(&dit_graph, model->backend, model->sched, gf)) {
++                    fprintf(stderr, "[DiT] FATAL: failed to allocate 1N CFG-interval graph\n");
++                    return -1;
++                }
++                if (dit_graph.direct) {
++                    ggml_backend_tensor_set(t_pos, pos_data.data(), 0, (size_t) S * (size_t) N_graph * sizeof(int32_t));
++                    if (t_sa_mask_sw) {
++                        ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0,
++                                                (size_t) S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
++                    }
++                    ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0,
++                                            (size_t) enc_S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
++                    ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
++                                            (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
++                }
++                fprintf(stderr, "[DiT] CFG interval ended at step %d/%d -> 1N fast tail\n", step + 1, num_steps);
++            } else {
++                if (dit_graph.direct) {
++                    ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
++                                            (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
++                }
++                do_cfg = false;
++            }
++        }
+ 
+         // Cover mode: at cover_steps, swap context to silence and enc_hidden to text2music
+         if (context_switch && cover_steps >= 0 && step >= cover_steps && !switched_cover) {
+@@ -450,13 +1288,18 @@ static int dit_ggml_generate(DiTGGML *           model,
+                                 ca_data[b * enc_S * S + qi * enc_S + ki] = ggml_fp32_to_fp16(v);
+                             }
+                         }
++                        if (batch_cfg) {
++                            memcpy(&ca_data[(N + b) * enc_S * S], &ca_data[b * enc_S * S],
++                                   (size_t) enc_S * (size_t) S * sizeof(uint16_t));
++                        }
+                     }
+                 }
+             }
+             // Direct graph: the per-step refresh path is off, so the swapped
+             // enc_hidden and ca_mask upload here once.
+             if (dit_graph.direct) {
+-                ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
++                ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
++                                        (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
+                 ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0,
+                                         (size_t) enc_S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
+             }
+@@ -476,7 +1319,8 @@ static int dit_ggml_generate(DiTGGML *           model,
+         // flag; only enc_hidden re-uploads under two-pass CFG because the
+         // uncond pass swaps its contents.
+         if (!dit_graph.direct || (do_cfg && !batch_cfg)) {
+-            ggml_backend_tensor_set(t_enc, enc_buf.data(), 0, enc_buf.size() * sizeof(float));
++            ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
++                                    (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
+         }
+         if (!dit_graph.direct) {
+             ggml_backend_tensor_set(t_pos, pos_data.data(), 0, (size_t) S * (size_t) N_graph * sizeof(int32_t));
+@@ -705,6 +1549,9 @@ static int dit_ggml_generate(DiTGGML *           model,
+         }
+ 
+         fprintf(stderr, "[DiT] Step %d/%d t=%.3f\n", step + 1, num_steps, t_curr);
++        if (g_dit_stream_progress_fn) {
++            g_dit_stream_progress_fn(step + 1, num_steps, c.n_layers, c.n_layers, g_dit_stream_progress_ud);
++        }
+     }
+ 
+     // Batch diagnostic: report per-sample stats to catch corruption
+@@ -732,7 +1579,5 @@ static int dit_ggml_generate(DiTGGML *           model,
+         }
+     }
+ 
+-    static_graph_release(&dit_graph, model->sched);
+-    ggml_free(ctx);
+     return 0;
+ }
+diff --git a/src/dit.h b/src/dit.h
+index 54f7f8f..5874530 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -15,9 +15,35 @@
+ #include "gguf-weights.h"
+ #include "timer.h"
+ 
++#include <atomic>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
++#include <memory>
+ #include <string>
++#include <vector>
++
++#ifdef _WIN32
++#    ifndef WIN32_LEAN_AND_MEAN
++#        define WIN32_LEAN_AND_MEAN
++#    endif
++#    ifndef NOMINMAX
++#        define NOMINMAX
++#    endif
++#    include <windows.h>
++#else
++#    include <cerrno>
++#    include <fcntl.h>
++#    include <sys/stat.h>
++#    include <unistd.h>
++static_assert(sizeof(off_t) >= 8, "64-bit off_t required");
++#endif
++
++inline std::atomic<int> g_dit_stream_layers_override{ -1 };
++inline std::atomic<int> g_dit_stream_nocache_override{ -1 };
++inline std::atomic<int> g_dit_stream_group_override{ -1 };
++inline std::atomic<int> g_dit_stream_prefetch_override{ -1 };
++inline std::atomic<int> g_dit_cfg_end_ratio_milli{ -1 };
+ 
+ // Config (populated from GGUF metadata by dit_ggml_load)
+ struct DiTGGMLConfig {
+@@ -117,11 +143,20 @@ struct DiTGGML {
+     ggml_backend_sched_t sched;
+     bool                 use_flash_attn;
+ 
+-    // Weight storage
+     WeightCtx wctx;
+ 
+-    // Pre-allocated constant for AdaLN (1+scale) fusion
+-    struct ggml_tensor * scalar_one;  // [1] = 1.0f, broadcast in ggml_add
++    struct ggml_tensor * scalar_one;
++
++    bool                  stream_layers;
++    bool                  stream_nocache;
++    int                   stream_group_size;
++    bool                  stream_prefetch;
++    bool                  stream_fd_open;
++    int                   stream_fd;
++    void *                stream_handle;
++    struct gguf_context * stream_gguf;
++    struct ggml_context * stream_meta;
++    uint64_t              stream_data_offset;
+ };
+ 
+ // Load timestep embedding weights
+@@ -252,13 +287,795 @@ static struct ggml_tensor * dit_load_proj_out_w(WeightCtx *         wctx,
+     return dst;
+ }
+ 
+-// Load full DiT model from GGUF
++static bool dit_pread_exact(const DiTGGML * m, void * dst, size_t nbytes, uint64_t off) {
++#ifdef _WIN32
++    HANDLE    h   = (HANDLE) m->stream_handle;
++    uint8_t * ptr = (uint8_t *) dst;
++    size_t    rem = nbytes;
++    uint64_t  cur = off;
++    while (rem > 0) {
++        DWORD      to_read = rem > 0x7FFFFFFFUL ? (DWORD) 0x7FFFFFFFUL : (DWORD) rem;
++        DWORD      got     = 0;
++        OVERLAPPED ov      = {};
++        ov.Offset          = (DWORD) (cur & 0xFFFFFFFFULL);
++        ov.OffsetHigh      = (DWORD) (cur >> 32);
++        if (!ReadFile(h, ptr, to_read, &got, &ov) || got == 0) {
++            return false;
++        }
++        ptr += (size_t) got;
++        rem -= (size_t) got;
++        cur += (uint64_t) got;
++    }
++    return true;
++#else
++    uint8_t * ptr = (uint8_t *) dst;
++    size_t    rem = nbytes;
++    off_t     cur = (off_t) off;
++    while (rem > 0) {
++        ssize_t n = pread(m->stream_fd, ptr, rem, cur);
++        if (n < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            return false;
++        }
++        if (n == 0) {
++            return false;
++        }
++        ptr += (size_t) n;
++        rem -= (size_t) n;
++        cur += (off_t) n;
++    }
++    return true;
++#endif
++}
++
++static uint32_t dit_gguf_u32(struct gguf_context * g, const char * key) {
++    int64_t idx = gguf_find_key(g, key);
++    if (idx < 0) {
++        return 0;
++    }
++    return gguf_get_val_u32(g, idx);
++}
++
++static float dit_gguf_f32(struct gguf_context * g, const char * key) {
++    int64_t idx = gguf_find_key(g, key);
++    if (idx < 0) {
++        return 0.0f;
++    }
++    return gguf_get_val_f32(g, idx);
++}
++
++static bool dit_pread_tensor_raw(const DiTGGML *        m,
++                                 const std::string &    name,
++                                 std::vector<uint8_t> & out_raw,
++                                 struct ggml_tensor **  out_src) {
++    int64_t idx = gguf_find_tensor(m->stream_gguf, name.c_str());
++    if (idx < 0) {
++        return false;
++    }
++    struct ggml_tensor * src = ggml_get_tensor(m->stream_meta, name.c_str());
++    if (!src) {
++        return false;
++    }
++    size_t   nbytes = ggml_nbytes(src);
++    uint64_t off    = m->stream_data_offset + (uint64_t) gguf_get_tensor_offset(m->stream_gguf, idx);
++    out_raw.resize(nbytes);
++    if (!dit_pread_exact(m, out_raw.data(), nbytes, off)) {
++        return false;
++    }
++    if (out_src) {
++        *out_src = src;
++    }
++    return true;
++}
++
++static struct ggml_tensor * dit_pread_load_tensor(WeightCtx *                              wctx,
++                                                  const DiTGGML *                          m,
++                                                  const std::string &                      name,
++                                                  std::vector<std::unique_ptr<uint8_t[]>> & raw_hold) {
++    int64_t idx = gguf_find_tensor(m->stream_gguf, name.c_str());
++    if (idx < 0) {
++        fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
++        return nullptr;
++    }
++    struct ggml_tensor * src = ggml_get_tensor(m->stream_meta, name.c_str());
++    if (!src) {
++        fprintf(stderr, "[GGUF] FATAL: tensor '%s' not in meta context\n", name.c_str());
++        return nullptr;
++    }
++    int     n_dims = ggml_n_dims(src);
++    int64_t ne[4]  = { 1, 1, 1, 1 };
++    for (int d = 0; d < n_dims; d++) {
++        ne[d] = src->ne[d];
++    }
++    struct ggml_tensor * tensor = ggml_new_tensor(wctx->ctx, src->type, n_dims, ne);
++    ggml_set_name(tensor, name.c_str());
++
++    size_t   nbytes = ggml_nbytes(src);
++    uint64_t off    = m->stream_data_offset + (uint64_t) gguf_get_tensor_offset(m->stream_gguf, idx);
++    auto     raw_u  = std::make_unique<uint8_t[]>(nbytes);
++    if (!dit_pread_exact(m, raw_u.get(), nbytes, off)) {
++        fprintf(stderr, "[GGUF] FATAL: pread failed for '%s'\n", name.c_str());
++        return nullptr;
++    }
++    wctx->pending.push_back({ tensor, raw_u.get(), nbytes, 0 });
++    raw_hold.push_back(std::move(raw_u));
++    return tensor;
++}
++
++static struct ggml_tensor * dit_pread_try_load_tensor(WeightCtx *                              wctx,
++                                                      const DiTGGML *                          m,
++                                                      const std::string &                      name,
++                                                      std::vector<std::unique_ptr<uint8_t[]>> & raw_hold) {
++    int64_t idx = gguf_find_tensor(m->stream_gguf, name.c_str());
++    if (idx < 0) {
++        return nullptr;
++    }
++    return dit_pread_load_tensor(wctx, m, name, raw_hold);
++}
++
++static struct ggml_tensor * dit_pread_load_tensor_f32(WeightCtx *                              wctx,
++                                                      const DiTGGML *                          m,
++                                                      const std::string &                      name,
++                                                      std::vector<std::unique_ptr<uint8_t[]>> & raw_hold) {
++    int64_t idx = gguf_find_tensor(m->stream_gguf, name.c_str());
++    if (idx < 0) {
++        fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
++        return nullptr;
++    }
++    struct ggml_tensor * src = ggml_get_tensor(m->stream_meta, name.c_str());
++    if (!src) {
++        fprintf(stderr, "[GGUF] FATAL: tensor '%s' not in meta context\n", name.c_str());
++        return nullptr;
++    }
++    if (src->type == GGML_TYPE_F32) {
++        return dit_pread_load_tensor(wctx, m, name, raw_hold);
++    }
++    if (src->type != GGML_TYPE_BF16 && src->type != GGML_TYPE_F16) {
++        return dit_pread_load_tensor(wctx, m, name, raw_hold);
++    }
++    int     n_dims = ggml_n_dims(src);
++    int64_t ne[4]  = { 1, 1, 1, 1 };
++    for (int d = 0; d < n_dims; d++) {
++        ne[d] = src->ne[d];
++    }
++    struct ggml_tensor * tensor = ggml_new_tensor(wctx->ctx, GGML_TYPE_F32, n_dims, ne);
++    ggml_set_name(tensor, name.c_str());
++
++    size_t               nbytes = ggml_nbytes(src);
++    size_t               n      = (size_t) ggml_nelements(src);
++    std::vector<uint8_t> tmp(nbytes);
++    uint64_t             off = m->stream_data_offset + (uint64_t) gguf_get_tensor_offset(m->stream_gguf, idx);
++    if (!dit_pread_exact(m, tmp.data(), nbytes, off)) {
++        fprintf(stderr, "[GGUF] FATAL: pread failed for '%s'\n", name.c_str());
++        return nullptr;
++    }
++    auto    buf  = std::make_unique<float[]>(n);
++    float * data = buf.get();
++    if (src->type == GGML_TYPE_BF16) {
++        const uint16_t * p = (const uint16_t *) tmp.data();
++        for (size_t i = 0; i < n; i++) {
++            data[i] = ggml_bf16_to_fp32(ggml_bf16_t{ p[i] });
++        }
++    } else {
++        ggml_fp16_to_fp32_row((const ggml_fp16_t *) tmp.data(), data, (int) n);
++    }
++    wctx->pending.push_back({ tensor, data, n * sizeof(float), 0 });
++    wctx->staging.push_back(std::move(buf));
++    return tensor;
++}
++
++static bool dit_pread_load_temb(DiTGGMLTembWeights *                     w,
++                                WeightCtx *                              wctx,
++                                const DiTGGML *                          m,
++                                const std::string &                      prefix,
++                                std::vector<std::unique_ptr<uint8_t[]>> & raw_hold) {
++    w->linear_1_w  = dit_pread_load_tensor(wctx, m, prefix + ".linear_1.weight", raw_hold);
++    w->linear_1_b  = dit_pread_load_tensor_f32(wctx, m, prefix + ".linear_1.bias", raw_hold);
++    w->linear_2_w  = dit_pread_load_tensor(wctx, m, prefix + ".linear_2.weight", raw_hold);
++    w->linear_2_b  = dit_pread_load_tensor_f32(wctx, m, prefix + ".linear_2.bias", raw_hold);
++    w->time_proj_w = dit_pread_load_tensor(wctx, m, prefix + ".time_proj.weight", raw_hold);
++    w->time_proj_b = dit_pread_load_tensor_f32(wctx, m, prefix + ".time_proj.bias", raw_hold);
++    return w->linear_1_w && w->linear_1_b && w->linear_2_w && w->linear_2_b && w->time_proj_w && w->time_proj_b;
++}
++
++static struct ggml_tensor * dit_pread_load_proj_in_w(WeightCtx *         wctx,
++                                                     const DiTGGML *     m,
++                                                     const std::string & name,
++                                                     int                 H,
++                                                     int                 in_ch,
++                                                     int                 P) {
++    std::vector<uint8_t> raw_vec;
++    struct ggml_tensor * src = nullptr;
++    if (!dit_pread_tensor_raw(m, name, raw_vec, &src)) {
++        fprintf(stderr, "[GGUF] FATAL: pread failed for '%s'\n", name.c_str());
++        return nullptr;
++    }
++    const void *         raw = raw_vec.data();
++    struct ggml_tensor * dst = ggml_new_tensor_2d(wctx->ctx, GGML_TYPE_F32, in_ch * P, H);
++    ggml_set_name(dst, name.c_str());
++
++    size_t  n    = (size_t) in_ch * (size_t) P * (size_t) H;
++    auto    buf  = std::make_unique<float[]>(n);
++    float * data = buf.get();
++    auto    cvt  = [&](auto read_fn) {
++        for (int h = 0; h < H; h++) {
++            for (int ic = 0; ic < in_ch; ic++) {
++                for (int p = 0; p < P; p++) {
++                    data[h * in_ch * P + p * in_ch + ic] = read_fn(h * P * in_ch + ic * P + p);
++                }
++            }
++        }
++    };
++    if (src->type == GGML_TYPE_BF16) {
++        const uint16_t * s = (const uint16_t *) raw;
++        cvt([&](int i) { return ggml_bf16_to_fp32(ggml_bf16_t{ s[i] }); });
++    } else if (src->type == GGML_TYPE_F16) {
++        const ggml_fp16_t * s = (const ggml_fp16_t *) raw;
++        cvt([&](int i) { return ggml_fp16_to_fp32(s[i]); });
++    } else if (src->type == GGML_TYPE_F32) {
++        const float * s = (const float *) raw;
++        cvt([&](int i) { return s[i]; });
++    } else {
++        fprintf(stderr, "[GGUF] FATAL: unsupported type %d for '%s' in proj_in pre-permute\n", src->type, name.c_str());
++        return nullptr;
++    }
++    wctx->pending.push_back({ dst, data, n * sizeof(float), 0 });
++    wctx->staging.push_back(std::move(buf));
++    return dst;
++}
++
++static struct ggml_tensor * dit_pread_load_proj_out_w(WeightCtx *         wctx,
++                                                      const DiTGGML *     m,
++                                                      const std::string & name,
++                                                      int                 H,
++                                                      int                 out_ch,
++                                                      int                 P) {
++    std::vector<uint8_t> raw_vec;
++    struct ggml_tensor * src = nullptr;
++    if (!dit_pread_tensor_raw(m, name, raw_vec, &src)) {
++        fprintf(stderr, "[GGUF] FATAL: pread failed for '%s'\n", name.c_str());
++        return nullptr;
++    }
++    const void *         raw = raw_vec.data();
++    struct ggml_tensor * dst = ggml_new_tensor_2d(wctx->ctx, GGML_TYPE_F32, H, out_ch * P);
++    ggml_set_name(dst, name.c_str());
++
++    size_t  n    = (size_t) out_ch * (size_t) P * (size_t) H;
++    auto    buf  = std::make_unique<float[]>(n);
++    float * data = buf.get();
++    auto    cvt  = [&](auto read_fn) {
++        for (int h = 0; h < H; h++) {
++            for (int oc = 0; oc < out_ch; oc++) {
++                for (int p = 0; p < P; p++) {
++                    data[(p * out_ch + oc) * H + h] = read_fn(h * P * out_ch + oc * P + p);
++                }
++            }
++        }
++    };
++    if (src->type == GGML_TYPE_BF16) {
++        const uint16_t * s = (const uint16_t *) raw;
++        cvt([&](int i) { return ggml_bf16_to_fp32(ggml_bf16_t{ s[i] }); });
++    } else if (src->type == GGML_TYPE_F16) {
++        const ggml_fp16_t * s = (const ggml_fp16_t *) raw;
++        cvt([&](int i) { return ggml_fp16_to_fp32(s[i]); });
++    } else if (src->type == GGML_TYPE_F32) {
++        const float * s = (const float *) raw;
++        cvt([&](int i) { return s[i]; });
++    } else {
++        fprintf(stderr, "[GGUF] FATAL: unsupported type %d for '%s' in proj_out pre-permute\n", src->type, name.c_str());
++        return nullptr;
++    }
++    wctx->pending.push_back({ dst, data, n * sizeof(float), 0 });
++    wctx->staging.push_back(std::move(buf));
++    return dst;
++}
++
++struct DitPrefetchedChunk {
++    std::vector<uint8_t> data;
++    size_t               dst_off = 0;
++};
++
++struct DitPrefetchedTensor {
++    std::string                     name;
++    enum ggml_type                  type = GGML_TYPE_F32;
++    int                             n_dims = 1;
++    int64_t                         ne[4] = { 1, 1, 1, 1 };
++    std::vector<DitPrefetchedChunk> chunks;
++};
++
++struct DitPrefetchedLayer {
++    int                              layer_idx = 0;
++    int                              layer_type = 0;
++    int                              sa_mode = 0;
++    int                              ca_mode = 0;
++    int                              mlp_mode = 0;
++    std::vector<DitPrefetchedTensor> tensors;
++};
++
++struct DitPrefetchedGroup {
++    int                             start_layer = 0;
++    int                             n_group = 0;
++    bool                            ok = false;
++    std::vector<DitPrefetchedLayer> layers;
++};
++
++static bool dit_stream_read_single_chunk(const DiTGGML *        m,
++                                         struct ggml_tensor *   src,
++                                         int64_t                idx,
++                                         bool                   to_f32,
++                                         size_t                 dst_off,
++                                         DitPrefetchedChunk &   out_chunk) {
++    size_t   nbytes = ggml_nbytes(src);
++    uint64_t off    = m->stream_data_offset + (uint64_t) gguf_get_tensor_offset(m->stream_gguf, idx);
++    if (to_f32 && (src->type == GGML_TYPE_BF16 || src->type == GGML_TYPE_F16)) {
++        std::vector<uint8_t> raw(nbytes);
++        if (!dit_pread_exact(m, raw.data(), nbytes, off)) {
++            return false;
++        }
++        size_t n = (size_t) ggml_nelements(src);
++        out_chunk.data.resize(n * sizeof(float));
++        float * fdst = (float *) out_chunk.data.data();
++        if (src->type == GGML_TYPE_BF16) {
++            const uint16_t * sp = (const uint16_t *) raw.data();
++            for (size_t i = 0; i < n; i++) {
++                fdst[i] = ggml_bf16_to_fp32(ggml_bf16_t{ sp[i] });
++            }
++        } else {
++            ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), fdst, (int) n);
++        }
++        out_chunk.dst_off = dst_off;
++        return true;
++    }
++    out_chunk.data.resize(nbytes);
++    if (!dit_pread_exact(m, out_chunk.data.data(), nbytes, off)) {
++        return false;
++    }
++    out_chunk.dst_off = dst_off;
++    return true;
++}
++
++static DitPrefetchedGroup dit_stream_read_group_cpu(const DiTGGML * m,
++                                                    int             start_li,
++                                                    int             n_group,
++                                                    bool (*cancel)(void *) = nullptr,
++                                                    void *          cancel_data = nullptr) {
++    DitPrefetchedGroup grp;
++    grp.start_layer = start_li;
++    grp.n_group     = n_group;
++    grp.ok          = false;
++    grp.layers.resize((size_t) n_group);
++
++    auto is_cancelled = [&]() -> bool {
++        return cancel && cancel(cancel_data);
++    };
++
++    auto get_src = [&](const std::string & tname, int64_t & out_idx) -> struct ggml_tensor * {
++        out_idx = gguf_find_tensor(m->stream_gguf, tname.c_str());
++        if (out_idx < 0) {
++            return nullptr;
++        }
++        return ggml_get_tensor(m->stream_meta, tname.c_str());
++    };
++
++    auto push_single = [&](DitPrefetchedLayer & pl, const std::string & tname, bool to_f32) -> bool {
++        if (is_cancelled()) return false;
++        int64_t              idx = -1;
++        struct ggml_tensor * src = get_src(tname, idx);
++        if (!src) {
++            return false;
++        }
++        DitPrefetchedTensor pt;
++        pt.name   = tname;
++        pt.n_dims = ggml_n_dims(src);
++        for (int d = 0; d < pt.n_dims; d++) {
++            pt.ne[d] = src->ne[d];
++        }
++        pt.type = (to_f32 && (src->type == GGML_TYPE_BF16 || src->type == GGML_TYPE_F16)) ? GGML_TYPE_F32 : src->type;
++        pt.chunks.resize(1);
++        if (!dit_stream_read_single_chunk(m, src, idx, to_f32 && src->type != GGML_TYPE_F32, 0, pt.chunks[0])) {
++            return false;
++        }
++        pl.tensors.push_back(std::move(pt));
++        return true;
++    };
++
++    auto try_push_qkv = [&](DitPrefetchedLayer & pl, const std::string & qn, const std::string & kn,
++                            const std::string & vn) -> bool {
++        if (is_cancelled()) return false;
++        int64_t              qi = -1, ki = -1, vi = -1;
++        struct ggml_tensor * qs = get_src(qn, qi);
++        struct ggml_tensor * ks = get_src(kn, ki);
++        struct ggml_tensor * vs = get_src(vn, vi);
++        if (!qs || !ks || !vs || qs->ne[0] != ks->ne[0] || ks->ne[0] != vs->ne[0] || qs->type != ks->type ||
++            ks->type != vs->type) {
++            return false;
++        }
++        DitPrefetchedTensor pt;
++        pt.name   = qn;
++        pt.type   = qs->type;
++        pt.n_dims = 2;
++        pt.ne[0]  = qs->ne[0];
++        pt.ne[1]  = qs->ne[1] + ks->ne[1] + vs->ne[1];
++        size_t row_size = ggml_row_size(qs->type, qs->ne[0]);
++        size_t q_bytes  = (size_t) qs->ne[1] * row_size;
++        size_t k_bytes  = (size_t) ks->ne[1] * row_size;
++        pt.chunks.resize(3);
++        if (!dit_stream_read_single_chunk(m, qs, qi, false, 0, pt.chunks[0]) ||
++            !dit_stream_read_single_chunk(m, ks, ki, false, q_bytes, pt.chunks[1]) ||
++            !dit_stream_read_single_chunk(m, vs, vi, false, q_bytes + k_bytes, pt.chunks[2])) {
++            return false;
++        }
++        pl.tensors.push_back(std::move(pt));
++        return true;
++    };
++
++    auto try_push_pair = [&](DitPrefetchedLayer & pl, const std::string & an, const std::string & bn) -> bool {
++        if (is_cancelled()) return false;
++        int64_t              ai = -1, bi = -1;
++        struct ggml_tensor * as = get_src(an, ai);
++        struct ggml_tensor * bs = get_src(bn, bi);
++        if (!as || !bs || as->ne[0] != bs->ne[0] || as->type != bs->type) {
++            return false;
++        }
++        DitPrefetchedTensor pt;
++        pt.name   = an;
++        pt.type   = as->type;
++        pt.n_dims = 2;
++        pt.ne[0]  = as->ne[0];
++        pt.ne[1]  = as->ne[1] + bs->ne[1];
++        size_t row_size = ggml_row_size(as->type, as->ne[0]);
++        size_t a_bytes  = (size_t) as->ne[1] * row_size;
++        pt.chunks.resize(2);
++        if (!dit_stream_read_single_chunk(m, as, ai, false, 0, pt.chunks[0]) ||
++            !dit_stream_read_single_chunk(m, bs, bi, false, a_bytes, pt.chunks[1])) {
++            return false;
++        }
++        pl.tensors.push_back(std::move(pt));
++        return true;
++    };
++
++    for (int g = 0; g < n_group; g++) {
++        if (is_cancelled()) return grp;
++        int                  li = start_li + g;
++        DitPrefetchedLayer & pl = grp.layers[(size_t) g];
++        pl.layer_idx            = li;
++        pl.layer_type           = (li % 2 == 0) ? 0 : 1;
++        pl.tensors.reserve(18);
++
++        char prefix[128];
++        snprintf(prefix, sizeof(prefix), "decoder.layers.%d", li);
++        std::string p(prefix);
++
++        if (!push_single(pl, p + ".self_attn_norm.weight", true)) return grp;
++        if (try_push_qkv(pl, p + ".self_attn.q_proj.weight", p + ".self_attn.k_proj.weight",
++                         p + ".self_attn.v_proj.weight")) {
++            pl.sa_mode = 0;
++        } else if (try_push_pair(pl, p + ".self_attn.q_proj.weight", p + ".self_attn.k_proj.weight")) {
++            pl.sa_mode = 1;
++            if (!push_single(pl, p + ".self_attn.v_proj.weight", false)) return grp;
++        } else {
++            pl.sa_mode = 2;
++            if (!push_single(pl, p + ".self_attn.q_proj.weight", false) ||
++                !push_single(pl, p + ".self_attn.k_proj.weight", false) ||
++                !push_single(pl, p + ".self_attn.v_proj.weight", false)) {
++                return grp;
++            }
++        }
++        if (!push_single(pl, p + ".self_attn.q_norm.weight", true) ||
++            !push_single(pl, p + ".self_attn.k_norm.weight", true) ||
++            !push_single(pl, p + ".self_attn.o_proj.weight", false)) {
++            return grp;
++        }
++
++        if (!push_single(pl, p + ".cross_attn_norm.weight", true)) return grp;
++        if (try_push_qkv(pl, p + ".cross_attn.q_proj.weight", p + ".cross_attn.k_proj.weight",
++                         p + ".cross_attn.v_proj.weight")) {
++            pl.ca_mode = 0;
++        } else {
++            if (!push_single(pl, p + ".cross_attn.q_proj.weight", false)) return grp;
++            if (try_push_pair(pl, p + ".cross_attn.k_proj.weight", p + ".cross_attn.v_proj.weight")) {
++                pl.ca_mode = 1;
++            } else {
++                pl.ca_mode = 2;
++                if (!push_single(pl, p + ".cross_attn.k_proj.weight", false) ||
++                    !push_single(pl, p + ".cross_attn.v_proj.weight", false)) {
++                    return grp;
++                }
++            }
++        }
++        if (!push_single(pl, p + ".cross_attn.q_norm.weight", true) ||
++            !push_single(pl, p + ".cross_attn.k_norm.weight", true) ||
++            !push_single(pl, p + ".cross_attn.o_proj.weight", false)) {
++            return grp;
++        }
++
++        if (!push_single(pl, p + ".mlp_norm.weight", true)) return grp;
++        if (try_push_pair(pl, p + ".mlp.gate_proj.weight", p + ".mlp.up_proj.weight")) {
++            pl.mlp_mode = 0;
++        } else {
++            pl.mlp_mode = 1;
++            if (!push_single(pl, p + ".mlp.gate_proj.weight", false) ||
++                !push_single(pl, p + ".mlp.up_proj.weight", false)) {
++                return grp;
++            }
++        }
++        if (!push_single(pl, p + ".mlp.down_proj.weight", false) ||
++            !push_single(pl, p + ".scale_shift_table", true)) {
++            return grp;
++        }
++    }
++
++    grp.ok = true;
++    return grp;
++}
++
++static bool dit_stream_upload_group(const DiTGGML *               m,
++                                    DitPrefetchedGroup &          grp,
++                                    WeightCtx *                   lwctx,
++                                    std::vector<DiTGGMLLayer> &   layers_out) {
++    if (!grp.ok || grp.n_group <= 0) {
++        return false;
++    }
++    wctx_init(lwctx, 32 * grp.n_group);
++    layers_out.assign((size_t) grp.n_group, DiTGGMLLayer{});
++
++    struct UploadItem {
++        struct ggml_tensor *  dst;
++        DitPrefetchedTensor * pt;
++    };
++    std::vector<UploadItem> uploads;
++    uploads.reserve((size_t) grp.n_group * 18);
++
++    for (int g = 0; g < grp.n_group; g++) {
++        DitPrefetchedLayer & pl = grp.layers[(size_t) g];
++        DiTGGMLLayer &       ly = layers_out[(size_t) g];
++        ly.layer_type           = pl.layer_type;
++        size_t ti               = 0;
++
++        auto make_t = [&]() -> struct ggml_tensor * {
++            DitPrefetchedTensor & pt = pl.tensors[ti++];
++            struct ggml_tensor *  t  = ggml_new_tensor(lwctx->ctx, pt.type, pt.n_dims, pt.ne);
++            ggml_set_name(t, pt.name.c_str());
++            uploads.push_back({ t, &pt });
++            return t;
++        };
++
++        ly.self_attn_norm = make_t();
++        if (pl.sa_mode == 0) {
++            ly.sa_qkv = make_t();
++        } else if (pl.sa_mode == 1) {
++            ly.sa_qk     = make_t();
++            ly.sa_v_proj = make_t();
++        } else {
++            ly.sa_q_proj = make_t();
++            ly.sa_k_proj = make_t();
++            ly.sa_v_proj = make_t();
++        }
++        ly.sa_q_norm = make_t();
++        ly.sa_k_norm = make_t();
++        ly.sa_o_proj = make_t();
++
++        ly.cross_attn_norm = make_t();
++        if (pl.ca_mode == 0) {
++            ly.ca_qkv = make_t();
++        } else if (pl.ca_mode == 1) {
++            ly.ca_q_proj = make_t();
++            ly.ca_kv     = make_t();
++        } else {
++            ly.ca_q_proj = make_t();
++            ly.ca_k_proj = make_t();
++            ly.ca_v_proj = make_t();
++        }
++        ly.ca_q_norm = make_t();
++        ly.ca_k_norm = make_t();
++        ly.ca_o_proj = make_t();
++
++        ly.mlp_norm = make_t();
++        if (pl.mlp_mode == 0) {
++            ly.gate_up = make_t();
++        } else {
++            ly.gate_proj = make_t();
++            ly.up_proj   = make_t();
++        }
++        ly.down_proj         = make_t();
++        ly.scale_shift_table = make_t();
++    }
++
++    lwctx->buffer = ggml_backend_alloc_ctx_tensors(lwctx->ctx, m->backend);
++    if (!lwctx->buffer) {
++        fprintf(stderr, "[DiT-Stream] FATAL: alloc group starting at layer %d failed\n", grp.start_layer);
++        wctx_free(lwctx);
++        return false;
++    }
++    ggml_backend_buffer_set_usage(lwctx->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++
++    for (auto & up : uploads) {
++        for (auto & ch : up.pt->chunks) {
++            ggml_backend_tensor_set(up.dst, ch.data.data(), ch.dst_off, ch.data.size());
++            std::vector<uint8_t>().swap(ch.data);
++        }
++    }
++    return true;
++}
++
++static void dit_ggml_free(DiTGGML * m);
++
+ static bool dit_ggml_load(DiTGGML *    m,
+                           const char * gguf_path,
+                           const char * adapter_path  = nullptr,
+                           float        adapter_scale = 1.0f) {
+-    // Backend init. flash_attn_ext accumulates in F16 on CPU, causing audible
+-    // drift over 24 layers x 8 steps: use F32 manual attention on CPU instead.
++    *m                    = {};
++    m->stream_group_size  = 1;
++    m->stream_prefetch    = true;
++    m->stream_fd          = -1;
++
++    int ov_stream   = g_dit_stream_layers_override.load(std::memory_order_relaxed);
++    int ov_nocache  = g_dit_stream_nocache_override.load(std::memory_order_relaxed);
++    int ov_group    = g_dit_stream_group_override.load(std::memory_order_relaxed);
++    int ov_prefetch = g_dit_stream_prefetch_override.load(std::memory_order_relaxed);
++
++    const char * env_stream   = getenv("DIT_STREAM_LAYERS");
++    const char * env_nocache  = getenv("DIT_STREAM_NOCACHE");
++    const char * env_group    = getenv("DIT_STREAM_GROUP");
++    const char * env_prefetch = getenv("DIT_STREAM_PREFETCH");
++
++    bool want_stream   = (ov_stream >= 0) ? (ov_stream != 0) : (env_stream != nullptr && atoi(env_stream) != 0);
++    bool want_nocache  = (ov_nocache >= 0) ? (ov_nocache != 0) : (env_nocache != nullptr && atoi(env_nocache) != 0);
++    int  want_group    = (ov_group > 0) ? ov_group : ((env_group != nullptr && atoi(env_group) > 0) ? atoi(env_group) : 1);
++    if (want_group > 8) want_group = 8;
++    bool want_prefetch = (ov_prefetch >= 0) ? (ov_prefetch != 0) : ((env_prefetch == nullptr) ? true : (atoi(env_prefetch) != 0));
++    if (want_stream && adapter_path != nullptr) {
++        fprintf(stderr, "[Load] WARNING: DIT_STREAM_LAYERS disabled when adapter is set\n");
++        want_stream = false;
++    }
++
++    if (want_stream) {
++        BackendPair bp       = backend_init("DiT");
++        m->backend           = bp.backend;
++        m->cpu_backend       = bp.cpu_backend;
++        m->sched             = backend_sched_new(bp, 512 * want_group);
++        m->use_flash_attn    = bp.has_gpu;
++        m->stream_layers     = true;
++        m->stream_nocache    = want_nocache;
++        m->stream_group_size = want_group;
++        m->stream_prefetch   = want_prefetch;
++
++#ifdef _WIN32
++        int wlen = MultiByteToWideChar(CP_UTF8, 0, gguf_path, -1, nullptr, 0);
++        std::wstring wpath(wlen > 0 ? (size_t) wlen : 1, L'\0');
++        if (wlen > 0) {
++            MultiByteToWideChar(CP_UTF8, 0, gguf_path, -1, &wpath[0], wlen);
++        }
++        DWORD  flags = FILE_ATTRIBUTE_NORMAL | (want_nocache ? FILE_FLAG_RANDOM_ACCESS : 0);
++        HANDLE h     = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr);
++        if (h == INVALID_HANDLE_VALUE) {
++            fprintf(stderr, "[Load] FATAL: cannot open %s for streaming\n", gguf_path);
++            dit_ggml_free(m);
++            return false;
++        }
++        m->stream_handle  = (void *) h;
++        m->stream_fd_open = true;
++        LARGE_INTEGER fsz = {};
++        if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 0) {
++            fprintf(stderr, "[Load] FATAL: GetFileSizeEx failed %s\n", gguf_path);
++            dit_ggml_free(m);
++            return false;
++        }
++        uint64_t file_size = (uint64_t) fsz.QuadPart;
++#else
++        m->stream_fd = open(gguf_path, O_RDONLY);
++        if (m->stream_fd < 0) {
++            fprintf(stderr, "[Load] FATAL: cannot open %s for streaming\n", gguf_path);
++            dit_ggml_free(m);
++            return false;
++        }
++        m->stream_fd_open = true;
++        if (want_nocache) {
++#    ifdef F_NOCACHE
++            fcntl(m->stream_fd, F_NOCACHE, 1);
++#    endif
++        }
++
++        struct stat sb;
++        if (fstat(m->stream_fd, &sb) != 0) {
++            fprintf(stderr, "[Load] FATAL: fstat failed %s\n", gguf_path);
++            dit_ggml_free(m);
++            return false;
++        }
++        uint64_t file_size = (uint64_t) sb.st_size;
++#endif
++
++        struct ggml_context *   meta   = NULL;
++        struct gguf_init_params params = { true, &meta };
++        m->stream_gguf                 = gguf_init_from_file(gguf_path, params);
++        if (!m->stream_gguf) {
++            fprintf(stderr, "[Load] FATAL: failed to parse GGUF %s\n", gguf_path);
++            dit_ggml_free(m);
++            return false;
++        }
++        m->stream_meta        = meta;
++        m->stream_data_offset = (uint64_t) gguf_get_data_offset(m->stream_gguf);
++
++        int64_t n_gguf_tensors = gguf_get_n_tensors(m->stream_gguf);
++        for (int64_t i = 0; i < n_gguf_tensors; i++) {
++            const char *         tname = gguf_get_tensor_name(m->stream_gguf, i);
++            struct ggml_tensor * t     = ggml_get_tensor(m->stream_meta, tname);
++            if (!t) {
++                fprintf(stderr, "[Load] FATAL: missing meta tensor in GGUF %s\n", gguf_path);
++                dit_ggml_free(m);
++                return false;
++            }
++            uint64_t toff  = (uint64_t) gguf_get_tensor_offset(m->stream_gguf, i);
++            uint64_t tsize = (uint64_t) ggml_nbytes(t);
++            if (toff > file_size || tsize > file_size - toff || m->stream_data_offset > file_size - toff - tsize) {
++                fprintf(stderr, "[Load] FATAL: truncated GGUF %s\n", gguf_path);
++                dit_ggml_free(m);
++                return false;
++            }
++        }
++
++        DiTGGMLConfig & cfg         = m->cfg;
++        uint32_t        block_count = dit_gguf_u32(m->stream_gguf, "acestep-dit.block_count");
++        cfg.n_layers                = (int) block_count;
++        cfg.hidden_size             = (int) dit_gguf_u32(m->stream_gguf, "acestep-dit.embedding_length");
++        cfg.intermediate_size       = (int) dit_gguf_u32(m->stream_gguf, "acestep-dit.feed_forward_length");
++        cfg.n_heads                 = (int) dit_gguf_u32(m->stream_gguf, "acestep-dit.attention.head_count");
++        cfg.n_kv_heads              = (int) dit_gguf_u32(m->stream_gguf, "acestep-dit.attention.head_count_kv");
++        cfg.head_dim                = (int) dit_gguf_u32(m->stream_gguf, "acestep-dit.attention.key_length");
++        cfg.in_channels             = (int) dit_gguf_u32(m->stream_gguf, "acestep.in_channels");
++        cfg.out_channels            = (int) dit_gguf_u32(m->stream_gguf, "acestep.audio_acoustic_hidden_dim");
++        cfg.patch_size              = (int) dit_gguf_u32(m->stream_gguf, "acestep.patch_size");
++        cfg.sliding_window          = (int) dit_gguf_u32(m->stream_gguf, "acestep.sliding_window");
++        cfg.rope_theta              = dit_gguf_f32(m->stream_gguf, "acestep-dit.rope.freq_base");
++        cfg.rms_norm_eps            = dit_gguf_f32(m->stream_gguf, "acestep-dit.attention.layer_norm_rms_epsilon");
++
++        if (!cfg.n_layers || !cfg.hidden_size || !cfg.intermediate_size || !cfg.n_heads || !cfg.n_kv_heads ||
++            !cfg.head_dim || !cfg.in_channels || !cfg.out_channels || !cfg.patch_size || !cfg.sliding_window ||
++            cfg.rope_theta <= 0.0f || cfg.rms_norm_eps <= 0.0f || block_count > (uint32_t) DIT_GGML_MAX_LAYERS) {
++            fprintf(stderr, "[Load] FATAL: invalid DiT config in GGUF\n");
++            dit_ggml_free(m);
++            return false;
++        }
++
++        wctx_init(&m->wctx, 32);
++        std::vector<std::unique_ptr<uint8_t[]>> raw_hold;
++
++        bool temb_ok = dit_pread_load_temb(&m->time_embed, &m->wctx, m, "decoder.time_embed", raw_hold) &&
++                       dit_pread_load_temb(&m->time_embed_r, &m->wctx, m, "decoder.time_embed_r", raw_hold);
++        m->proj_in_w = dit_pread_load_proj_in_w(&m->wctx, m, "decoder.proj_in.1.weight", cfg.hidden_size,
++                                                cfg.in_channels, cfg.patch_size);
++        m->proj_in_b       = dit_pread_load_tensor_f32(&m->wctx, m, "decoder.proj_in.1.bias", raw_hold);
++        m->cond_emb_w      = dit_pread_load_tensor(&m->wctx, m, "decoder.condition_embedder.weight", raw_hold);
++        m->cond_emb_b      = dit_pread_load_tensor_f32(&m->wctx, m, "decoder.condition_embedder.bias", raw_hold);
++
++        m->norm_out        = dit_pread_load_tensor_f32(&m->wctx, m, "decoder.norm_out.weight", raw_hold);
++        m->out_scale_shift = dit_pread_load_tensor_f32(&m->wctx, m, "decoder.scale_shift_table", raw_hold);
++        m->proj_out_w      = dit_pread_load_proj_out_w(&m->wctx, m, "decoder.proj_out.1.weight", cfg.hidden_size,
++                                                       cfg.out_channels, cfg.patch_size);
++        m->proj_out_b      = dit_pread_load_tensor_f32(&m->wctx, m, "decoder.proj_out.1.bias", raw_hold);
++
++        if (!temb_ok || !m->proj_in_w || !m->proj_in_b || !m->cond_emb_w || !m->cond_emb_b || !m->norm_out ||
++            !m->out_scale_shift || !m->proj_out_w || !m->proj_out_b) {
++            dit_ggml_free(m);
++            return false;
++        }
++
++        m->null_condition_emb = dit_pread_try_load_tensor(&m->wctx, m, "null_condition_emb", raw_hold);
++        static const float one_val = 1.0f;
++        m->scalar_one              = ggml_new_tensor_1d(m->wctx.ctx, GGML_TYPE_F32, 1);
++        m->wctx.pending.push_back({ m->scalar_one, &one_val, sizeof(float), 0 });
++
++        if (!wctx_alloc(&m->wctx, m->backend)) {
++            dit_ggml_free(m);
++            return false;
++        }
++        fprintf(stderr, "[Load] DiT (streamed): %d layers, H=%d, Nh=%d/%d, D=%d, nocache=%d\n", cfg.n_layers,
++                cfg.hidden_size, cfg.n_heads, cfg.n_kv_heads, cfg.head_dim, m->stream_nocache ? 1 : 0);
++        return true;
++    }
++
+     BackendPair bp    = backend_init("DiT");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+@@ -442,12 +1259,37 @@ static bool dit_ggml_load(DiTGGML *    m,
+ }
+ 
+ static void dit_ggml_free(DiTGGML * m) {
++    if (!m) {
++        return;
++    }
++#ifdef _WIN32
++    if (m->stream_fd_open && m->stream_handle != nullptr) {
++        CloseHandle((HANDLE) m->stream_handle);
++    }
++    m->stream_handle = nullptr;
++#else
++    if (m->stream_fd_open && m->stream_fd >= 0) {
++        close(m->stream_fd);
++    }
++    m->stream_fd = -1;
++#endif
++    m->stream_fd_open = false;
++    if (m->stream_gguf) {
++        gguf_free(m->stream_gguf);
++        m->stream_gguf = nullptr;
++    }
++    if (m->stream_meta) {
++        ggml_free(m->stream_meta);
++        m->stream_meta = nullptr;
++    }
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
++        m->sched = nullptr;
+     }
+     backend_release(m->backend, m->cpu_backend);
+     wctx_free(&m->wctx);
+-    *m = {};
++    *m           = {};
++    m->stream_fd = -1;
+ }
+ 
+ // Read DiT config from GGUF metadata without loading any tensor weights.
+diff --git a/src/fsq-detok.h b/src/fsq-detok.h
+index b3b5b40..40ae424 100644
+--- a/src/fsq-detok.h
++++ b/src/fsq-detok.h
+@@ -108,7 +108,7 @@ static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
+     gf_close(&gf);
+ 
+     // Scheduler
+-    m->sched = backend_sched_new(bp, 4096);
++    m->sched = backend_sched_new(bp, 1024);
+     if (!m->sched) {
+         fprintf(stderr, "[FSQ] FATAL: failed to create scheduler\n");
+         return false;
+@@ -137,7 +137,7 @@ static int detok_ggml_decode(DetokGGML * m, const int * codes, int T_5Hz, float
+     // input [6] -> project_out [2048] -> embed_tokens [2048]
+     //   -> broadcast + special_tokens [2048, 5] -> 2L encoder -> norm -> proj_out [64, 5]
+     // Graph context (generous fixed allocation)
+-    size_t                  ctx_size = ggml_tensor_overhead() * 512 + ggml_graph_overhead_custom(4096, false);
++    size_t                  ctx_size = ggml_tensor_overhead() * 512 + ggml_graph_overhead_custom(1024, false);
+     std::vector<uint8_t>    ctx_buf(ctx_size);
+     struct ggml_init_params p   = { ctx_size, ctx_buf.data(), true };
+     struct ggml_context *   ctx = ggml_init(p);
+@@ -176,7 +176,7 @@ static int detok_ggml_decode(DetokGGML * m, const int * codes, int T_5Hz, float
+     ggml_set_name(output, "detok_out");
+     ggml_set_output(output);
+ 
+-    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 4096, false);
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 1024, false);
+     ggml_build_forward_expand(gf, output);
+ 
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+diff --git a/src/fsq-tok.h b/src/fsq-tok.h
+index 8f6e616..6fa434a 100644
+--- a/src/fsq-tok.h
++++ b/src/fsq-tok.h
+@@ -111,7 +111,7 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
+     gf_close(&gf);
+ 
+     // Scheduler
+-    m->sched = backend_sched_new(bp, 4096);
++    m->sched = backend_sched_new(bp, 1024);
+     if (!m->sched) {
+         fprintf(stderr, "[Tok] FATAL: failed to create scheduler\n");
+         return false;
+@@ -148,7 +148,7 @@ static int tok_ggml_encode(TokGGML *     m,
+     }
+ 
+     // Build graph (one group: input [64, 5] -> output [6])
+-    size_t    ctx_size = ggml_tensor_overhead() * 256 + ggml_graph_overhead_custom(4096, false);
++    size_t    ctx_size = ggml_tensor_overhead() * 256 + ggml_graph_overhead_custom(1024, false);
+     uint8_t * ctx_buf  = (uint8_t *) malloc(ctx_size);
+     if (!ctx_buf) {
+         fprintf(stderr, "[FSQ-Tok] OOM allocating graph context (%zu bytes)\n", ctx_size);
+@@ -192,7 +192,7 @@ static int tok_ggml_encode(TokGGML *     m,
+     ggml_set_name(fsq_vals, "tok_out");
+     ggml_set_output(fsq_vals);
+ 
+-    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 4096, false);
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 1024, false);
+     ggml_build_forward_expand(gf, fsq_vals);
+ 
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+index 75fda31..0f255ea 100644
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -23,6 +23,13 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#ifdef __APPLE__
++#    include <mach/mach.h>
++#    include <malloc/malloc.h>
++#elif defined(__GLIBC__)
++#    include <malloc.h>
++#endif
++
+ namespace {
+ 
+ // Key hashing. Only the fields relevant for this ModelKind participate, so
+@@ -108,6 +115,28 @@ struct ModelStore {
+ // one we are about to load. Aborts if any conflicting module still has
+ // refcount > 0: that would mean two mutually exclusive modules are live at
+ // once, which violates the contract in STRICT mode.
++static void store_log_phys_mb(const char * tag, const char * phase) {
++#ifdef __APPLE__
++    task_vm_info_data_t    vm;
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &vm, &count) == KERN_SUCCESS) {
++        fprintf(stderr, "[Store-VM] %s (%s): phys=%.1f MB\n", tag, phase,
++                (double) vm.phys_footprint / (1024.0 * 1024.0));
++    }
++#else
++    (void) tag;
++    (void) phase;
++#endif
++}
++
++static void store_release_heap(void) {
++#ifdef __APPLE__
++    malloc_zone_pressure_relief(NULL, 0);
++#elif defined(__GLIBC__)
++    malloc_trim(0);
++#endif
++}
++
+ static void evict_all_except(ModelStore * s, const ModelKey & keep) {
+     for (auto it = s->gpu.begin(); it != s->gpu.end();) {
+         ModelKeyEq eq;
+@@ -122,8 +151,11 @@ static void evict_all_except(ModelStore * s, const ModelKey & keep) {
+             abort();
+         }
+         fprintf(stderr, "[Store] Evict %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
++        store_log_phys_mb(e.label, "before_evict");
+         s->handle_to_key.erase(e.ptr);
+         e.deleter(e.ptr);
++        store_release_heap();
++        store_log_phys_mb(e.label, "after_evict");
+         it = s->gpu.erase(it);
+     }
+ }
+@@ -175,6 +207,7 @@ void store_free(ModelStore * s) {
+         GpuEntry & e = kv.second;
+         e.deleter(e.ptr);
+     }
++    store_release_heap();
+     s->gpu.clear();
+     s->handle_to_key.clear();
+ 
+@@ -441,7 +474,11 @@ void store_release(ModelStore * s, void * handle) {
+     e.refcount--;
+     if (e.refcount == 0 && s->policy == EVICT_STRICT) {
+         fprintf(stderr, "[Store] Unload %s (%.1f MB)\n", e.label, (float) e.bytes / (1024.0f * 1024.0f));
++        const char * lbl = e.label;
++        store_log_phys_mb(lbl, "before_unload");
+         e.deleter(e.ptr);
++        store_release_heap();
++        store_log_phys_mb(lbl, "after_unload");
+         s->handle_to_key.erase(hit);
+         s->gpu.erase(gpu_it);
+     }
+diff --git a/src/pipeline-synth-ops.cpp b/src/pipeline-synth-ops.cpp
+index 58bcd10..b963671 100644
+--- a/src/pipeline-synth-ops.cpp
++++ b/src/pipeline-synth-ops.cpp
+@@ -33,7 +33,7 @@ static const char * scan_num(const char * first, const char * last, int & v) {
+ }
+ 
+ static const char * scan_num(const char * first, const char * last, float & v) {
+-#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
++#if defined(__APPLE__) || (defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000)
+     const char * p   = first;
+     bool         neg = false;
+     if (p < last && (*p == '+' || *p == '-')) {
+@@ -825,6 +825,16 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n,
+             s.num_steps, batch_n, s.use_source_context ? " (cover)" : "");
+ }
+ 
++void ace_synth_set_dit_progress_callback(AceDitProgressFn fn, void * user_data) {
++    g_dit_stream_progress_fn = fn;
++    g_dit_stream_progress_ud = user_data;
++}
++
++void ace_synth_set_vae_progress_callback(AceVaeProgressFn fn, void * user_data) {
++    g_vae_progress_fn = fn;
++    g_vae_progress_ud = user_data;
++}
++
+ int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*cancel)(void *), void * cancel_data) {
+     DiTGGML * dit = store_require_dit(ctx->store, ctx->dit_key);
+     if (!dit) {
+diff --git a/src/pipeline-synth.h b/src/pipeline-synth.h
+index 4f23161..6b61d3d 100644
+--- a/src/pipeline-synth.h
++++ b/src/pipeline-synth.h
+@@ -99,3 +99,9 @@ void ace_synth_job_free(AceSynthJob * job);
+ void ace_audio_free(AceAudio * audio);
+ 
+ void ace_synth_free(AceSynth * ctx);
++
++typedef void (*AceDitProgressFn)(int step, int total_steps, int layer, int total_layers, void * user_data);
++void ace_synth_set_dit_progress_callback(AceDitProgressFn fn, void * user_data);
++
++typedef void (*AceVaeProgressFn)(int tile, int total_tiles, void * user_data);
++void ace_synth_set_vae_progress_callback(AceVaeProgressFn fn, void * user_data);
+diff --git a/src/qwen3-enc.h b/src/qwen3-enc.h
+index 4a2694e..2862fd0 100644
+--- a/src/qwen3-enc.h
++++ b/src/qwen3-enc.h
+@@ -321,7 +321,7 @@ static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
+     BackendPair bp    = backend_init("TextEncoder");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+-    m->sched          = backend_sched_new(bp, 4096);
++    m->sched          = backend_sched_new(bp, 2048);
+     m->use_flash_attn = bp.has_gpu;
+ 
+     m->cfg = {
+@@ -379,7 +379,7 @@ static void qwen3_forward(Qwen3GGML * m, const int * token_ids, int S, float * o
+     struct ggml_init_params gp       = { ctx_size, NULL, true };
+     struct ggml_context *   ctx      = ggml_init(gp);
+ 
+-    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 4096, false);
++    struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 2048, false);
+ 
+     // Input: token IDs [S]
+     struct ggml_tensor * t_ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S);
+diff --git a/src/vae-enc.h b/src/vae-enc.h
+index c6aca77..00f16a0 100644
+--- a/src/vae-enc.h
++++ b/src/vae-enc.h
+@@ -108,7 +108,7 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
+     BackendPair bp = backend_init("VAE-Enc");
+     m->backend     = bp.backend;
+     m->cpu_backend = bp.cpu_backend;
+-    m->sched       = backend_sched_new(bp, 8192);
++    m->sched       = backend_sched_new(bp, 1536);
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE-Enc] FATAL: failed to allocate weight buffer\n");
+@@ -193,7 +193,7 @@ static int vae_enc_compute(VAEEncoder *  m,
+             free(m->graph_buf);
+         }
+ 
+-        size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(8192, false);
++        size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(1536, false);
+         m->graph_buf    = (uint8_t *) malloc(ctx_size);
+         if (!m->graph_buf) {
+             fprintf(stderr, "[VAE-Enc] FATAL: OOM allocating graph context (%zu bytes) for T=%d\n", ctx_size, T_audio);
+@@ -211,7 +211,7 @@ static int vae_enc_compute(VAEEncoder *  m,
+         ggml_set_name(m->graph_output, "enc_output");
+         ggml_set_output(m->graph_output);
+ 
+-        m->graph = ggml_new_graph_custom(ctx, 8192, false);
++        m->graph = ggml_new_graph_custom(ctx, 1536, false);
+         ggml_build_forward_expand(m->graph, m->graph_output);
+ 
+         if (!ggml_backend_sched_alloc_graph(m->sched, m->graph)) {
+diff --git a/src/vae.h b/src/vae.h
+index 6130367..e312c2c 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -18,6 +18,10 @@
+ #include <string>
+ #include <vector>
+ 
++typedef void (*VaeProgressFn)(int tile, int total_tiles, void * user_data);
++inline thread_local VaeProgressFn g_vae_progress_fn = nullptr;
++inline thread_local void *        g_vae_progress_ud = nullptr;
++
+ // Structs
+ struct VAEResUnit {
+     struct ggml_tensor *s1a, *s1b;  // snake1 exp(alpha), exp(beta) [1, C]
+@@ -217,7 +221,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+     BackendPair bp = backend_init("VAE");
+     m->backend     = bp.backend;
+     m->cpu_backend = bp.cpu_backend;
+-    m->sched       = backend_sched_new(bp, 8192);
++    m->sched       = backend_sched_new(bp, 1536);
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
+@@ -386,7 +390,7 @@ static int vae_ggml_compute(VAEGGML *     m,
+         }
+ 
+         // Graph context (generous fixed allocation)
+-        size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(8192, false);
++        size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(1536, false);
+         m->graph_buf    = (uint8_t *) malloc(ctx_size);
+         if (!m->graph_buf) {
+             fprintf(stderr, "[VAE] FATAL: OOM allocating graph context (%zu bytes) for T=%d\n", ctx_size, T_latent);
+@@ -404,7 +408,7 @@ static int vae_ggml_compute(VAEGGML *     m,
+         ggml_set_name(m->graph_output, "vae_output");
+         ggml_set_output(m->graph_output);
+ 
+-        m->graph = ggml_new_graph_custom(ctx, 8192, false);
++        m->graph = ggml_new_graph_custom(ctx, 1536, false);
+         ggml_build_forward_expand(m->graph, m->graph_output);
+ 
+         if (!ggml_backend_sched_alloc_graph(m->sched, m->graph)) {
+@@ -434,7 +438,10 @@ static int vae_ggml_compute(VAEGGML *     m,
+     }
+     ggml_backend_tensor_set(m->graph_input, m->scratch_in.data(), 0, in_size * sizeof(float));
+ 
+-    ggml_backend_sched_graph_compute(m->sched, m->graph);
++    if (ggml_backend_sched_graph_compute(m->sched, m->graph) != GGML_STATUS_SUCCESS) {
++        fprintf(stderr, "[VAE] FATAL: graph compute failed for T=%d\n", T_latent);
++        return -1;
++    }
+ 
+     return (int) m->graph_output->ne[0];
+ }
+@@ -455,6 +462,10 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
+ 
+     ggml_backend_tensor_get(m->graph_output, audio_out, 0, T_out * 2 * sizeof(float));
+ 
++    if (g_vae_progress_fn) {
++        g_vae_progress_fn(1, 1, g_vae_progress_ud);
++    }
++
+     fprintf(stderr, "[VAE] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ 48kHz)\n", T_latent, T_out,
+             (float) T_out / 48000.0f);
+     return T_out;
+@@ -555,6 +566,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+         ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + audio_write_pos,
+                                 (tile_T + trim_start) * sizeof(float), core_len * sizeof(float));
+         audio_write_pos += core_len;
++        if (g_vae_progress_fn) {
++            g_vae_progress_fn(i + 1, num_steps, g_vae_progress_ud);
++        }
+     }
+ 
+     // Compact ch1 from offset max_T_audio to offset audio_write_pos
+diff --git a/tools/ace-synth.cpp b/tools/ace-synth.cpp
+index d965b1f..0ba47ef 100644
+--- a/tools/ace-synth.cpp
++++ b/tools/ace-synth.cpp
+@@ -61,6 +61,7 @@ int main(int argc, char ** argv) {
+     std::vector<const char *> request_paths;
+     const char *              models_dir     = NULL;
+     const char *              adapters_dir   = NULL;
++    const char *              text_encoder_path = NULL;
+     const char *              src_audio_path = NULL;
+     const char *              ref_audio_path = NULL;
+     const char *              dump_dir       = NULL;
+@@ -83,6 +84,8 @@ int main(int argc, char ** argv) {
+             device = argv[++i];
+         } else if (!strcmp(argv[i], "--adapters") && i + 1 < argc) {
+             adapters_dir = argv[++i];
++        } else if (!strcmp(argv[i], "--text-encoder") && i + 1 < argc) {
++            text_encoder_path = argv[++i];
+         } else if (!strcmp(argv[i], "--src-audio") && i + 1 < argc) {
+             src_audio_path = argv[++i];
+         } else if (!strcmp(argv[i], "--ref-audio") && i + 1 < argc) {
+@@ -188,7 +191,7 @@ int main(int argc, char ** argv) {
+     }
+ 
+     // Fill params from registry lookups and CLI flags.
+-    params.text_encoder_path = registry.text_enc[0].path.c_str();
++    params.text_encoder_path = text_encoder_path ? text_encoder_path : registry.text_enc[0].path.c_str();
+     params.dit_path          = dit_entry->path.c_str();
+     params.vae_path          = vae_entry->path.c_str();
+     params.adapter_path      = adapter_entry ? adapter_entry->path.c_str() : NULL;
+diff --git a/tools/quantize.cpp b/tools/quantize.cpp
+index 94c2712..50f9362 100644
+--- a/tools/quantize.cpp
++++ b/tools/quantize.cpp
+@@ -92,7 +92,10 @@ static bool should_quantize(const char * name, int n_dims, const char * arch) {
+         return false;
+     }
+     if (strstr(arch, "text-enc") && strstr(name, "embed_tokens")) {
+-        return false;
++        const char * qte = getenv("QUANT_TEXT_EMBED");
++        if (!qte || atoi(qte) == 0) {
++            return false;
++        }
+     }
+     if (strstr(name, "silence_latent")) {
+         return false;
+@@ -116,8 +119,7 @@ static enum ggml_type pick_type(const char *         name,
+         return GGML_TYPE_COUNT;
+     }
+ 
+-    // embed_tokens in LM: use embed type
+-    if (is_embed(name) && !strstr(arch, "text-enc")) {
++    if (is_embed(name)) {
+         return (v.embed != GGML_TYPE_COUNT) ? v.embed : v.base;
+     }
+ 

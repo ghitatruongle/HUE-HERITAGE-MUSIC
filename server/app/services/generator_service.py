@@ -135,8 +135,21 @@ def _prepend_trigger_tag(prompt: str, extra: dict, instrumental: bool) -> str:
 
 
 def _resolve_cover_source(db, kind: str, extra: dict) -> tuple[str, str]:
-    if kind != "cover":
+    if kind not in ("cover", "sing_original", "sing_new_lyrics"):
         return "text2music", ""
+    uploaded_raw = str((extra or {}).get("uploaded_src_path") or "").strip()
+    if uploaded_raw:
+        try:
+            from pathlib import Path
+
+            temp_root = manager.temp_dir().resolve()
+            cand = Path(uploaded_raw).resolve()
+            if cand.is_relative_to(temp_root) and cand.is_file():
+                return "cover", str(cand)
+        except Exception:
+            pass
+        if "uploaded_src_path" in (extra or {}):
+            return "text2music", ""
     hid = str((extra or {}).get("heritage_id") or "").strip()
     if not hid:
         return "text2music", ""
@@ -194,7 +207,8 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
         extra_data = extra or {}
         lyrics_text = str(extra_data.get("lyrics") or "")
         is_inst = _is_instrumental_request(extra_data, lyrics_text)
-        folded = _fold_extra(prompt, extra_data)
+        prompt_extra = {k: v for k, v in extra_data.items() if not (is_inst and k == "vocal")}
+        folded = _fold_extra(prompt, prompt_extra)
         engine_prompt = _prepend_trigger_tag(folded, extra_data, is_inst)
         task_type, src_audio_path = _resolve_cover_source(db, kind, extra_data)
         result = ace_step_engine.generate(
@@ -244,6 +258,17 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
         db.rollback()
         crud.update_task(db, db_task_id, status="error", error=safe_err, finished=True)
     finally:
+        uploaded_raw = str((extra or {}).get("uploaded_src_path") or "").strip()
+        if uploaded_raw:
+            try:
+                from pathlib import Path
+
+                temp_root = manager.temp_dir().resolve()
+                cand = Path(uploaded_raw).resolve()
+                if cand.is_relative_to(temp_root) and cand.is_file():
+                    cand.unlink(missing_ok=True)
+            except Exception:
+                pass
         if entered:
             _GENERATION_SEMAPHORE.release()
         db.close()

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -1393,8 +1394,13 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
   Lesson? _selected;
   LessonDetail? _detail;
   bool _loading = false;
+  bool _rebuilding = false;
   int _busySection = -2;
   int _sampleRev = 0;
+  int _previewEpoch = 0;
+  int? _previewSection;
+  int? _loadingPreviewSection;
+  Uint8List? _previewBytes;
   String? _error;
   LearningStats? _stats;
 
@@ -1448,11 +1454,15 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
 
   Future<void> _openLesson(Lesson lesson) async {
     final epoch = _queryEpoch.next();
+    _previewEpoch++;
     setState(() {
       _loading = true;
       _error = null;
       _selected = lesson;
       _detail = null;
+      _previewSection = null;
+      _previewBytes = null;
+      _loadingPreviewSection = null;
     });
     try {
       final dio = context.read<ServerConfig>().api.dio;
@@ -1511,6 +1521,10 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
         _detail = detail;
         _busySection = -2;
         _sampleRev++;
+        if (_previewSection == section) {
+          _previewSection = null;
+          _previewBytes = null;
+        }
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('${strings.adminLearningUploaded} ${section + 1}')),
@@ -1546,6 +1560,10 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
         _detail = detail;
         _busySection = -2;
         _sampleRev++;
+        if (_previewSection == section) {
+          _previewSection = null;
+          _previewBytes = null;
+        }
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('${strings.adminLearningDeleted} ${section + 1}')),
@@ -1558,6 +1576,191 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
         SnackBar(content: Text(ApiClient.describe(e))),
       );
     }
+  }
+
+  Future<void> _rebuildLesson() async {
+    final lesson = _selected;
+    if (lesson == null || _rebuilding || _busySection >= 0) return;
+    final strings = context.read<LocaleProvider>().strings;
+    setState(() => _rebuilding = true);
+    try {
+      final dio = context.read<ServerConfig>().api.dio;
+      final detail = await runWithAdminReauth(
+        context,
+        () => LessonApi(dio).rebuildLesson(lesson.id),
+      );
+      if (!mounted || _selected?.id != lesson.id) return;
+      setState(() {
+        _detail = detail;
+        _previewEpoch++;
+        _previewSection = null;
+        _previewBytes = null;
+        _loadingPreviewSection = null;
+        _sampleRev++;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.adminLearningRebuildDone)),
+      );
+    } catch (e) {
+      if (!mounted || e is AdminReauthCancelled) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ApiClient.describe(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _rebuilding = false);
+    }
+  }
+
+  Future<void> _togglePreviewSection(LessonSection section) async {
+    final lesson = _selected;
+    if (lesson == null) return;
+    final pEpoch = ++_previewEpoch;
+    if (_previewSection == section.index) {
+      setState(() {
+        _previewSection = null;
+        _previewBytes = null;
+        _loadingPreviewSection = null;
+      });
+      return;
+    }
+    setState(() {
+      _loadingPreviewSection = section.index;
+      _previewSection = null;
+      _previewBytes = null;
+    });
+    try {
+      final dio = context.read<ServerConfig>().api.dio;
+      final bytes = await LessonApi(dio).fetchAdminSectionAudio(lesson.id, section.index);
+      if (!mounted || _selected?.id != lesson.id || pEpoch != _previewEpoch) return;
+      setState(() {
+        _previewSection = section.index;
+        _previewBytes = bytes;
+      });
+    } catch (e) {
+      if (!mounted || pEpoch != _previewEpoch) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ApiClient.describe(e))),
+      );
+    } finally {
+      if (mounted && pEpoch == _previewEpoch) setState(() => _loadingPreviewSection = null);
+    }
+  }
+
+  Future<void> _saveSectionsList(List<Map<String, dynamic>> payload) async {
+    final lesson = _selected;
+    if (lesson == null || _rebuilding || _busySection >= 0) return;
+    final strings = context.read<LocaleProvider>().strings;
+    setState(() => _rebuilding = true);
+    try {
+      final dio = context.read<ServerConfig>().api.dio;
+      final detail = await runWithAdminReauth(
+        context,
+        () => LessonApi(dio).updateSections(lesson.id, payload),
+      );
+      if (!mounted || _selected?.id != lesson.id) return;
+      setState(() {
+        _detail = detail;
+        _previewEpoch++;
+        _previewSection = null;
+        _previewBytes = null;
+        _loadingPreviewSection = null;
+        _sampleRev++;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.adminLearningSectionsSaved)),
+      );
+    } catch (e) {
+      if (!mounted || e is AdminReauthCancelled) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ApiClient.describe(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _rebuilding = false);
+    }
+  }
+
+  Future<void> _openEditSectionDialog({LessonSection? existing}) async {
+    final detail = _detail;
+    if (detail == null) return;
+    final strings = context.read<LocaleProvider>().strings;
+    final lastEnd = detail.sections.isNotEmpty ? detail.sections.last.end : 0.0;
+    final maxDur = detail.audioDuration > 0 ? detail.audioDuration : lastEnd + 30.0;
+    final double initStart;
+    final double initEnd;
+    if (existing != null) {
+      initStart = existing.start;
+      initEnd = existing.end;
+    } else if (lastEnd >= maxDur - 0.5) {
+      initStart = (maxDur - 5.0).clamp(0.0, maxDur);
+      initEnd = maxDur;
+    } else {
+      initStart = lastEnd;
+      initEnd = (initStart + 10.0).clamp(initStart + 0.5, maxDur);
+    }
+
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _SectionEditDialog(
+        title: existing != null
+            ? strings.adminLearningEditSectionTitle(existing.index + 1)
+            : strings.adminLearningAddSection,
+        initStart: initStart,
+        initEnd: initEnd,
+        initLyrics: existing?.lyrics ?? '',
+        maxDur: maxDur,
+        canDelete: existing != null && detail.sections.length > 1,
+        strings: strings,
+      ),
+    );
+
+    if (!mounted || result == null || _selected?.id != detail.id) return;
+    final action = result['action'];
+    if (action == 'delete' && existing != null) {
+      final list = [
+        for (final sec in detail.sections)
+          if (sec.index != existing.index)
+            {'start': sec.start, 'end': sec.end, 'lyrics': sec.lyrics},
+      ];
+      await _saveSectionsList(list);
+      return;
+    }
+    if (action == 'save') {
+      final startVal = result['start'] as double?;
+      final endVal = result['end'] as double?;
+      final lyricsVal = (result['lyrics'] as String?) ?? '';
+      if (startVal == null ||
+          endVal == null ||
+          startVal < 0 ||
+          endVal - startVal < 0.5 ||
+          endVal > maxDur + 0.05) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.adminLearningInvalidBounds)),
+        );
+        return;
+      }
+      final list = <Map<String, dynamic>>[];
+      for (final sec in detail.sections) {
+        if (existing != null && sec.index == existing.index) {
+          list.add({'start': startVal, 'end': endVal, 'lyrics': lyricsVal});
+        } else {
+          list.add({'start': sec.start, 'end': sec.end, 'lyrics': sec.lyrics});
+        }
+      }
+      if (existing == null) {
+        list.add({'start': startVal, 'end': endVal, 'lyrics': lyricsVal});
+      }
+      await _saveSectionsList(list);
+    }
+  }
+
+  String _alignmentModeLabel(LessonDetail detail, AppStrings strings) {
+    if (detail.manualAligned || detail.alignmentMode == 'manual') {
+      return strings.adminLearningModeManual;
+    }
+    if (detail.alignmentMode == 'demucs') {
+      return strings.adminLearningModeDemucs;
+    }
+    return strings.adminLearningModeDsp;
   }
 
   @override
@@ -1614,61 +1817,138 @@ class _LearningSamplesTabState extends State<LearningSamplesTab> with AutomaticK
         ),
         if (_loading && _selected != null)
           const Padding(padding: EdgeInsets.all(AppSpacing.lg), child: Center(child: CircularProgressIndicator())),
-        if (_detail != null)
+        if (_detail != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Chip(
+                avatar: HueIcon(
+                  _detail!.manualAligned ? HueIcons.edit : HueIcons.waves,
+                  size: 16,
+                  color: _detail!.manualAligned
+                      ? AppTheme.goldReadable(context)
+                      : AppTheme.emeraldReadable(context),
+                ),
+                label: Text(
+                  _detail!.audioDuration > 0
+                      ? '${_alignmentModeLabel(_detail!, strings)} · ${_detail!.audioDuration.toStringAsFixed(0)}s'
+                      : _alignmentModeLabel(_detail!, strings),
+                ),
+              ),
+              OutlinedButton.icon(
+                icon: _rebuilding
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const HueIcon(HueIcons.autoFixHigh, size: 16),
+                label: Text(_rebuilding ? strings.adminLearningRebuilding : strings.adminLearningRebuildBtn),
+                onPressed: _rebuilding || _busySection >= 0 ? null : _rebuildLesson,
+              ),
+              OutlinedButton.icon(
+                icon: const HueIcon(HueIcons.addCircle, size: 16),
+                label: Text(strings.adminLearningAddSection),
+                onPressed: _rebuilding || _busySection >= 0 ? null : () => _openEditSectionDialog(),
+              ),
+            ],
+          ),
           for (final s in _detail!.sections)
             Card(
               margin: const EdgeInsets.only(top: AppSpacing.sm),
-              child: ListTile(
-                leading: HueIcon(
-                  s.hasSample ? HueIcons.recordVoiceOver : HueIcons.micOff,
-                  color: s.hasSample ? AppTheme.emeraldReadable(context) : scheme.onSurfaceVariant,
-                ),
-                title: Text(strings.adminLearningPhrase(s.index + 1)),
-                subtitle: Text(
-                  s.hasSample ? strings.adminLearningHasSample : strings.adminLearningNoSample,
-                  style: const TextStyle(fontSize: AppFontSize.sm),
-                ),
-                isThreeLine: false,
-                trailing: _busySection == s.index
-                    ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
-                    : Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        alignment: WrapAlignment.end,
-                        children: [
-                          if (s.hasSample)
-                            IconButton(
-                              tooltip: strings.adminLearningReplace,
-                              icon: const HueIcon(HueIcons.uploadFile, size: 20),
-                              onPressed: _busySection >= 0 ? null : () => _uploadSample(s.index),
-                            )
-                          else
-                            IconButton(
-                              tooltip: strings.adminLearningUpload,
-                              icon: const HueIcon(HueIcons.uploadFile, size: 20),
-                              onPressed: _busySection >= 0 ? null : () => _uploadSample(s.index),
-                            ),
-                          if (s.hasSample)
-                            IconButton(
-                              tooltip: strings.adminLearningDelete,
-                              icon: const HueIcon(HueIcons.delete, size: 20),
-                              onPressed: _busySection >= 0 ? null : () => _deleteSample(s.index),
-                            ),
-                        ],
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.xs,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        HueIcon(
+                          s.hasSample ? HueIcons.recordVoiceOver : HueIcons.musicNote,
+                          size: 18,
+                          color: s.hasSample ? AppTheme.emeraldReadable(context) : scheme.onSurfaceVariant,
+                        ),
+                        Text(
+                          strings.adminLearningPhrase(s.index + 1),
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.md),
+                        ),
+                        Text(
+                          '${s.start.toStringAsFixed(1)}s – ${s.end.toStringAsFixed(1)}s',
+                          style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant),
+                        ),
+                        Text(
+                          s.hasSample ? '· ${strings.adminLearningHasSample}' : '',
+                          style: TextStyle(fontSize: AppFontSize.xs, color: AppTheme.emeraldReadable(context)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      s.lyrics.trim().isNotEmpty ? s.lyrics : strings.adminLearningEmptyLyrics,
+                      style: TextStyle(
+                        fontSize: AppFontSize.sm,
+                        height: 1.4,
+                        fontStyle: s.lyrics.trim().isEmpty ? FontStyle.italic : FontStyle.normal,
+                        color: s.lyrics.trim().isEmpty ? scheme.onSurfaceVariant : scheme.onSurface,
                       ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.xs,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: _loadingPreviewSection == s.index
+                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                              : HueIcon(
+                                  _previewSection == s.index ? HueIcons.stop : HueIcons.headphones,
+                                  size: 16,
+                                ),
+                          label: Text(
+                            _previewSection == s.index
+                                ? strings.adminLearningStopPreview
+                                : strings.adminLearningPreviewAudio,
+                          ),
+                          onPressed: _loadingPreviewSection != null ? null : () => _togglePreviewSection(s),
+                        ),
+                        OutlinedButton.icon(
+                          icon: const HueIcon(HueIcons.edit, size: 16),
+                          label: Text(strings.adminLearningEditSection),
+                          onPressed: _rebuilding || _busySection >= 0 ? null : () => _openEditSectionDialog(existing: s),
+                        ),
+                        OutlinedButton.icon(
+                          icon: _busySection == s.index
+                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const HueIcon(HueIcons.uploadFile, size: 16),
+                          label: Text(s.hasSample ? strings.adminLearningReplace : strings.adminLearningUpload),
+                          onPressed: _rebuilding || _busySection >= 0 ? null : () => _uploadSample(s.index),
+                        ),
+                        if (s.hasSample)
+                          OutlinedButton.icon(
+                            icon: const HueIcon(HueIcons.delete, size: 16),
+                            label: Text(strings.adminLearningDelete),
+                            onPressed: _rebuilding || _busySection >= 0 ? null : () => _deleteSample(s.index),
+                          ),
+                      ],
+                    ),
+                    if (_previewSection == s.index && _previewBytes != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: AppSpacing.sm),
+                        child: AudioPlayerBar(
+                          key: ValueKey('adm_cut_${_detail!.id}_${s.index}_$_sampleRev'),
+                          bytes: _previewBytes,
+                          autoPlay: true,
+                          compact: true,
+                          label: '${strings.adminLearningPhrase(s.index + 1)} (${s.start.toStringAsFixed(1)}s–${s.end.toStringAsFixed(1)}s)',
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
-        if (_detail != null && _detail!.sections.isNotEmpty)
-          for (final s in _detail!.sections.where((s) => s.hasSample))
-            Padding(
-              padding: const EdgeInsets.only(top: AppSpacing.sm),
-              child: AudioPlayerBar(
-                key: ValueKey('${_detail!.id}_${s.index}_$_sampleRev'),
-                url: s.sampleUrl,
-                label: strings.adminLearningPhrase(s.index + 1),
-                dio: context.read<ServerConfig>().api.dio,
-              ),
-            ),
+        ],
       ],
     );
   }
@@ -1875,5 +2155,137 @@ class _CrashTabState extends State<_CrashTab> {
       );
     }
     return list;
+  }
+}
+
+class _SectionEditDialog extends StatefulWidget {
+  final String title;
+  final double initStart;
+  final double initEnd;
+  final String initLyrics;
+  final double maxDur;
+  final bool canDelete;
+  final AppStrings strings;
+
+  const _SectionEditDialog({
+    required this.title,
+    required this.initStart,
+    required this.initEnd,
+    required this.initLyrics,
+    required this.maxDur,
+    required this.canDelete,
+    required this.strings,
+  });
+
+  @override
+  State<_SectionEditDialog> createState() => _SectionEditDialogState();
+}
+
+class _SectionEditDialogState extends State<_SectionEditDialog> {
+  late final TextEditingController _startCtrl;
+  late final TextEditingController _endCtrl;
+  late final TextEditingController _lyricsCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _startCtrl = TextEditingController(text: widget.initStart.toStringAsFixed(2));
+    _endCtrl = TextEditingController(text: widget.initEnd.toStringAsFixed(2));
+    _lyricsCtrl = TextEditingController(text: widget.initLyrics);
+  }
+
+  @override
+  void dispose() {
+    _startCtrl.dispose();
+    _endCtrl.dispose();
+    _lyricsCtrl.dispose();
+    super.dispose();
+  }
+
+  void _nudge(TextEditingController ctrl, double delta) {
+    final cur = double.tryParse(ctrl.text.trim()) ?? 0.0;
+    final cap = widget.maxDur > 0 ? widget.maxDur : 999.0;
+    final next = (cur + delta).clamp(0.0, cap);
+    setState(() => ctrl.text = next.toStringAsFixed(2));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _startCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: s.adminLearningStartSec,
+                border: const OutlineInputBorder(),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(onPressed: () => _nudge(_startCtrl, -0.5), child: const Text('-0.5s')),
+                    TextButton(onPressed: () => _nudge(_startCtrl, 0.5), child: const Text('+0.5s')),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _endCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: s.adminLearningEndSec,
+                border: const OutlineInputBorder(),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(onPressed: () => _nudge(_endCtrl, -0.5), child: const Text('-0.5s')),
+                    TextButton(onPressed: () => _nudge(_endCtrl, 0.5), child: const Text('+0.5s')),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _lyricsCtrl,
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: s.adminLearningLyricsLabel,
+                border: const OutlineInputBorder(),
+                alignLabelWithHint: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        if (widget.canDelete)
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(const {'action': 'delete'}),
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.statusReadable(context, AppStatusKind.danger),
+            ),
+            child: Text(s.adminLearningDeleteSection),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(s.adminCancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop({
+            'action': 'save',
+            'start': double.tryParse(_startCtrl.text.trim()),
+            'end': double.tryParse(_endCtrl.text.trim()),
+            'lyrics': _lyricsCtrl.text.trim(),
+          }),
+          child: Text(s.adminLearningSaveSection),
+        ),
+      ],
+    );
   }
 }

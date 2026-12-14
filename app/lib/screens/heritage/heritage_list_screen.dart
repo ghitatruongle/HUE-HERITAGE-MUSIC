@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,6 +17,7 @@ import '../../services/auth_service.dart';
 import '../../services/download_helper.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/file_saver.dart';
+import '../../services/local_ai/local_creations_store.dart';
 import '../../services/locale_provider.dart';
 import '../../core/query_epoch.dart';
 import '../../services/server_config.dart';
@@ -71,8 +73,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
 
   void _consumePendingSelection({bool openSheetOnNarrow = false}) {
     final targetId = HeritageListScreen.pendingItemId.value;
-    if (targetId == null || !mounted || _items.isEmpty) return;
-    final match = _items.where((e) => e.id == targetId).firstOrNull;
+    if (targetId == null || !mounted) return;
+    final store = LocalCreationsStore.maybeOf(context, listen: false);
+    final all = _allVisibleItems(store);
+    if (all.isEmpty) return;
+    final match = all.where((e) => e.id == targetId).firstOrNull;
     if (match == null) return;
     HeritageListScreen.pendingItemId.value = null;
     setState(() {
@@ -96,13 +101,37 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     return it.categoryBucket == _categoryFilter;
   }
 
-  List<HeritageItem> get _filteredItems => _items.where(_matchesCategory).toList();
+  List<HeritageItem> _allVisibleItems(LocalCreationsStore? store) {
+    final localItems = store?.heritageItems ?? const <HeritageItem>[];
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filteredLocal = q.isEmpty
+        ? localItems
+        : localItems.where((it) {
+            final hay = '${it.title} ${it.artist} ${it.type} ${it.lyrics} ${it.notes}'.toLowerCase();
+            return hay.contains(q);
+          });
+    final merged = <HeritageItem>[];
+    final seen = <String>{};
+    for (final it in filteredLocal) {
+      if (seen.add(it.id)) {
+        merged.add(it);
+      }
+    }
+    for (final it in _items) {
+      if (seen.add(it.id)) {
+        merged.add(it);
+      }
+    }
+    return merged;
+  }
 
   final QueryEpoch _queryEpoch = QueryEpoch();
 
   Future<void> _reload() async {
     final epoch = _queryEpoch.next();
     final prevSelectedId = _selectedItem?.id;
+    final localStore = LocalCreationsStore.maybeOf(context, listen: false);
+    unawaited(localStore?.refresh());
     setState(() {
       _loading = true;
       _hasError = false;
@@ -116,21 +145,31 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           ..clear()
           ..addAll(page.items);
         _total = page.total;
+        final all = _allVisibleItems(localStore);
         if (prevSelectedId != null) {
-          final updated = _items.where((e) => e.id == prevSelectedId).firstOrNull;
+          final updated = all.where((e) => e.id == prevSelectedId).firstOrNull;
           if (updated != null) {
             _selectedItem = updated;
             _preferYoutube = updated.hasYoutube;
           }
         }
-        if (_selectedItem == null && _items.isNotEmpty) {
-          _selectedItem = _items.first;
+        if (_selectedItem == null && all.isNotEmpty) {
+          _selectedItem = all.first;
           _preferYoutube = _selectedItem!.hasYoutube;
         }
       });
       _consumePendingSelection(openSheetOnNarrow: false);
     } catch (_) {
-      if (mounted && _queryEpoch.isCurrent(epoch)) setState(() => _hasError = true);
+      if (mounted && _queryEpoch.isCurrent(epoch)) {
+        final all = _allVisibleItems(localStore);
+        setState(() {
+          _hasError = true;
+          if (_selectedItem == null && all.isNotEmpty) {
+            _selectedItem = all.first;
+            _preferYoutube = all.first.hasYoutube;
+          }
+        });
+      }
     } finally {
       if (mounted && _queryEpoch.isCurrent(epoch)) setState(() => _loading = false);
     }
@@ -145,7 +184,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   bool _canPlayServerAudio(BuildContext context, HeritageItem item, {bool listen = true}) {
-    if (kIsWeb || !item.hasAudio) {
+    if (kIsWeb || item.isLocalCreation || !item.hasAudio) {
       return false;
     }
     return FeatureFlagsProvider.maybeOf(context, listen: listen)?.heritageAudioPublic ?? true;
@@ -302,13 +341,113 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     super.dispose();
   }
 
+  String _safeAudioFilename(String title) {
+    final cleaned = title
+        .trim()
+        .replaceAll(RegExp(r'[^\w\s-]+', unicode: true), '')
+        .replaceAll(RegExp(r'\s+'), '_');
+    final stem = cleaned.isEmpty ? 'hue_ai_music' : cleaned;
+    return '$stem.wav';
+  }
+
+  Future<void> _saveLocalAudioFile(HeritageItem item, dynamic strings) async {
+    if (kIsWeb || item.localAudioPath.isEmpty) return;
+    final src = File(item.localAudioPath);
+    if (!src.existsSync()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.taskSaveFailed)),
+        );
+      }
+      return;
+    }
+    final fileName = _safeAudioFilename(item.title);
+    try {
+      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+        final picked = await FilePicker.platform.saveFile(
+          dialogTitle: strings.saveFileDialog(fileName),
+          fileName: fileName,
+        );
+        if (picked == null || picked.isEmpty) return;
+        await src.copy(picked);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.taskSavedTo(picked))),
+          );
+        }
+        return;
+      }
+      final tempPath = '${Directory.systemTemp.path}/$fileName';
+      await src.copy(tempPath);
+      if (Platform.isAndroid || Platform.isIOS) {
+        await shareDownloadedFile(tempPath, fileName);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.taskShareDialog(fileName))),
+          );
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.taskSaveFailed)),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteLocalCreation(
+    HeritageItem item,
+    dynamic strings, {
+    VoidCallback? onDeleted,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.localCreationDeleteTitle),
+        content: Text(strings.localCreationDeleteConfirm(item.title)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.cancelBtn),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(strings.deleteBtn),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final store = LocalCreationsStore.maybeOf(context, listen: false);
+    await store?.removeCreation(item.id);
+    if (!mounted) return;
+    setState(() {
+      if (_selectedItem?.id == item.id) {
+        _selectedItem = null;
+      }
+      if (_paneItem?.id == item.id) {
+        _paneItem = null;
+      }
+    });
+    onDeleted?.call();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(strings.localCreationDeleted)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
+    final localCreations = LocalCreationsStore.maybeOf(context);
     final width = MediaQuery.of(context).size.width;
     final isMasterDetail = width >= AppBreakpoints.desktop;
     if (isMasterDetail) {
-      _autoSelectFirst();
+      _autoSelectFirst(localCreations);
       if (_selectedItem != null) {
         _paneMounted = true;
         _paneItem = _selectedItem;
@@ -324,11 +463,12 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         children: [
           _buildArchiveHeader(strings),
           _buildSearchBar(strings),
-          _buildCategoryFilterBar(strings),
+          _buildCategoryFilterBar(strings, localCreations),
           Expanded(
             child: _buildItemsFuture(
               (it, i, isSel) => _buildItemTile(it, i, strings, isMasterDetail && isSel),
               strings,
+              localCreations,
             ),
           ),
         ],
@@ -343,6 +483,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
             child: _buildMusicListeningPane(
               paneItem,
               strings,
+              localCreations: localCreations,
               pauseSignal: _panePauseSignal,
             ),
           );
@@ -466,9 +607,10 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     );
   }
 
-  Widget _buildCategoryFilterBar(dynamic strings) {
+  Widget _buildCategoryFilterBar(dynamic strings, LocalCreationsStore? localCreations) {
     final options = [
       ('all', strings.heritageFilterAll),
+      if (!kIsWeb && localCreations != null) ('ai_local', strings.heritageFilterAiCreations),
       ('cahue', strings.heritageFilterCaHue),
       ('nhanhac', strings.heritageFilterNhaNhac),
       ('khinhac', strings.heritageFilterInstrumental),
@@ -490,7 +632,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                     final nextFilter = options[i].$1;
                     setState(() {
                       _categoryFilter = nextFilter;
-                      final visible = _items.where(_matchesCategory).toList();
+                      final visible = _allVisibleItems(localCreations).where(_matchesCategory).toList();
                       if (visible.isNotEmpty &&
                           (_selectedItem == null || !visible.any((e) => e.id == _selectedItem!.id))) {
                         _selectedItem = visible.first;
@@ -510,17 +652,27 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   Widget _buildItemsFuture(
     Widget Function(HeritageItem item, int index, bool isSelected) tileBuilder,
     dynamic strings,
+    LocalCreationsStore? localCreations,
   ) {
-    if (_loading && _items.isEmpty) {
+    final all = _allVisibleItems(localCreations);
+    if (_loading && all.isEmpty) {
       return const SkeletonList(itemCount: 7, itemHeight: 68);
     }
-    if (_hasError && _items.isEmpty) {
+    if (_hasError && all.isEmpty) {
+      if (_categoryFilter == 'ai_local') {
+        return EmptyState(
+          icon: HueIcons.autoAwesome,
+          title: strings.noRecordings,
+          ctaLabel: strings.heritageFilterAll,
+          onCta: () => setState(() => _categoryFilter = 'all'),
+        );
+      }
       return ErrorPanel(message: '${strings.errorPrefix}: ${strings.loadFailGeneric}', onRetry: _reload);
     }
-    if (_items.isEmpty) {
+    if (all.isEmpty) {
       return EmptyState(icon: HueIcons.libraryMusic, title: strings.noRecordings, ctaLabel: strings.learnRetry, onCta: _reload);
     }
-    final filtered = _filteredItems;
+    final filtered = all.where(_matchesCategory).toList();
     if (filtered.isEmpty) {
       return EmptyState(
         icon: HueIcons.libraryMusic,
@@ -555,7 +707,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         return tileBuilder(it, i + 1, _selectedItem?.id == it.id);
       },
     );
-    if (_hasError) {
+    if (_hasError && _categoryFilter != 'ai_local') {
       return Column(
         children: [
           Padding(
@@ -572,11 +724,14 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     return list;
   }
 
-  void _autoSelectFirst() {
-    if (_selectedItem == null && _items.isNotEmpty) {
+  void _autoSelectFirst(LocalCreationsStore? localCreations) {
+    final all = _allVisibleItems(localCreations);
+    if (_selectedItem == null && all.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _selectedItem == null && _items.isNotEmpty) {
-          setState(() => _selectedItem = _items.first);
+        if (!mounted) return;
+        final current = _allVisibleItems(LocalCreationsStore.maybeOf(context, listen: false));
+        if (_selectedItem == null && current.isNotEmpty) {
+          setState(() => _selectedItem = current.first);
         }
       });
     }
@@ -604,13 +759,34 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         type: MaterialType.transparency,
         child: ListTile(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-        leading: YoutubeThumbnail(
-          youtubeId: it.youtubeId,
-          fallbackIndex: index,
-          selected: isSelected,
-          width: 58,
-          height: 38,
-        ),
+        leading: it.isLocalCreation
+            ? Container(
+                width: 58,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  border: Border.all(
+                    color: AppTheme.goldReadable(context).withValues(alpha: 0.5),
+                    width: 0.9,
+                  ),
+                ),
+                child: Center(
+                  child: HueIcon(
+                    HueIcons.autoAwesome,
+                    size: 20,
+                    color: AppTheme.goldReadable(context),
+                    decorative: true,
+                  ),
+                ),
+              )
+            : YoutubeThumbnail(
+                youtubeId: it.youtubeId,
+                fallbackIndex: index,
+                selected: isSelected,
+                width: 58,
+                height: 38,
+              ),
         title: Text(
           it.title,
           maxLines: 2,
@@ -661,9 +837,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           icon: HueIcon(
             isSelected
                 ? HueIcons.headphones
-                : (it.hasYoutube
-                    ? HueIcons.smartDisplay
-                    : (_canPlayServerAudio(context, it) ? HueIcons.playArrow : HueIcons.menuBook)),
+                : (it.isLocalCreation
+                    ? HueIcons.playArrow
+                    : (it.hasYoutube
+                        ? HueIcons.smartDisplay
+                        : (_canPlayServerAudio(context, it) ? HueIcons.playArrow : HueIcons.menuBook))),
             color: scheme.primary,
             size: 26,
             decorative: true,
@@ -691,14 +869,24 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => StatefulBuilder(
+      builder: (sheetNavContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) => SizedBox(
           height: MediaQuery.of(sheetContext).size.height * 0.85,
-          child: _buildMusicListeningPane(item, strings, onLocalStateChanged: () {
-            if (sheetContext.mounted) {
-              setSheetState(() {});
-            }
-          }),
+          child: _buildMusicListeningPane(
+            item,
+            strings,
+            localCreations: LocalCreationsStore.maybeOf(sheetContext),
+            onLocalStateChanged: () {
+              if (sheetContext.mounted) {
+                setSheetState(() {});
+              }
+            },
+            onLocalDeleted: () {
+              if (Navigator.of(sheetNavContext).canPop()) {
+                Navigator.of(sheetNavContext).pop();
+              }
+            },
+          ),
         ),
       ),
     );
@@ -711,10 +899,12 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     required bool showYoutube,
     required bool hasBothSources,
     required bool allowServerAudio,
+    required bool allowLocalAudio,
     required String audioUrl,
     required dynamic dio,
     ValueNotifier<bool>? pauseSignal,
     VoidCallback? onLocalStateChanged,
+    VoidCallback? onLocalDeleted,
   }) {
     return Card(
       child: Padding(
@@ -738,7 +928,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                 ),
               ],
             ),
-            if (isAdmin) ...[
+            if (isAdmin && !item.isLocalCreation) ...[
               const SizedBox(height: AppSpacing.sm),
               FilledButton.tonalIcon(
                 onPressed: () => _openAdminEditItem(item, onLocalStateChanged: onLocalStateChanged),
@@ -776,7 +966,44 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                 youtubeId: item.youtubeId,
                 title: item.title,
               )
-            else if (allowServerAudio)
+            else if (allowLocalAudio) ...[
+              AudioPlayerBar(
+                key: ValueKey('local-aud-${item.id}'),
+                filePath: item.localAudioPath,
+                label: item.title,
+                autoPlay: true,
+                pauseSignal: pauseSignal,
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () => _saveLocalAudioFile(item, strings),
+                    icon: const HueIcon(HueIcons.download, size: 16, decorative: true),
+                    label: Text(strings.taskDownloadBtn),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _confirmDeleteLocalCreation(
+                      item,
+                      strings,
+                      onDeleted: onLocalDeleted,
+                    ),
+                    icon: HueIcon(
+                      HueIcons.delete,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.error,
+                      decorative: true,
+                    ),
+                    label: Text(
+                      strings.deleteBtn,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                  ),
+                ],
+              ),
+            ] else if (allowServerAudio)
               AudioPlayerBar(
                 key: ValueKey('aud-${item.id}'),
                 url: audioUrl,
@@ -904,10 +1131,13 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   Widget _buildMusicListeningPane(
     HeritageItem initialItem,
     dynamic strings, {
+    LocalCreationsStore? localCreations,
     ValueNotifier<bool>? pauseSignal,
     VoidCallback? onLocalStateChanged,
+    VoidCallback? onLocalDeleted,
   }) {
-    final item = _items.where((e) => e.id == initialItem.id).firstOrNull ?? initialItem;
+    final all = _allVisibleItems(localCreations);
+    final item = all.where((e) => e.id == initialItem.id).firstOrNull ?? initialItem;
     final isAdmin = _isAdminViewer(context);
     final rows = item.metadataRows();
     final dio = context.read<ServerConfig>().api.dio;
@@ -915,9 +1145,10 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     final screenWidth = MediaQuery.of(context).size.width;
     final labelWidth = screenWidth > 500 ? 150.0 : 110.0;
     final horizontalPad = screenWidth < 500 ? AppSpacing.lg : AppSpacing.xxxl;
+    final allowLocalAudio = !kIsWeb && item.isLocalCreation;
     final allowServerAudio = _canPlayServerAudio(context, item);
     final hasBothSources = item.hasYoutube && allowServerAudio;
-    final showYoutube = item.hasYoutube && (_preferYoutube || !allowServerAudio);
+    final showYoutube = item.hasYoutube && (_preferYoutube || (!allowServerAudio && !allowLocalAudio));
     final hasPlain = item.lyrics.trim().isNotEmpty;
     final hasOrnament = item.lyricsWithOrnaments.trim().isNotEmpty;
     final hasDistinctOrnament = hasOrnament && item.lyricsWithOrnaments.trim() != item.lyrics.trim();
@@ -932,10 +1163,12 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       showYoutube: showYoutube,
       hasBothSources: hasBothSources,
       allowServerAudio: allowServerAudio,
+      allowLocalAudio: allowLocalAudio,
       audioUrl: audioUrl,
       dio: dio,
       pauseSignal: pauseSignal,
       onLocalStateChanged: onLocalStateChanged,
+      onLocalDeleted: onLocalDeleted,
     );
     final lyricsSection = _buildLyricsSection(
       item,

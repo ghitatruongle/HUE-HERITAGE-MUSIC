@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../models/music_task.dart';
 
 enum MusicBackendKind { remoteServer, localOnDevice }
@@ -43,6 +45,33 @@ abstract class MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+  });
+
+  Future<MusicTask> coverHeritage({
+    required String heritageId,
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
+  });
+
+  Future<MusicTask> coverAudio({
+    String? filePath,
+    Uint8List? bytes,
+    String fileName = 'cover_source.wav',
+    String heritageId = '',
+    required String style,
+    String lyrics = '',
+    String vocal = 'Nữ',
+    String tempo = 'Vừa',
+    String mood = 'Trữ tình',
+    String lora = '',
+    double strength = 0.8,
+    int duration = 60,
   });
 
   Future<MusicTask> getTask(String id);
