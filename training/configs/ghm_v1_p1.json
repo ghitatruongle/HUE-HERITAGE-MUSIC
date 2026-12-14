@@ -1,0 +1,50 @@
+{
+  "project": "GHM V1",
+  "stage": "P1",
+  "description": "Hue Heritage Instrumental Foundation (Solo Instruments + Nha Nhac + Ngu Tuyet Ensembles) with Structured Metas and Tier 2 LoKr+DoRA",
+  "base_model": "acestep-v15-base",
+  "adapter": {
+    "algo": "lokr",
+    "linear_dim": 64,
+    "linear_alpha": 128,
+    "factor": -1,
+    "weight_decompose": true,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "training": {
+    "devices": 2,
+    "precision": "16-mixed",
+    "lr": 0.008,
+    "max_epochs": 45,
+    "save_every": 5,
+    "batch_size": 1,
+    "grad_accum": 1,
+    "warmup_steps": 45,
+    "weight_decay": 0.01,
+    "max_grad_norm": 1.0,
+    "cfg_ratio": 0.15,
+    "ema_decay": 0.99,
+    "gradient_checkpointing": true,
+    "seed": 42,
+    "solo_rare_repeat": 2
+  },
+  "dsp": {
+    "sample_rate": 44100,
+    "subtype": "PCM_16",
+    "channels": 2,
+    "highpass_hz": 30.0,
+    "target_rms_db": -21.5,
+    "peak_ceiling_db": -2.0,
+    "max_group_rms_spread_db": 3.0,
+    "max_segment_duration_s": 220.0,
+    "min_segment_duration_s": 55.0
+  }
+}

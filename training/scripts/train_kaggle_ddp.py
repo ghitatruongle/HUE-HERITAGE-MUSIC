@@ -313,7 +313,7 @@ def tensor_has_leaked_context(target_latents, context_latents, atol=1e-3):
     return bool(torch.allclose(context_latents[:, :w].float(), target_latents.float(), atol=atol))
 
 
-def collect_tensor_paths(tensor_dirs, replay_dir, replay_list, max_samples):
+def collect_tensor_paths(tensor_dirs, replay_dir, replay_list, max_samples, repeat_dirs=None):
     paths = []
     seen = set()
     for d in tensor_dirs:
@@ -356,9 +356,32 @@ def collect_tensor_paths(tensor_dirs, replay_dir, replay_list, max_samples):
                 seen.add(rc)
                 paths.append(rc)
 
+    unique_paths = list(paths)
+    for spec in repeat_dirs or []:
+        text = str(spec).strip()
+        if not text:
+            continue
+        if ":" in text and text.rsplit(":", 1)[1].isdigit():
+            raw_dir, mult_str = text.rsplit(":", 1)
+            mult = max(1, int(mult_str))
+        else:
+            raw_dir, mult = text, 2
+        rroot = Path(raw_dir).resolve()
+        if not rroot.is_dir():
+            raise FileNotFoundError(f"Repeat directory not found: {rroot}")
+        rfiles = sorted(str(p.resolve()) for p in rroot.glob("*.pt"))
+        for rc in rfiles:
+            if rc not in seen:
+                seen.add(rc)
+                unique_paths.append(rc)
+                paths.extend([rc] * mult)
+            elif mult > 1:
+                paths.extend([rc] * (mult - 1))
+
     if max_samples is not None and max_samples > 0:
         paths = paths[:max_samples]
-    return paths
+        unique_paths = list(dict.fromkeys(paths))
+    return paths, unique_paths
 
 
 def verify_tensors_clean(paths):
@@ -491,6 +514,7 @@ def configure_decoder_memory(decoder):
 def parse_args():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tensor-dir", nargs="+", required=True)
+    ap.add_argument("--repeat-dir", nargs="*", default=[])
     ap.add_argument("--replay-dir", default="")
     ap.add_argument("--replay-list", default="")
     ap.add_argument("--project-root", required=True)
@@ -512,6 +536,7 @@ def parse_args():
     ap.add_argument("--linear-dim", type=int, default=64)
     ap.add_argument("--linear-alpha", type=int, default=128)
     ap.add_argument("--factor", type=int, default=-1)
+    ap.add_argument("--target-modules", default="q_proj,k_proj,v_proj,o_proj")
     ap.add_argument("--no-weight-decompose", action="store_true")
     ap.add_argument("--gradient-checkpointing", action="store_true", default=True)
     ap.add_argument("--no-gradient-checkpointing", dest="gradient_checkpointing", action="store_false")
@@ -531,15 +556,16 @@ def main():
     out_dir = os.path.abspath(args.output_dir)
     os.makedirs(out_dir, exist_ok=True)
 
-    paths = collect_tensor_paths(
+    paths, unique_paths = collect_tensor_paths(
         args.tensor_dir,
         args.replay_dir,
         args.replay_list,
         args.max_samples if args.max_samples > 0 else None,
+        repeat_dirs=args.repeat_dir,
     )
     if not paths:
         raise RuntimeError("No .pt tensor files found")
-    verify_tensors_clean(paths)
+    verify_tensors_clean(unique_paths)
 
     if torch.cuda.is_available():
         accel = "cuda"
@@ -594,12 +620,15 @@ def main():
     if args.gradient_checkpointing and hasattr(model, "decoder"):
         configure_decoder_memory(model.decoder)
 
+    target_modules = [x.strip() for x in str(args.target_modules).split(",") if x.strip()]
+    if not target_modules:
+        target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"]
     lokr_cfg = LoKRConfig(
         linear_dim=args.linear_dim,
         linear_alpha=args.linear_alpha,
         factor=args.factor,
         weight_decompose=not args.no_weight_decompose,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        target_modules=target_modules,
     )
     parent_ckpt = args.parent_checkpoint.strip() if args.parent_checkpoint else None
     module = FlowLoKRModule(
@@ -627,6 +656,8 @@ def main():
                     "devices": fabric.world_size,
                     "precision": precision,
                     "samples": len(paths),
+                    "unique_samples": len(unique_paths),
+                    "target_modules": lokr_cfg.target_modules,
                     "trainable_params": sum(p.numel() for p in trainable_params),
                     "parent_loaded": module.parent_loaded,
                     "parent_keys": f"{module.parent_keys[0]}/{module.parent_keys[1]}",
@@ -749,7 +780,14 @@ def main():
                 "grad_accum": args.grad_accum,
                 "cfg_ratio": args.cfg_ratio,
                 "ema_decay": args.ema_decay,
+                "linear_dim": lokr_cfg.linear_dim,
+                "linear_alpha": lokr_cfg.linear_alpha,
+                "factor": lokr_cfg.factor,
+                "weight_decompose": lokr_cfg.weight_decompose,
+                "target_modules": lokr_cfg.target_modules,
+                "trainable_params": sum(p.numel() for p in trainable_params),
                 "samples": len(paths),
+                "unique_samples": len(unique_paths),
                 "parent_checkpoint": parent_ckpt or "",
             },
             "history": history,
