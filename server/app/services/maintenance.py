@@ -40,11 +40,12 @@ def _cleanup_orphan_lesson_samples(db: Session) -> dict:
     root = Path(settings.storage_dir) / "heritage" / "lesson_samples"
     if not root.exists():
         return {"dirs": count, "bytes": freed}
+    known_shas = {row for (row,) in db.query(HeritageItem.sha256).all()}
     for d in root.iterdir():
         try:
             if not d.is_dir():
                 continue
-            if d.name in {row for (row,) in db.query(HeritageItem.sha256).all()}:
+            if d.name in known_shas:
                 continue
             size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
             shutil.rmtree(d, ignore_errors=True)

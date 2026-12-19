@@ -319,6 +319,16 @@ LocalAiPlugin::LocalAiPlugin(flutter::BinaryMessenger* messenger, HWND hwnd)
           result->Success(flutter::EncodableValue(true));
           return;
         }
+        if (method == "releaseCache") {
+          if (release_cache_fn_raw_) {
+            using ReleaseCacheFn = void (*)();
+            auto release_fn =
+                reinterpret_cast<ReleaseCacheFn>(release_cache_fn_raw_);
+            release_fn();
+          }
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
         result->NotImplemented();
       });
 

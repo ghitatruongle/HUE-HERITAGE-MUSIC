@@ -16,6 +16,7 @@ import 'package:hue_heritage_music/screens/heritage/heritage_list_screen.dart';
 import 'package:hue_heritage_music/screens/home/home_screen.dart';
 import 'package:hue_heritage_music/screens/transcription/transcription_screen.dart';
 import 'package:hue_heritage_music/services/auth_service.dart';
+import 'package:hue_heritage_music/services/video_resume.dart';
 import 'package:hue_heritage_music/services/feature_flags_provider.dart';
 import 'package:hue_heritage_music/services/history_service.dart';
 import 'package:hue_heritage_music/services/locale_provider.dart';
@@ -24,6 +25,7 @@ import 'package:hue_heritage_music/services/session_media.dart';
 import 'package:hue_heritage_music/services/theme_provider.dart';
 import 'package:hue_heritage_music/widgets/hue_icons.dart';
 import 'package:hue_heritage_music/widgets/maintenance_banner.dart';
+import 'package:hue_heritage_music/widgets/heritage_motif.dart';
 import 'package:hue_heritage_music/widgets/youtube_embed_player.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -77,7 +79,7 @@ void main() {
   });
 
   test('Beta3 version bump and YouTube URL extraction', () {
-    expect(AppConstants.appVersion, '0.0.6');
+    expect(AppConstants.appVersion, '0.0.7');
     expect(
       YoutubeEmbedPlayer.extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s'),
       'dQw4w9WgXcQ',
@@ -94,6 +96,23 @@ void main() {
       YoutubeEmbedPlayer.extractVideoId('https://evil.example/watch?v=dQw4w9WgXcQ'),
       '',
     );
+  });
+
+  test('Ảnh và vị trí nghe tiếp gắn với đúng video, không dùng liên kết sai', () {
+    final item = HeritageItem.fromJson({'youtube_url': 'https://youtu.be/abcdefghijk'});
+    expect(item.youtubeId, 'abcdefghijk');
+    expect(item.hasYoutube, isTrue);
+    expect(HeritageItem.fromJson({'youtube_url': 'https://example.org/abcdefghijk'}).hasYoutube, isFalse);
+    addTearDown(VideoResume.clear);
+    VideoResume.update(item.youtubeId, 13);
+    VideoResume.update('12345678901', 8);
+    expect(VideoResume.position(item.youtubeId), 13);
+    VideoResume.finish(item.youtubeId);
+    expect(VideoResume.position(item.youtubeId), 0);
+    expect(VideoResume.latest.value, '12345678901');
+    VideoResume.clear();
+    expect(VideoResume.position('12345678901'), 0);
+    expect(VideoResume.latest.value, isNull);
   });
 
   test('HeritageItem parses YouTube fields and audio availability', () {
@@ -125,6 +144,9 @@ void main() {
 
   testWidgets('Entry gate shows Login/Register/Guest and keeps invite code on Register', (tester) async {
     const s = AppStrings('vi');
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
     final server = ServerConfig();
     await server.load();
     server.api.dio.httpClientAdapter = _Beta3StubAdapter(
@@ -144,6 +166,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(LoginScreen), findsOneWidget);
+    expect(find.byType(RiverScene), findsNothing);
     expect(find.byType(HomeScreen), findsNothing);
     expect(find.text(s.authGuestBtn), findsOneWidget);
 

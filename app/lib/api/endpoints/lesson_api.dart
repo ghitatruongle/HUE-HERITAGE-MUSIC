@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:cross_file/cross_file.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../../api/api_client.dart';
 
@@ -13,7 +14,10 @@ class LessonApi {
   LessonApi(this.dio);
 
   Future<List<Lesson>> list() async {
-    final res = await dio.get('/api/lessons');
+    final res = await dio.get(
+      '/api/lessons',
+      queryParameters: kIsWeb ? const {'include_practice_clips': true} : null,
+    );
     final raw = res.data;
     final lessons = <Lesson>[];
     if (raw is List) {

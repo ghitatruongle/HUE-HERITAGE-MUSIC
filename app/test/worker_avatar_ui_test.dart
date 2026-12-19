@@ -16,11 +16,21 @@ import 'package:provider/provider.dart';
 
 class _MockAdapter implements HttpClientAdapter {
   int avatarRequests = 0;
+  bool requireRenewal = false;
 
   @override
   Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
     if (options.path.contains('/api/avatars/')) {
       avatarRequests += 1;
+      if (requireRenewal) {
+        if (options.headers['Authorization'] != 'Bearer renewed') {
+          return ResponseBody.fromString('expired', 401);
+        }
+        return ResponseBody.fromBytes(
+          base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+          200,
+        );
+      }
       return ResponseBody.fromString('not found', 404);
     }
     if (options.path.contains('/api/auth/users')) {
@@ -191,6 +201,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CircleAvatar), findsNWidgets(2));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AvatarView tải lại ảnh ngay khi đăng nhập lại sau 401', (tester) async {
+    final auth = await _prepareAuth('admin');
+    final server = ServerConfig();
+    final adapter = _MockAdapter()..requireRenewal = true;
+    server.api.dio.httpClientAdapter = adapter;
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<ServerConfig>.value(value: server),
+        ChangeNotifierProvider<AuthService>.value(value: auth),
+      ],
+      child: const MaterialApp(home: Scaffold(body: AvatarView(url: '/api/avatars/u-admin'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(CircleAvatar), findsOneWidget);
+    expect(adapter.avatarRequests, 1);
+    await auth.save(token: 'renewed', username: 'ghitatruongle', role: 'admin');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(adapter.avatarRequests, 2);
+    expect(find.byType(Image), findsOneWidget);
   });
 
   testWidgets('AvatarView cache-negative: 404 không refetch khi rebuild trong 60s', (tester) async {

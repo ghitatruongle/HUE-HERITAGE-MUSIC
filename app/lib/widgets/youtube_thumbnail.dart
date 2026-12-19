@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/theme/app_theme.dart';
+import 'heritage_motif.dart';
 import 'hue_icons.dart';
 
 class YoutubeThumbnail extends StatelessWidget {
@@ -22,6 +23,7 @@ class YoutubeThumbnail extends StatelessWidget {
   });
 
   Widget _buildFallback(BuildContext context) {
+    if (youtubeId.isNotEmpty && height >= 60) return const RiverScene();
     final scheme = Theme.of(context).colorScheme;
     return Container(
       width: width.isFinite ? width : null,
@@ -56,7 +58,8 @@ class YoutubeThumbnail extends StatelessWidget {
     if (youtubeId.isEmpty) {
       return _buildFallback(context);
     }
-    final thumbUrl = 'https://i.ytimg.com/vi/$youtubeId/mqdefault.jpg';
+    final quality = width > 320 ? 'hqdefault' : 'mqdefault';
+    final thumbUrl = 'https://i.ytimg.com/vi/$youtubeId/$quality.jpg';
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: SizedBox(
@@ -69,6 +72,8 @@ class YoutubeThumbnail extends StatelessWidget {
               thumbUrl,
               fit: BoxFit.cover,
               filterQuality: FilterQuality.medium,
+              excludeFromSemantics: true,
+              webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
               errorBuilder: (_, __, ___) => _buildFallback(context),
             ),
             Positioned(

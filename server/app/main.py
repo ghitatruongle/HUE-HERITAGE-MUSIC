@@ -62,11 +62,13 @@ COMPARE_BODY_LIMIT = _storage_manager.COMPARE_BODY_LIMIT
 class SecurityHeadersMiddleware:
     CSP = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com; "
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com "
+        "https://www.youtube.com/iframe_api https://www.youtube.com/s/player/; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob: https://i.ytimg.com; "
+        "img-src 'self' data: blob: https://i.ytimg.com https://i3.ytimg.com; "
+        "media-src 'self' blob: data:; "
         "font-src 'self' data: https://fonts.gstatic.com; "
-        "connect-src 'self' https://www.gstatic.com https://fonts.gstatic.com; "
+        "connect-src 'self' blob: https://www.gstatic.com https://fonts.gstatic.com https://i.ytimg.com https://i3.ytimg.com; "
         "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; "
         "worker-src 'self' blob:; "
         "object-src 'none'; "
@@ -360,7 +362,7 @@ def _warmup_lessons():
             db.close()
         if item is None or lesson_service.is_instrumental_item(item):
             continue
-        if lesson_service._try_cached_lesson(item) is not None:
+        if lesson_service.lyrics_only_duration(item) is not None or lesson_service._try_cached_lesson(item) is not None:
             continue
         try:
             lesson_service.get_lesson(item)
@@ -455,7 +457,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.6",
+        version="0.0.7",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -507,8 +509,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.6",
-            "stage": "0.0.6",
+            "version": "0.0.7",
+            "stage": "0.0.7",
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio

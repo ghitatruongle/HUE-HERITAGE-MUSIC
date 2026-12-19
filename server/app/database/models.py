@@ -8,6 +8,7 @@ from .session import Base
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (Index("ix_users_role_active", "role", "active"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     username: Mapped[str] = mapped_column(String(128), unique=True)
     email: Mapped[str] = mapped_column(String(256), unique=True, default="")
@@ -22,6 +23,10 @@ class User(Base):
 
 class HeritageItem(Base):
     __tablename__ = "heritage_items"
+    __table_args__ = (
+        Index("ix_heritage_visibility_created", "visibility", "created_at"),
+        Index("ix_heritage_owner", "owner_user_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     title: Mapped[str] = mapped_column(String(256))
     type: Mapped[str] = mapped_column(String(128), default="")
@@ -59,6 +64,7 @@ class HeritageItem(Base):
 
 class AudioFile(Base):
     __tablename__ = "audio_files"
+    __table_args__ = (Index("ix_audio_files_item_kind", "item_id", "kind"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     item_id: Mapped[str] = mapped_column(String(36), ForeignKey("heritage_items.id"))
     kind: Mapped[str] = mapped_column(String(32), default="original")
@@ -69,6 +75,10 @@ class AudioFile(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    __table_args__ = (
+        Index("ix_tasks_user_created", "user_id", "created_at"),
+        Index("ix_tasks_status_finished", "status", "finished_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     kind: Mapped[str] = mapped_column(String(64), default="generic")
     status: Mapped[str] = mapped_column(String(32), default="pending")
@@ -82,7 +92,10 @@ class Task(Base):
 
 class PracticeSession(Base):
     __tablename__ = "practice_sessions"
-    __table_args__ = (Index("ix_practice_user_lesson", "user_id", "lesson_id"),)
+    __table_args__ = (
+        Index("ix_practice_user_lesson", "user_id", "lesson_id"),
+        Index("ix_practice_created", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     lesson_id: Mapped[str] = mapped_column(String(64), default="")
@@ -112,6 +125,7 @@ class InviteCode(Base):
 
 class CrashReport(Base):
     __tablename__ = "crash_reports"
+    __table_args__ = (Index("ix_crash_reports_created", "created_at"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     app_version: Mapped[str] = mapped_column(String(64), default="")
@@ -123,6 +137,7 @@ class CrashReport(Base):
 
 class ArtifactOwner(Base):
     __tablename__ = "artifact_owners"
+    __table_args__ = (Index("ix_artifact_owners_user_kind", "user_id", "kind"),)
     sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     kind: Mapped[str] = mapped_column(String(32), default="")
@@ -131,6 +146,7 @@ class ArtifactOwner(Base):
 
 class ArtifactAccess(Base):
     __tablename__ = "artifact_access"
+    __table_args__ = (Index("ix_artifact_access_user", "user_id"),)
     sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(32), default="")

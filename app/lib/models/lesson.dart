@@ -9,6 +9,7 @@ class Lesson {
   final double? bpm;
   final bool hasOrnaments;
   final int sections;
+  final bool lyricsOnly;
 
   Lesson({
     required this.id,
@@ -18,6 +19,7 @@ class Lesson {
     required this.modeSystem,
     required this.hasOrnaments,
     required this.sections,
+    this.lyricsOnly = false,
     this.bpm,
   });
 
@@ -28,6 +30,7 @@ class Lesson {
         artist: j['artist']?.toString() ?? '',
         modeSystem: j['mode_system']?.toString() ?? '',
         hasOrnaments: j['has_ornaments'] == true,
+        lyricsOnly: j['lyrics_only'] == true,
         sections: int.tryParse(j['sections']?.toString() ?? '0') ?? 0,
         bpm: double.tryParse(j['bpm']?.toString() ?? ''),
       );
@@ -50,6 +53,7 @@ class LessonSection {
   final int sampleRev;
   final String sampleUrl;
   final String audioUrl;
+  final String practiceUrl;
   final List<SectionLine> lineTimes;
 
   LessonSection({
@@ -62,6 +66,7 @@ class LessonSection {
     this.sampleRev = 0,
     this.sampleUrl = '',
     this.audioUrl = '',
+    this.practiceUrl = '',
     this.lineTimes = const [],
   });
 
@@ -75,6 +80,7 @@ class LessonSection {
         sampleRev: int.tryParse(j['sample_rev']?.toString() ?? '0') ?? 0,
         sampleUrl: j['sample_url']?.toString() ?? '',
         audioUrl: j['audio_url']?.toString() ?? '',
+        practiceUrl: j['practice_url']?.toString() ?? '',
         lineTimes: _lineTimes(j['line_times']),
       );
 
@@ -94,6 +100,10 @@ class LessonSection {
 }
 
 class LessonDetail {
+  final String practiceVideoId;
+  final String referenceVideoId;
+  final String plainLyrics;
+  final String ornamentedLyrics;
   final String id;
   final String title;
   final String lyrics;
@@ -108,6 +118,10 @@ class LessonDetail {
   final String lyricsHash;
 
   LessonDetail({
+    this.practiceVideoId = '',
+    this.referenceVideoId = '',
+    this.plainLyrics = '',
+    this.ornamentedLyrics = '',
     required this.id,
     required this.title,
     required this.lyrics,
@@ -140,6 +154,10 @@ class LessonDetail {
       }
     }
     return LessonDetail(
+      practiceVideoId: j['practice_video_id']?.toString() ?? '',
+      referenceVideoId: j['reference_video_id']?.toString() ?? '',
+      plainLyrics: j['lyrics_plain']?.toString() ?? '',
+      ornamentedLyrics: j['lyrics_with_ornaments']?.toString() ?? '',
       id: j['id']?.toString() ?? '',
       title: j['title']?.toString() ?? '',
       lyrics: j['lyrics']?.toString() ?? '',

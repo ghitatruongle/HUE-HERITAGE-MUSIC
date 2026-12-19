@@ -24,7 +24,13 @@ class AuthService extends ChangeNotifier {
   );
 
   static AuthService? _instance;
-  static String? _currentToken;
+  static String? _activeToken;
+  static int _sessionRevision = 0;
+  static int get sessionRevision => _sessionRevision;
+  static set _currentToken(String? value) {
+    if (_activeToken != value) _sessionRevision++;
+    _activeToken = value;
+  }
 
   String? _token;
   String? _username;
@@ -45,7 +51,7 @@ class AuthService extends ChangeNotifier {
     _currentToken = _token;
   }
 
-  static String? get currentToken => _currentToken;
+  static String? get currentToken => _activeToken;
   static AuthService? get instance => _instance;
 
   String? get token => _token;

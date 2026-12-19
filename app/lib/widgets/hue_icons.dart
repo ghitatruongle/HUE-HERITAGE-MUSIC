@@ -18,6 +18,7 @@ class HueIcons {
   static const IconData build = Icons.build_outlined;
   static const IconData checkCircle = Icons.check_circle_outlined;
   static const IconData check = Icons.check;
+  static const IconData chevronLeft = Icons.chevron_left_outlined;
   static const IconData chevronRight = Icons.chevron_right_outlined;
   static const IconData cleaningServices = Icons.cleaning_services_outlined;
   static const IconData close = Icons.close_outlined;
@@ -123,6 +124,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.build: 'Bảo trì',
   HueIcons.checkCircle: 'Đã xác nhận',
   HueIcons.check: 'Xác nhận',
+  HueIcons.chevronLeft: 'Trước đó',
   HueIcons.chevronRight: 'Mở rộng',
   HueIcons.cleaningServices: 'Dọn dẹp',
   HueIcons.close: 'Đóng',

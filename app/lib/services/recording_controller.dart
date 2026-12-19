@@ -1,8 +1,24 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:cross_file/cross_file.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:record/record.dart';
 
-enum RecordingMode { section, scale }
+import 'audio_wav_utils.dart';
+
+Future<Uint8List> readRecordingWav(String? path) async {
+  if (path == null || path.isEmpty) throw const FormatException('empty file');
+  final raw = await XFile(path).readAsBytes();
+  if (raw.isEmpty) throw const FormatException('empty file');
+  final wav = AudioWavUtils.ensureWavBytes(raw);
+  if (wav.length <= 44) throw const FormatException('empty file');
+  if (!kIsWeb && wav.length != raw.length) await File(path).writeAsBytes(wav, flush: true);
+  return wav;
+}
+
+enum RecordingMode { section, scale, pitch }
 
 class RecordingStopResult {
   final RecordingMode mode;
@@ -61,10 +77,11 @@ class RecordingController {
     required RecordingMode mode,
     required String path,
     int sectionIndex = -1,
+    bool permissionGranted = false,
   }) async {
     if (_disposed) return false;
     final seq = ++_beginSeq;
-    if (!(await hasPermission())) {
+    if (!permissionGranted && !(await hasPermission())) {
       return false;
     }
     if (_disposed || seq != _beginSeq) {

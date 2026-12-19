@@ -122,7 +122,7 @@ class _AdminScreenState extends State<AdminScreen> with TickerProviderStateMixin
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: Text(strings.adminTitle),
+        title: Text(strings.adminTitle, style: Theme.of(context).textTheme.headlineMedium),
         automaticallyImplyLeading: false,
       ),
       body: Column(

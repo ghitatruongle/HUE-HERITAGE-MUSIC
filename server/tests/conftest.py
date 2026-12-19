@@ -24,15 +24,20 @@ os.environ["AUTH_FLOOD_IP_LIMIT"] = "5000"
 os.environ["REGISTER_IP_RATE_LIMIT"] = "5000"
 os.environ["REGISTER_FAILURE_IP_LIMIT"] = "5000"
 os.environ["HEAVY_RATE_LIMIT"] = "5000"
+os.environ.setdefault("EMAIL_VERIFY_STRICT", "false")
+os.environ.setdefault("EMAIL_VERIFY_DNS", "false")
+os.environ.setdefault("FEATURE_FLAGS_CACHE_TTL", "0")
 
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch):
     from app import rate_limit
     from app.config import settings
+    from app.services import feature_flags
 
     monkeypatch.setattr(settings, "invite_codes", "TESTINVITE", raising=False)
     rate_limit.reset()
+    feature_flags.invalidate_cache()
     yield
 
 

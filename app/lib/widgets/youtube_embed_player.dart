@@ -1,9 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'media_visibility.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+import '../core/youtube_source.dart';
+import '../services/video_resume.dart';
+import 'youtube_thumbnail.dart';
 
 import '../core/theme/app_theme.dart';
 import '../services/locale_provider.dart';
@@ -12,73 +19,36 @@ import 'youtube_embed_stub.dart'
     if (dart.library.js_interop) 'youtube_embed_web.dart';
 
 class YoutubeEmbedPlayer extends StatelessWidget {
+  final double? startSeconds;
+  final double? endSeconds;
+  final double playbackRate;
   final String youtubeUrl;
   final String youtubeId;
   final String title;
+  final int playRequest;
 
   const YoutubeEmbedPlayer({
     super.key,
     required this.youtubeUrl,
     this.youtubeId = '',
     this.title = '',
+    this.playRequest = 0,
+    this.startSeconds,
+    this.endSeconds,
+    this.playbackRate = 1,
   });
 
-  static final RegExp _idRegExp = RegExp(r'^[A-Za-z0-9_-]{11}$');
+  static String extractVideoId(String url) => YoutubeSource.extractVideoId(url);
 
-  static String extractVideoId(String url) {
-    final raw = url.trim();
-    if (raw.isEmpty) return '';
-    final normalized = (!raw.contains('://') &&
-            (raw.startsWith('youtube.com/') ||
-                raw.startsWith('www.youtube.com/') ||
-                raw.startsWith('m.youtube.com/') ||
-                raw.startsWith('music.youtube.com/') ||
-                raw.startsWith('youtu.be/')))
-        ? 'https://$raw'
-        : raw;
-    final uri = Uri.tryParse(normalized);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return '';
-    }
-    final host = uri.host.toLowerCase();
-    const hosts = {
-      'youtube.com',
-      'www.youtube.com',
-      'm.youtube.com',
-      'music.youtube.com',
-      'youtu.be',
-      'youtube-nocookie.com',
-      'www.youtube-nocookie.com',
-    };
-    if (!hosts.contains(host)) return '';
-    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
-    String candidate = '';
-    if (host == 'youtu.be') {
-      if (segs.isNotEmpty) candidate = segs.first;
-    } else if (segs.isNotEmpty && segs.first == 'watch') {
-      candidate = uri.queryParameters['v'] ?? '';
-    } else if (segs.length >= 2 &&
-        (segs.first == 'embed' ||
-            segs.first == 'shorts' ||
-            segs.first == 'live' ||
-            segs.first == 'v')) {
-      candidate = segs[1];
-    } else if (segs.isEmpty) {
-      candidate = uri.queryParameters['v'] ?? '';
-    }
-    return _idRegExp.hasMatch(candidate) ? candidate : '';
-  }
+  String get _effectiveId => YoutubeSource.resolve(youtubeId, youtubeUrl);
 
-  String get _effectiveId =>
-      youtubeId.isNotEmpty ? youtubeId : extractVideoId(youtubeUrl);
+  String get _effectiveUrl => _effectiveId.isEmpty ? '' : 'https://www.youtube.com/watch?v=$_effectiveId';
 
-  String get _effectiveUrl => _effectiveId.isNotEmpty
-      ? 'https://www.youtube.com/watch?v=$_effectiveId'
-      : youtubeUrl.trim();
+  String get _link => startSeconds == null ? _effectiveUrl : '$_effectiveUrl&t=${startSeconds!.floor()}s';
 
   Future<void> _openExternal(BuildContext context) async {
     final strings = context.read<LocaleProvider>().strings;
-    final url = _effectiveUrl;
+    final url = _link;
     if (url.isEmpty) return;
     final opened = await openExternalYoutubeUrl(url);
     if (!context.mounted) return;
@@ -91,7 +61,7 @@ class YoutubeEmbedPlayer extends StatelessWidget {
 
   Future<void> _copyLink(BuildContext context) async {
     final strings = context.read<LocaleProvider>().strings;
-    final url = _effectiveUrl;
+    final url = _link;
     if (url.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: url));
     if (!context.mounted) return;
@@ -103,71 +73,22 @@ class YoutubeEmbedPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = context.watch<LocaleProvider>().strings;
-    final scheme = Theme.of(context).colorScheme;
     final vid = _effectiveId;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (kIsWeb && vid.isNotEmpty)
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: buildYoutubeIframeView(vid),
-                ),
-              ),
-            ),
+        if (vid.isNotEmpty)
+          _VideoSurface(
+            key: ValueKey((vid, startSeconds, endSeconds, playbackRate)),
+            id: vid,
+            playRequest: playRequest,
+            startSeconds: startSeconds,
+            endSeconds: endSeconds,
+            playbackRate: playbackRate,
           )
         else
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: scheme.outline.withValues(alpha: 0.35)),
-            ),
-            child: Row(
-              children: [
-                HueIcon(
-                  HueIcons.smartDisplay,
-                  size: 32,
-                  color: AppTheme.goldReadable(context),
-                  decorative: true,
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title.isNotEmpty ? title : strings.youtubeBadgeLabel,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: AppFontSize.md,
-                        ),
-                      ),
-                      if (_effectiveUrl.isNotEmpty)
-                        Text(
-                          _effectiveUrl,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppFontSize.xs,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
+          Text(strings.youtubeUrlInvalid),
         const SizedBox(height: AppSpacing.sm),
         Wrap(
           spacing: AppSpacing.sm,
@@ -185,6 +106,199 @@ class YoutubeEmbedPlayer extends StatelessWidget {
             ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+class _VideoSurface extends StatefulWidget {
+  const _VideoSurface({super.key, required this.id, required this.playRequest, required this.startSeconds,
+    required this.endSeconds, required this.playbackRate});
+
+  final double? startSeconds;
+  final double? endSeconds;
+  final double playbackRate;
+
+  final int playRequest;
+
+  final String id;
+
+  @override
+  State<_VideoSurface> createState() => _VideoSurfaceState();
+}
+
+class _VideoSurfaceState extends State<_VideoSurface> {
+  YoutubePlayerController? _controller;
+  StreamSubscription<YoutubeVideoState>? _position;
+  StreamSubscription<YoutubePlayerValue>? _events;
+  Future<void> Function()? _closeWindow;
+  bool _busy = false;
+  bool _failed = false;
+  bool _visible = true;
+  String _channel = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _handleRequest();
+  }
+
+  @override
+  void didUpdateWidget(_VideoSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playRequest != widget.playRequest) _handleRequest();
+  }
+
+  void _handleRequest() {
+    if (widget.playRequest == 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_visible || widget.playRequest == 0) return;
+      if (_controller != null && !_failed) {
+        unawaited(_controller!.playVideo());
+      } else {
+        _release();
+        unawaited(_start());
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = MediaVisibility.of(context);
+    if (_visible && !active) {
+      _controller?.pauseVideo();
+      unawaited(_closeWindow?.call());
+      _closeWindow = null;
+    }
+    _visible = active;
+  }
+
+  Future<void> _start() async {
+    if (_busy) return;
+    final language = context.read<LocaleProvider>().strings.isVi ? 'vi' : 'en';
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux)) {
+        await _closeWindow?.call();
+        final time = widget.startSeconds == null ? '' : '&t=${widget.startSeconds!.floor()}s';
+        final close = await openVideoWindow('https://www.youtube.com/watch?v=${widget.id}$time');
+        if (!mounted || !_visible) {
+          await close();
+        } else {
+          _closeWindow = close;
+        }
+        return;
+      }
+      final origin = kIsWeb ? null : 'https://${(await PackageInfo.fromPlatform()).packageName.toLowerCase()}';
+      if (!mounted || !_visible) return;
+      final controller = YoutubePlayerController.fromVideoId(
+        videoId: widget.id,
+        autoPlay: true,
+        startSeconds: widget.startSeconds ?? VideoResume.position(widget.id).toDouble(),
+        endSeconds: widget.endSeconds,
+        params: YoutubePlayerParams(
+          origin: origin,
+          interfaceLanguage: language,
+          captionLanguage: language,
+          showFullscreenButton: true,
+          strictRelatedVideos: true,
+          videoStateUpdateInterval: 1000,
+        ),
+      );
+      _controller = controller;
+      var rateSet = false;
+      _events = controller.stream.listen((value) {
+        if (!mounted || controller != _controller) return;
+        if (!_visible && value.playerState == PlayerState.playing) unawaited(controller.pauseVideo());
+        if (widget.startSeconds == null && value.playerState == PlayerState.ended) VideoResume.finish(widget.id);
+        if (!rateSet && widget.playbackRate != 1 && value.playerState == PlayerState.playing) {
+          rateSet = true;
+          unawaited(controller.setPlaybackRate(widget.playbackRate));
+        }
+        if (_failed != value.hasError || _channel != value.metaData.author) {
+          setState(() {
+            _failed = value.hasError;
+            _channel = value.metaData.author;
+          });
+        }
+      });
+      _position = controller.videoStateStream.listen((state) {
+        if (widget.startSeconds == null && _visible && controller.value.playerState == PlayerState.playing && controller.value.metaData.videoId == widget.id) {
+          VideoResume.update(widget.id, state.position.inSeconds);
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _release() {
+    unawaited(_events?.cancel());
+    unawaited(_position?.cancel());
+    unawaited(_controller?.close());
+    _controller = null;
+    unawaited(_closeWindow?.call());
+    _closeWindow = null;
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = context.watch<LocaleProvider>().strings;
+    final controller = _controller;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (controller != null)
+          LayoutBuilder(builder: (context, bounds) => YoutubePlayer(
+            controller: controller,
+            thumbnailFormat: ThumbnailFormat.jpeg,
+            autoFullScreen: false,
+            keepAlive: true,
+            aspectRatio: (bounds.maxWidth / 200).clamp(1.0, 16 / 9),
+          ))
+        else
+          InkWell(
+            onTap: _busy ? null : _start,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: YoutubeThumbnail(youtubeId: widget.id, width: double.infinity, height: double.infinity),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _start,
+                  icon: const HueIcon(HueIcons.playArrow, decorative: true),
+                  label: Text(widget.startSeconds == null && VideoResume.position(widget.id) > 0 ? strings.resumeVideo : strings.viewVideo),
+                ),
+              ],
+            ),
+          ),
+        if (_channel.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.sm),
+            child: Text('YouTube · $_channel', style: Theme.of(context).textTheme.bodyLarge),
+          ),
+        if (_failed) ...[
+          Text(strings.videoUnavailable),
+          TextButton(onPressed: () {
+            _release();
+            unawaited(_start());
+          }, child: Text(strings.learnRetry)),
+        ],
       ],
     );
   }

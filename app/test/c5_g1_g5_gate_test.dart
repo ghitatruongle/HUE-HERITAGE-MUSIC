@@ -490,6 +490,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('About opens from Learn and listen on desktop and mobile and keeps the selected topic', (tester) async {
+    const s = AppStrings('vi');
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.reset);
+    final server = await _serverWithNavMocks();
+    await tester.pumpWidget(_wrapHome(server: server, auth: AuthService()));
+    await tester.pumpAndSettle();
+    final side = find.descendant(of: find.byType(ListView), matching: find.text(s.navAbout));
+    expect(side, findsOneWidget);
+    expect(tester.getTopLeft(side).dy, greaterThan(tester.getTopLeft(find.text('HỌC VÀ NGHE')).dy));
+    expect(tester.getTopLeft(side).dy, lessThan(tester.getTopLeft(find.text(s.navGroupSystem.toUpperCase())).dy));
+    await tester.tap(side);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(s.navInstruments));
+    await tester.pumpAndSettle();
+    expect(find.text('Đàn nguyệt'), findsOneWidget);
+    tester.view.physicalSize = const Size(414, 896);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(s.navHome));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(HueIcons.gridView));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final mobile = find.descendant(of: sheet, matching: find.text(s.navAbout));
+    expect(mobile, findsOneWidget);
+    expect(tester.getTopLeft(mobile).dy, greaterThan(tester.getTopLeft(find.text('HỌC VÀ NGHE')).dy));
+    expect(tester.getTopLeft(mobile).dy, lessThan(tester.getTopLeft(find.descendant(of: sheet, matching: find.text(s.navHeritage))).dy));
+    await tester.tap(mobile);
+    await tester.pumpAndSettle();
+    expect(find.text('Đàn nguyệt'), findsOneWidget);
+    await tester.tap(find.text(s.aboutArtisans));
+    await tester.pumpAndSettle();
+    expect(find.text('Thanh Hương'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('C5 G2: back from mobile More bottom sheet and Settings dialog keeps underlying screen intact', (tester) async {
     const s = AppStrings('vi');
     tester.view.devicePixelRatio = 1.0;
@@ -804,6 +841,39 @@ void main() {
     expect(PracticeResume.lessonId.value, isNull);
     expect(find.text('ActiveTabQuery'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Học tiếp dừng tải khi danh mục trống', (tester) async {
+    final server = await _serverWithNavMocks();
+    int requests = 0;
+    server.api.dio.httpClientAdapter = _NavMockAdapter((o) async {
+      if (o.path.endsWith('/lessons') && ++requests >= 3) PracticeResume.clear();
+      return ResponseBody.fromString('[]', 200, headers: _jsonHeaders);
+    });
+    PracticeResume.lessonId.value = 'unavailable';
+    addTearDown(PracticeResume.clear);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ServerConfig>.value(value: server),
+          ChangeNotifierProvider<ThemeProvider>.value(value: ThemeProvider()),
+          ChangeNotifierProvider<HistoryService>.value(value: HistoryService()),
+          ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
+          ChangeNotifierProvider<AuthService>.value(value: AuthService()),
+          ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const Scaffold(body: LessonPracticeView()),
+        ),
+      ),
+    );
+    for (var i = 0; i < 32; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests, 1);
+    expect(PracticeResume.lessonId.value, isNull);
+    expect(find.text(const AppStrings('vi').practiceLessonGone), findsOneWidget);
   });
 
   testWidgets('C5-3: LessonPracticeView ignores scale resume ID and retries load on pending lesson after initial failure', (tester) async {

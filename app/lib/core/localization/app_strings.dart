@@ -5,6 +5,28 @@ class AppStrings {
 
   bool get isVi => languageCode == 'vi';
 
+  String get shortArchive => isVi ? 'Di sản' : 'Archive';
+  String get shortPractice => isVi ? 'Học hát' : 'Sing';
+  String get shortCreate => isVi ? 'Sáng tạo' : 'Create';
+  String get shortMore => isVi ? 'Thêm' : 'More';
+  String get viewVideo => isVi ? 'Xem video' : 'Watch video';
+  String get viewDetails => isVi ? 'Xem tư liệu' : 'View details';
+  String get resumeVideo => isVi ? 'Xem tiếp' : 'Resume';
+  String get videoUnavailable => isVi ? 'Không thể phát tại đây. Hãy thử lại hoặc mở trên YouTube.' : 'Playback unavailable here. Retry or open on YouTube.';
+  String get lyricsOnlyLabel => isVi ? 'Chỉ đọc lời' : 'Lyrics only';
+  String get recordingReadFailed => isVi
+      ? 'Không đọc được bản thu vừa rồi. Hãy thu lại và thử một lần nữa.'
+      : 'Could not read the recording. Please record again.';
+  String get signInForLessonDownload => isVi
+      ? 'Đăng nhập để tải câu mẫu và luyện hát ngoại tuyến.'
+      : 'Sign in to download reference phrases for offline practice.';
+  String get practiceTextOnly => isVi
+      ? 'Bài này chưa có câu mẫu để luyện và chấm điểm. Bạn có thể đọc lời bên dưới.'
+      : 'Practice and scoring are unavailable until this song has reference phrases. You can read the lyrics below.';
+  String get allLyrics => isVi ? 'Lời cả bài' : 'Full lyrics';
+  String get noLyricsYet => isVi ? 'Chưa có lời cho đoạn này' : 'No lyrics for this section yet';
+  String get instrumentalOnly => isVi ? 'Bản nhạc không lời' : 'Instrumental';
+  String get practiceContinue => isVi ? 'Học tiếp' : 'Continue practicing';
   String get navHome => isVi ? 'Trang chủ' : 'Home';
   String get navHeritage => isVi ? 'Kho di sản' : 'Heritage Archive';
   String get navLearning => isVi ? 'Học hát Ca Huế' : 'Singing Practice';
@@ -25,9 +47,21 @@ class AppStrings {
 
   String get navCreation => isVi ? 'Sáng tạo cùng Ca Huế' : 'Hue Heritage Studio';
   String get navRestoration => isVi ? 'Phục dựng' : 'Restoration';
+  String get navAbout => isVi ? 'Giới thiệu' : 'About';
+  String get navInfo => isVi ? 'Thông tin' : 'Info';
   String get navMore => isVi ? 'Danh mục' : 'More';
 
-  String get navGroupListen => isVi ? 'Nghe & Học' : 'Listen & Learn';
+  String get aboutTraditions => isVi ? 'Các loại hình âm nhạc truyền thống' : 'Traditional music forms';
+  String get aboutArtisans => isVi ? 'Nghệ nhân' : 'Artisans';
+  String get aboutOverview => isVi ? 'Loại hình âm nhạc, nhạc cụ và nghệ nhân' : 'Music forms, instruments and artisans';
+  String get aboutRecordings => isVi ? 'Bản nhạc tiêu biểu' : 'Selected recordings';
+  String get aboutBack => isVi ? 'Quay lại danh sách' : 'Back to list';
+  String get aboutSourceError => isVi ? 'Không mở được nguồn tham khảo.' : 'Could not open this reference.';
+  String get aboutPrevCard => isVi ? 'Thẻ trước' : 'Previous card';
+  String get aboutNextCard => isVi ? 'Thẻ tiếp theo' : 'Next card';
+  String get aboutClose => isVi ? 'Đóng' : 'Close';
+
+  String get navGroupListen => isVi ? 'Học và nghe' : 'Learn and listen';
   String get navGroupCreate => isVi ? 'Sáng tạo' : 'Create';
   String get navGroupSystem => isVi ? 'Hệ thống' : 'System';
   String get navGroupAdmin => isVi ? 'Quản trị' : 'Admin';
@@ -127,6 +161,20 @@ class AppStrings {
   String get clearSelectedFile => isVi ? 'Xóa tệp đã chọn' : 'Remove selected file';
   String get practiceNoLessons => isVi ? 'Chưa có bài học nào. Hãy nạp dữ liệu di sản trên máy chủ (bài có file âm thanh sẽ thành bài học).' : 'No lessons yet. Load heritage data on the server (any item with audio becomes a lesson).';
   String get practicePickLesson => isVi ? 'Chọn bài học' : 'Choose lesson';
+  String get practiceVideo => isVi ? 'Nghe câu này trên YouTube' : 'Play phrase on YouTube';
+  String get practiceOtherVideo => isVi ? 'Xem bản khác trên YouTube' : 'Watch another performance on YouTube';
+  String get practiceDifferentRecording => isVi
+      ? 'Bản YouTube khác bản dùng để chấm. Bạn có thể nghe tham khảo, thời gian và lời có thể khác.'
+      : 'This video is a different performance. Its timing and lyrics may differ from the scored recording.';
+  String get practiceWebUnavailable => isVi
+      ? 'Câu này chưa có bản thu được phép phát trên web.'
+      : 'No recording of this phrase is available for web playback.';
+  String get practiceNoRecording => isVi
+      ? 'Chưa có bản hát phù hợp để phát câu này.'
+      : 'No matching recording is available for this phrase.';
+  String get practiceNativeLogin => isVi
+      ? 'Đăng nhập trên ứng dụng để nghe đúng bản thu từng câu.'
+      : 'Sign in on the installed app to hear the original phrase.';
   String get practiceListenLoop => isVi ? 'Nghe mẫu (lặp)' : 'Listen (loop)';
   String get practiceStopSample => isVi ? 'Dừng mẫu' : 'Stop sample';
   String get practiceRecord => isVi ? 'Thu câu này' : 'Record this phrase';
@@ -536,8 +584,8 @@ class AppStrings {
         _ => code,
       };
   String get localAiPlatformSupportNotice => isVi
-      ? 'Bản 0.0.6 hỗ trợ tạo nhạc Local trên macOS Apple Silicon (M1+), iOS (iPhone 11+), Windows/Linux 64-bit (RAM >= 8 GB) và Android 10+ 64-bit (RAM >= 6 GB). Thiết bị khác vui lòng dùng Chế độ API.'
-      : 'v0.0.6 supports on-device Local AI on Apple Silicon Macs (M1+), iOS (iPhone 11+), 64-bit Windows/Linux (>= 8 GB RAM), and 64-bit Android 10+ (>= 6 GB RAM). Other devices please use API Mode.';
+      ? 'Hỗ trợ tạo nhạc Local trên macOS Apple Silicon (M1+), iOS (iPhone 11+), Windows/Linux 64-bit (RAM >= 8 GB) và Android 10+ 64-bit (RAM >= 6 GB). Thiết bị khác vui lòng dùng Chế độ API.'
+      : 'Supports on-device Local AI on Apple Silicon Macs (M1+), iOS (iPhone 11+), 64-bit Windows/Linux (>= 8 GB RAM), and 64-bit Android 10+ (>= 6 GB RAM). Other devices please use API Mode.';
   String get localAiDeleteBundleTitle => isVi ? 'Xóa gói mô hình' : 'Delete model bundle';
   String localAiDeleteBundleConfirm(String name) => isVi
       ? 'Xóa "$name" khỏi bộ nhớ máy? Các thành phần dùng chung bởi gói khác sẽ được giữ lại.'
@@ -1154,7 +1202,7 @@ class AppStrings {
   String get youtubeBadgeLabel => 'YouTube';
   String get youtubeWaitingBadge => isVi ? 'Chờ link YouTube' : 'Pending YouTube';
   String get lyricsTabPlain => isVi ? 'Lời bài hát' : 'Standard Lyrics';
-  String get lyricsTabOrnament => isVi ? 'Lời luyến láy (GHM V1 Preview)' : 'Ornamented Lyrics (GHM V1 Preview)';
+  String get lyricsTabOrnament => isVi ? 'Lời luyến láy' : 'Ornamented lyrics';
   String get youtubeTypeLabel => isVi ? 'Thể loại' : 'Category';
   String get youtubeDefaultType => 'Ca Huế';
   String get youtubePresetCaHue => 'Ca Huế';
@@ -1192,7 +1240,7 @@ class AppStrings {
   String get localCreationDeleted => isVi ? 'Đã xóa bản nhạc khỏi Thư viện.' : 'Removed track from Library.';
   String get lyricsFontDecrease => isVi ? 'Thu nhỏ chữ' : 'Smaller text';
   String get lyricsFontIncrease => isVi ? 'Phóng to chữ' : 'Larger text';
-  String get homeFeaturedTitle => isVi ? 'Khám phá nổi bật từ Kho di sản' : 'Featured Heritage Works';
+  String get homeFeaturedTitle => isVi ? 'Nghe thêm' : 'Featured Heritage Works';
   String get homeFeaturedViewAll => isVi ? 'Xem tất cả' : 'View all';
   String homeGreeting(String name) => isVi ? 'Xin chào, $name' : 'Hello, $name';
   String get homeLoginPromptBtn => isVi ? 'Đăng nhập' : 'Sign in';
@@ -1269,4 +1317,48 @@ class AppStrings {
   String get creationSourceDownloadFailed => isVi
       ? 'Chưa tải được file âm thanh gốc từ server (có thể bài chưa có audio hoặc server chưa cập nhật).'
       : 'Could not download source audio from server (track may have no audio or server needs update).';
+
+  String get infoSubtitle => isVi
+      ? 'Tổng quan, mục đích và các chức năng chính'
+      : 'Overview, mission, and core features';
+  String get infoOverviewHeading => isVi ? 'Về dự án' : 'About the project';
+  String get infoOverviewBody => isVi
+      ? 'Nền tảng số bảo tồn, học tập và sáng tạo âm nhạc truyền thống Huế — từ Nhã nhạc cung đình, Ca Huế thính phòng đến dân ca và nhạc cụ cổ truyền.'
+      : 'A digital platform to preserve, learn, and create traditional Hue music — from Royal Court Music and Ca Hue chamber works to folk songs and heritage instruments.';
+  String infoVersionBadge(String version) => isVi ? 'Phiên bản $version' : 'Version $version';
+
+  String get infoPurposeHeading => isVi ? 'Mục đích dự án' : 'Mission & purpose';
+  String get infoPurposePreserveTitle => isVi ? 'Bảo tồn nguyên bản' : 'Preserve authentically';
+  String get infoPurposePreserveDesc => isVi
+      ? 'Lưu giữ bản thu gốc, lời ca và tư liệu của các nghệ nhân Huế.'
+      : 'Archive original recordings, lyrics, and documentation from Hue artisans.';
+  String get infoPurposeLearnTitle => isVi ? 'Hỗ trợ học tập & nghiên cứu' : 'Support learning & research';
+  String get infoPurposeLearnDesc => isVi
+      ? 'Giúp người nghe tiếp cận thang âm, cao độ, nhạc cụ và luyện hát theo từng câu.'
+      : 'Make scales, pitch contours, instruments, and phrase-by-phrase singing accessible.';
+  String get infoPurposeCreateTitle => isVi ? 'Tiếp nối & sáng tạo' : 'Inspire new creation';
+  String get infoPurposeCreateDesc => isVi
+      ? 'Ứng dụng AI giữ đúng bản sắc Huế để phối khí, cover và phục dựng âm thanh.'
+      : 'Apply Hue-aware AI for arrangement, covers, and audio restoration.';
+
+  String get infoFeaturesHeading => isVi ? 'Chức năng chính' : 'Core features';
+  String get infoFeatureAboutDesc => isVi
+      ? 'Tìm hiểu 6 loại hình âm nhạc, nhạc cụ và nghệ nhân tiêu biểu.'
+      : 'Explore 6 traditional music forms, instruments, and artisans.';
+  String get infoFeatureHeritageDesc => isVi
+      ? 'Nghe, xem video nguồn gốc và tra cứu kho bản thu nguyên bản.'
+      : 'Listen, watch original videos, and search authentic archive recordings.';
+  String get infoFeatureLearningDesc => isVi
+      ? 'Luyện hát từng câu, chấm điểm cao độ và tải bài học ngoại tuyến.'
+      : 'Practice phrase by phrase with pitch scoring and offline lesson downloads.';
+  String get infoFeatureAnalysisTitle => isVi ? 'Phân tích F0 & Ký âm' : 'Pitch Analysis & Notation';
+  String get infoFeatureAnalysisDesc => isVi
+      ? 'Đo đường cao độ F0, nhận diện nhạc cụ và chuyển audio sang MIDI / MusicXML.'
+      : 'Inspect F0 pitch curves, detect instruments, and transcribe audio to MIDI / MusicXML.';
+  String get infoFeatureCreationDesc => isVi
+      ? 'Sáng tác lời mới và Cover mang âm hưởng Huế trên máy chủ hoặc trực tiếp trên máy.'
+      : 'Compose new lyrics and Hue-styled covers via server or on-device Local AI.';
+  String get infoFeatureRestorationDesc => isVi
+      ? 'Khử nhiễu, làm sạch và cải thiện chất lượng các bản thu âm cũ.'
+      : 'Denoise, clean, and restore archival recordings.';
 }

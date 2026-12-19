@@ -24,12 +24,15 @@ class OfflineLessonStore {
         'bpm': l.bpm,
         'has_ornaments': l.hasOrnaments,
         'sections': l.sections,
+        'lyrics_only': l.lyricsOnly,
       };
 
   Map<String, dynamic> _detailToJson(LessonDetail d) => {
         'id': d.id,
         'title': d.title,
         'lyrics': d.lyrics,
+        'lyrics_plain': d.plainLyrics,
+        'lyrics_with_ornaments': d.ornamentedLyrics,
         'mode_system': d.modeSystem,
         'bpm': d.bpm,
         'alignment_mode': d.alignmentMode,

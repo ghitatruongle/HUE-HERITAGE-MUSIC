@@ -272,3 +272,64 @@ class ImperialTabBar extends StatelessWidget implements PreferredSizeWidget {
     );
   }
 }
+
+class RiverScene extends StatelessWidget {
+  const RiverScene({super.key});
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(AppRadius.sm),
+    child: const RepaintBoundary(child: CustomPaint(painter: _RiverPainter(), size: Size.infinite)),
+  );
+}
+
+class _RiverPainter extends CustomPainter {
+  const _RiverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 400, size.height / 225);
+    final paint = Paint();
+    void rect(double x, double y, double w, double h, int color) =>
+        canvas.drawRect(Rect.fromLTWH(x, y, w, h), paint..color = Color(color));
+    void shape(Path path, int color) => canvas.drawPath(path, paint..color = Color(color));
+    rect(0, 0, 400, 225, 0xfff3e2c6);
+    canvas.drawCircle(const Offset(154, 77), 35, paint..color = const Color(0xffd17450));
+    shape(Path()..moveTo(0, 64)..lineTo(161, 117)..lineTo(225, 69)..lineTo(293, 97)..lineTo(400, 52)..lineTo(400, 160)..lineTo(0, 160), 0xffb5b49f);
+    shape(Path()..moveTo(0, 104)..quadraticBezierTo(58, 70, 115, 117)..quadraticBezierTo(171, 150, 228, 110)..lineTo(400, 64)..lineTo(400, 160)..lineTo(0, 160), 0xff77958a);
+    shape(Path()..moveTo(0, 103)..lineTo(171, 145)..quadraticBezierTo(245, 111, 400, 109)..lineTo(400, 160)..lineTo(0, 160), 0xff4b7069);
+    rect(0, 146, 400, 79, 0xffadc1b2);
+    for (var i = 0; i < 66; i++) {
+      rect((i * 113 % 399).toDouble(), 147 + (i * 31 % 77).toDouble(), 4 + (i * 7 % 37).toDouble(), 1, i.isEven ? 0x76fff1cf : 0x44396058);
+    }
+    const ink = 0xff273f39;
+    for (var i = 0; i < 7; i++) {
+      final y = 41.0 + i * 12;
+      final w = 9.0 + i;
+      rect(292 - w, y, w * 2, 13, 0xffb06c42);
+      rect(288, y, 5, 12, ink);
+      rect(294, y, 3, 12, 0xffefbb77);
+      shape(Path()..moveTo(284 - w, y - 2)..lineTo(292, y - 6)..lineTo(300 + w, y - 2)..lineTo(296 + w, y + 3)..lineTo(288 - w, y + 3), ink);
+    }
+    rect(291, 27, 2, 12, ink);
+    shape(Path()..moveTo(216, 152)..lineTo(292, 121)..lineTo(400, 102)..lineTo(400, 164), 0xff274c43);
+    for (var i = 0; i < 25; i++) {
+      final x = 318.0 + i * 4;
+      final y = 126 - i * 2.1 - (i * 11 % 19);
+      rect(x, y, 2, 42, ink);
+      canvas.drawCircle(Offset(x, y), 9 + (i % 6).toDouble(), paint..color = Color(i.isEven ? 0xff31564b : 0xff406554));
+    }
+    shape(Path()..moveTo(285, 124)..lineTo(297, 124)..lineTo(272, 154)..lineTo(245, 152), 0xffd5a569);
+    shape(Path()..moveTo(86, 185)..quadraticBezierTo(138, 191, 185, 185)..lineTo(171, 193)..lineTo(98, 193), ink);
+    shape(Path()..moveTo(101, 186)..lineTo(108, 173)..lineTo(143, 173)..lineTo(152, 186), 0xff915137);
+    for (final x in [109.0, 121.0, 133.0]) {
+      rect(x, 177, 9, 9, ink);
+    }
+    rect(160, 176, 6, 11, ink);
+    shape(Path()..moveTo(154, 176)..lineTo(162, 169)..lineTo(171, 176), 0xfff0c17e);
+    canvas.drawLine(const Offset(161, 178), const Offset(182, 199), paint..color = const Color(ink)..strokeWidth = 1.6);
+  }
+
+  @override
+  bool shouldRepaint(_RiverPainter oldDelegate) => false;
+}

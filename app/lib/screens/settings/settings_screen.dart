@@ -109,6 +109,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListView(
       padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
+        Row(children: [
+          AppLogo(size: 42, borderRadius: 12, iconSize: 30, iconColor: scheme.primary),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(child: Text(strings.settingsTitle, style: Theme.of(context).textTheme.headlineMedium)),
+        ]),
+        const SizedBox(height: AppSpacing.xl),
         if (auth.isLoggedIn) ...[
           _sectionLabel(context, strings.accountAvatarTitle),
           _buildAccountCard(context, strings, auth),
@@ -122,14 +128,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    HueIcon(HueIcons.language, size: 20, color: scheme.primary),
-                    const SizedBox(width: 8),
-                    Text(strings.languageTitle, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                const SizedBox(height: 12),
                 SegmentedButton<String>(
                   segments: [
                     ButtonSegment(
@@ -161,14 +159,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    HueIcon(HueIcons.brightness, size: 20, color: scheme.primary),
-                    const SizedBox(width: 8),
-                    Text(strings.themeModeTitle, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                const SizedBox(height: 12),
                 SegmentedButton<ThemeMode>(
                   segments: [
                     ButtonSegment(
@@ -222,10 +212,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Center(
-                  child: AppLogo(size: 80, borderRadius: 18, iconSize: 60, iconColor: scheme.primary),
-                ),
-                const SizedBox(height: 14),
                 Row(
                   children: [
                     HueIcon(HueIcons.info, size: 20, color: scheme.primary),
@@ -941,7 +927,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       padding: const EdgeInsets.fromLTRB(AppSpacing.xs, 0, AppSpacing.xs, AppSpacing.sm),
       child: Text(
         text,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
               color: Theme.of(context).colorScheme.primary,
               fontWeight: FontWeight.w700,
             ),

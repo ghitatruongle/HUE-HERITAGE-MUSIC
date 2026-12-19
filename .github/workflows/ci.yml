@@ -122,7 +122,7 @@ jobs:
     needs: [flutter, server]
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake libgtk-3-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config libmpv-dev libvulkan-dev spirv-headers
+      - run: sudo apt-get update && sudo apt-get install -y cmake libgtk-3-dev libwebkit2gtk-4.1-dev ninja-build libblkid-dev liblzma-dev libstdc++-12-dev pkg-config libmpv-dev libvulkan-dev spirv-headers
       - uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0

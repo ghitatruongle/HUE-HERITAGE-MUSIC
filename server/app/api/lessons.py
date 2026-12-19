@@ -1,6 +1,7 @@
 from typing import List, Optional
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import secrets
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 
-from ..config import settings
+from ..config import SERVER_DIR, settings
 from ..database.session import acquire_write_slot, get_db
 from ..database import crud
 from ..services import compare_service, feature_flags, heritage_service, lesson_service, scale_service, user_inflight
@@ -23,6 +24,52 @@ from .auth import require_user, resolve_bearer_user, require_admin, require_admi
 
 router = APIRouter(prefix="/lessons", tags=["lessons"])
 MAX_BYTES = manager.MAX_ANALYSIS_BYTES
+PRACTICE_CLIPS = (SERVER_DIR / ".env").resolve().with_name("practice_clips.json")
+
+
+def _clip_catalog(*, lesson_only=False):
+    path = PRACTICE_CLIPS.with_name("lesson_only_clips.json") if lesson_only else PRACTICE_CLIPS
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        return catalog if isinstance(catalog, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _approved_clips(item):
+    if lesson_service.is_instrumental_item(item):
+        return {}
+    clips = _clip_catalog(lesson_only=item.visibility != "public").get(item.id)
+    return clips if isinstance(clips, dict) else {}
+
+
+def _shared_lesson(item):
+    approved = _approved_clips(item)
+    if not approved:
+        return None
+    lesson = lesson_service._try_cached_lesson(item)
+    if not lesson or {str(s["index"]) for s in lesson["sections"]} != set(approved):
+        return None
+    return lesson
+
+
+@router.get("/{lesson_id}/sections/{section}/practice.wav")
+def practice_clip(lesson_id: str, section: int, db: Session = Depends(get_db)):
+    item = crud.get_item(db, lesson_id)
+    expected = _approved_clips(item).get(str(section)) if item else None
+    if not expected:
+        raise HTTPException(status_code=404, detail="practice clip unavailable")
+    lesson = lesson_service._try_cached_lesson(item)
+    if not lesson or not any(s["index"] == section for s in lesson["sections"]):
+        raise HTTPException(status_code=404, detail="practice clip unavailable")
+    path = lesson_service.lessons_dir() / (item.sha256 or item.id) / f"{section:02d}.wav"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise HTTPException(status_code=404, detail="practice clip unavailable")
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise HTTPException(status_code=404, detail="practice clip unavailable")
+    return Response(data, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
 
 
 def _lesson_audio_guard(request: Request, item, db: Session):
@@ -190,14 +237,26 @@ def delete_lesson_sample(lesson_id: str, section: int, admin_id: str = Depends(r
 
 
 @router.get("")
-def list_lessons(request: Request, db: Session = Depends(get_db)):
+def list_lessons(request: Request, db: Session = Depends(get_db), include_practice_clips: bool = False):
     viewer = resolve_bearer_user(request, db)
     items = crud.get_creation_tunes(db, viewer=viewer)
     lessons = [s for s in (lesson_service.lesson_summary(it) for it in items) if s is not None]
     if not lessons:
         items = crud.list_items(db, limit=100, viewer=viewer)
         lessons = [s for s in (lesson_service.lesson_summary(it) for it in items) if s is not None]
-    return lessons
+    if include_practice_clips:
+        listed = {entry["id"] for entry in lessons}
+        for lesson_id in _clip_catalog(lesson_only=True):
+            if lesson_id in listed:
+                continue
+            item = crud.get_item(db, lesson_id)
+            if not item or not _shared_lesson(item):
+                continue
+            summary = lesson_service.lesson_summary(item)
+            if summary:
+                summary["artist"] = ""
+                lessons.append(summary)
+    return sorted(lessons, key=lambda entry: entry.get("lyrics_only", False))
 
 
 @router.get("/scales")
@@ -323,9 +382,10 @@ class SectionEditItem(BaseModel):
 
 class UpdateSectionsRequest(BaseModel):
     sections: List[SectionEditItem]
+    practice_video_id: Optional[str] = None
 
 
-def _enrich_lesson_detail(lesson: dict, item, db: Session) -> dict:
+def _enrich_lesson_detail(lesson: dict, item, db: Session, *, admin_playback: bool = False) -> dict:
     lesson_id = item.id
     lyrics_text = "\n".join(lesson_service.clean_lyric_lines(item.lyrics_with_ornaments or item.lyrics or ""))
     sha = item.sha256 or item.id
@@ -334,12 +394,19 @@ def _enrich_lesson_detail(lesson: dict, item, db: Session) -> dict:
     c_f0 = contour.get("f0", [])
     public_audio = feature_flags.is_heritage_audio_public(db)
     has_audio = heritage_service.has_local_audio(item)
+    approved = _approved_clips(item)
     for s in lesson.get("sections", []):
         sample_path = manager.lesson_sample_path(sha, s["index"])
         has_sample = sample_path.exists()
         s["has_sample"] = has_sample
         s["sample_rev"] = int(sample_path.stat().st_mtime_ns) if has_sample else 0
         s["sample_url"] = f"/api/lessons/{lesson_id}/sections/{s['index']}/sample.wav" if has_sample else ""
+        s["practice_url"] = (
+            f"/api/lessons/{lesson_id}/sections/{s['index']}/practice.wav"
+            if not has_sample and str(s["index"]) in approved else ""
+        )
+        if admin_playback and has_audio and not has_sample and not s["practice_url"]:
+            s["practice_url"] = f"/api/lessons/{lesson_id}/sections/{s['index']}/admin-audio.wav"
         s["audio_url"] = (
             s["sample_url"]
             if has_sample
@@ -353,6 +420,9 @@ def _enrich_lesson_detail(lesson: dict, item, db: Session) -> dict:
     lesson.update(
         {
             "lyrics": lyrics_text,
+            "reference_video_id": heritage_service.extract_youtube_id(getattr(item, "youtube_url", "") or ""),
+            "lyrics_plain": (item.lyrics or "").strip(),
+            "lyrics_with_ornaments": (item.lyrics_with_ornaments or "").strip(),
             "mode_system": item.mode_system,
             "bpm": item.bpm,
             "verse_structure": item.verse_structure,
@@ -369,13 +439,41 @@ def _enrich_lesson_detail(lesson: dict, item, db: Session) -> dict:
 def lesson_detail(request: Request, lesson_id: str, db: Session = Depends(get_db)):
     viewer = resolve_bearer_user(request, db)
     item = crud.get_item(db, lesson_id)
-    if not item or not crud.can_view_item(item, viewer):
+    if not item:
         raise HTTPException(status_code=404, detail="lesson not found")
-    try:
-        lesson = lesson_service.get_lesson(item)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return _enrich_lesson_detail(lesson, item, db)
+    if not crud.can_view_item(item, viewer):
+        lesson = _shared_lesson(item)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="lesson not found")
+        sections = [
+            {
+                **{key: s[key] for key in ("index", "start", "end", "duration", "lyrics", "line_times") if key in s},
+                "practice_url": f"/api/lessons/{lesson_id}/sections/{s['index']}/practice.wav",
+            }
+            for s in lesson["sections"]
+        ]
+        return {
+            "id": lesson_id, "title": item.title, "sections": sections,
+            "lyrics": "\n".join(s.get("lyrics", "") for s in sections),
+            "contour": lesson.get("contour", {}), "mode_system": item.mode_system,
+            "bpm": item.bpm, "alignment_mode": lesson.get("alignment_mode"),
+            "audio_duration": lesson.get("audio_duration"),
+        }
+    duration = lesson_service.lyrics_only_duration(item)
+    if duration is None:
+        try:
+            lesson = lesson_service.get_lesson(item)
+        except ValueError as e:
+            if str(e) != "audio too short for lesson":
+                raise HTTPException(status_code=400, detail=str(e))
+            duration = 0.0
+    if duration is not None:
+        lesson = {
+            "id": item.id, "title": item.title, "sections": [], "lyrics_only": True,
+            "alignment_mode": "lyrics_only", "audio_duration": duration,
+            "contour": {"times": [], "f0": []},
+        }
+    return _enrich_lesson_detail(lesson, item, db, admin_playback=crud.is_admin_user(viewer))
 
 
 @router.put("/{lesson_id}/sections")
@@ -389,12 +487,17 @@ async def update_lesson_sections(
     item = crud.get_item(db, lesson_id)
     if not item:
         raise HTTPException(status_code=404, detail="lesson not found")
+    video_id = req.practice_video_id
+    if video_id and not heritage_service.YOUTUBE_ID_RE.fullmatch(video_id):
+        raise HTTPException(status_code=400, detail="invalid practice video")
     raw_sections = [{"start": s.start, "end": s.end, "lyrics": s.lyrics} for s in req.sections]
     def _save():
         worker_item = _load_item(lesson_id)
         if not worker_item:
             return None
-        return lesson_service.save_manual_sections(worker_item, raw_sections)
+        if video_id is None:
+            return lesson_service.save_manual_sections(worker_item, raw_sections)
+        return lesson_service.save_manual_sections(worker_item, raw_sections, practice_video_id=video_id)
 
     try:
         lesson = await asyncio.to_thread(_save)
@@ -441,7 +544,7 @@ async def rebuild_lesson_sections(
     return _enrich_lesson_detail(lesson, item, db)
 
 
-def _load_practice_item(lesson_id: str, user_id: Optional[str]):
+def _load_practice_item(lesson_id: str, user_id: Optional[str], section: int):
     from ..database.session import SessionLocal
     from ..database import crud as _crud
 
@@ -449,8 +552,11 @@ def _load_practice_item(lesson_id: str, user_id: Optional[str]):
     try:
         item = _crud.get_item(db, lesson_id)
         viewer = _crud.get_user_by_id(db, user_id) if user_id else None
-        if not item or not _crud.can_view_item(item, viewer):
+        if not item:
             return None
+        if not _crud.can_view_item(item, viewer):
+            if str(section) not in _approved_clips(item) or not _shared_lesson(item):
+                return None
         return item
     finally:
         db.close()
@@ -495,7 +601,7 @@ async def practice_section(
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(require_user),
 ):
-    item = await asyncio.to_thread(_load_practice_item, lesson_id, user_id)
+    item = await asyncio.to_thread(_load_practice_item, lesson_id, user_id, section)
     if not item:
         raise HTTPException(status_code=404, detail="lesson not found")
     if manager.content_length_exceeds(request, MAX_BYTES):

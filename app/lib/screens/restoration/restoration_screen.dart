@@ -475,7 +475,7 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
               children: [
                 Text(
                   strings.restorationLabTitle,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.lg),
+                  style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 const SizedBox(height: 4),
                 Text(

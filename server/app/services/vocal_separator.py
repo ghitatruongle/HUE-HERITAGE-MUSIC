@@ -168,6 +168,11 @@ def separate_vocals_16k(
             if sources is not None:
                 del sources
             del wav, ref
+            if device != "cpu":
+                try:
+                    model.to("cpu")
+                except Exception:
+                    pass
             gc.collect()
             if device == "mps":
                 try:

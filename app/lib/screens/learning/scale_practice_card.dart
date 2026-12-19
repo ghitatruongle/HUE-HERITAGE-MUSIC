@@ -15,6 +15,7 @@ import '../../widgets/audio_player_bar.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/error_panel.dart';
 import '../../widgets/hue_icons.dart';
+import '../../widgets/media_visibility.dart';
 import '../../widgets/result_card.dart';
 import 'lesson_practice_view.dart';
 
@@ -82,6 +83,8 @@ class ScalePracticeCard extends StatelessWidget {
     final strings = context.watch<LocaleProvider>().strings;
     final dio = context.read<ServerConfig>().api.dio;
     final scale = selected;
+    final capturing = recording || arming;
+    final locked = capturing || busy;
     final scheme = Theme.of(context).colorScheme;
     return Card(
       margin: EdgeInsets.zero,
@@ -105,7 +108,7 @@ class ScalePracticeCard extends StatelessWidget {
                 for (final s in scales)
                   DropdownMenuItem(value: s, child: Text(s.name)),
               ],
-              onChanged: onChanged,
+              onChanged: locked ? null : onChanged,
             ),
             if (scale != null) ...[
               const SizedBox(height: 8),
@@ -130,7 +133,7 @@ class ScalePracticeCard extends StatelessWidget {
                           for (final v in const [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6])
                             DropdownMenuItem(value: v, child: Text(strings.practiceTransposeValue(v.toString()), style: const TextStyle(fontSize: AppFontSize.sm))),
                         ],
-                        onChanged: (v) {
+                        onChanged: locked ? null : (v) {
                           if (v != null) onTransposeChanged(v);
                         },
                       ),
@@ -148,19 +151,25 @@ class ScalePracticeCard extends StatelessWidget {
                     style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
                   ),
                 ),
-              if (scaleReferenceBytes != null)
-                AudioPlayerBar(
-                  bytes: scaleReferenceBytes,
-                  label: strings.practiceScaleSample,
-                  key: ValueKey('local_${scale.id}_$transpose'),
-                )
-              else
-                AudioPlayerBar(
-                  url: LessonApi(dio).scaleReferenceUrl(scale.id, transpose: transpose),
-                  label: strings.practiceScaleSample,
-                  dio: dio,
-                  key: ValueKey('${scale.id}_$transpose'),
+              MediaVisibility(
+                active: MediaVisibility.of(context) && !capturing,
+                child: ExcludeFocus(
+                  excluding: capturing,
+                  child: IgnorePointer(
+                    ignoring: capturing,
+                    child: Opacity(
+                      opacity: capturing ? 0.45 : 1,
+                      child: AudioPlayerBar(
+                        bytes: scaleReferenceBytes,
+                        url: scaleReferenceBytes == null ? LessonApi(dio).scaleReferenceUrl(scale.id, transpose: transpose) : null,
+                        label: strings.practiceScaleSample,
+                        dio: scaleReferenceBytes == null ? dio : null,
+                        key: ValueKey((scale.id, transpose, scaleReferenceBytes != null)),
+                      ),
+                    ),
+                  ),
                 ),
+              ),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -171,7 +180,7 @@ class ScalePracticeCard extends StatelessWidget {
                       valueListenable: countInLeft!,
                       builder: (context, countLeft, _) {
                         final counting = countLeft > 0;
-                        final blocked = !recording && (arming || counting);
+                        final blocked = !recording && (arming || counting || busy);
                         return FilledButton.icon(
                           icon: HueIcon(recording ? HueIcons.stop : HueIcons.mic, size: 16),
                           label: Text(
@@ -197,7 +206,7 @@ class ScalePracticeCard extends StatelessWidget {
                         backgroundColor: recording ? scheme.error : null,
                         foregroundColor: recording ? scheme.onError : null,
                       ),
-                      onPressed: (!recording && arming) ? null : onToggleRecord,
+                      onPressed: (!recording && (arming || busy)) ? null : onToggleRecord,
                     ),
                   CommonButton(
                     label: strings.practiceScaleGrade,

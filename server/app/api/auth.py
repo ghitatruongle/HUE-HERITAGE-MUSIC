@@ -22,10 +22,10 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database.session import acquire_write_slot, get_db, SessionLocal, write_slot
 from ..database import crud
-from .. import rate_limit
 from .. import rate_limit, security_log
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 from ..services import user_inflight
+from ..services.email_validator import EmailValidationError, validate_real_email
 
 logger = logging.getLogger(__name__)
 
@@ -112,8 +112,14 @@ def _client_ip(request: Request) -> str:
 def _attempts_exceeded(key: str) -> bool:
     now = time.time()
     with _auth_failures_lock:
-        stamps = [t for t in _auth_failures.get(key, []) if now - t < AUTH_FAILURE_WINDOW]
-        _auth_failures[key] = stamps
+        raw = _auth_failures.get(key)
+        if not raw:
+            return False
+        stamps = [t for t in raw if now - t < AUTH_FAILURE_WINDOW]
+        if stamps:
+            _auth_failures[key] = stamps
+        else:
+            _auth_failures.pop(key, None)
         return len(stamps) >= AUTH_FAILURE_LIMIT
 
 
@@ -129,20 +135,28 @@ def _record_failure(key: str) -> None:
 
 
 def _identifier_exceeded(identifier: str) -> bool:
-    """Chống brute force cùng 1 tài khoản từ NHIỀU IP khác nhau."""
     now = time.time()
     with _auth_failures_lock:
-        stamps = [t for t in _identifier_failures.get(identifier, []) if now - t < AUTH_FAILURE_WINDOW]
-        _identifier_failures[identifier] = stamps
+        raw = _identifier_failures.get(identifier)
+        if not raw:
+            return False
+        stamps = [t for t in raw if now - t < AUTH_FAILURE_WINDOW]
+        if stamps:
+            _identifier_failures[identifier] = stamps
+        else:
+            _identifier_failures.pop(identifier, None)
         return len(stamps) >= _IDENTIFIER_FAILURE_LIMIT
 
 
 def _record_identifier_failure(identifier: str) -> None:
+    now = time.time()
     with _auth_failures_lock:
         if len(_identifier_failures) > 20000:
-            for k in [k for k, v in _identifier_failures.items() if not v or time.time() - v[-1] > AUTH_FAILURE_WINDOW]:
+            for k in [k for k, v in _identifier_failures.items() if not v or now - v[-1] > AUTH_FAILURE_WINDOW]:
                 _identifier_failures.pop(k, None)
-        _identifier_failures.setdefault(identifier, []).append(time.time())
+        stamps = [t for t in _identifier_failures.get(identifier, []) if now - t < AUTH_FAILURE_WINDOW]
+        stamps.append(now)
+        _identifier_failures[identifier] = stamps
 
 
 def _clear_failures(key: str) -> None:
@@ -153,8 +167,14 @@ def _clear_failures(key: str) -> None:
 def _ip_failures_exceeded(store: dict, key: str, limit: int) -> bool:
     now = time.time()
     with _auth_failures_lock:
-        stamps = [t for t in store.get(key, []) if now - t < AUTH_FAILURE_WINDOW]
-        store[key] = stamps
+        raw = store.get(key)
+        if not raw:
+            return False
+        stamps = [t for t in raw if now - t < AUTH_FAILURE_WINDOW]
+        if stamps:
+            store[key] = stamps
+        else:
+            store.pop(key, None)
         return len(stamps) >= limit
 
 
@@ -164,7 +184,9 @@ def _record_ip_failure(store: dict, key: str) -> None:
         if len(store) > 20000:
             for k in [k for k, v in store.items() if not v or now - v[-1] > AUTH_FAILURE_WINDOW]:
                 store.pop(k, None)
-        store.setdefault(key, []).append(now)
+        stamps = [t for t in store.get(key, []) if now - t < AUTH_FAILURE_WINDOW]
+        stamps.append(now)
+        store[key] = stamps
 
 
 def get_valid_invite_codes(db=None) -> List[str]:
@@ -410,7 +432,7 @@ def _role_of(user) -> str:
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 
 
-def _validate_registration(db: Session, u: str, e: str, p: str, c: str) -> None:
+def _validate_registration_input(u: str, e: str, p: str) -> str:
     if not u or len(u) < 3 or len(u) > 32:
         raise HTTPException(status_code=400, detail="username must be 3-32 characters")
     if not USERNAME_RE.fullmatch(u):
@@ -422,13 +444,19 @@ def _validate_registration(db: Session, u: str, e: str, p: str, c: str) -> None:
         raise HTTPException(status_code=400, detail="username conflicts with the admin truong account")
     if u.lower().replace(".", "").replace("_", "") == admin_lower and u.lower() != admin_lower:
         raise HTTPException(status_code=400, detail="username impersonates the admin truong account")
-    if not EMAIL_RE.fullmatch(e):
-        raise HTTPException(status_code=400, detail="invalid email address")
+    try:
+        normalized_email = validate_real_email(e)
+    except EmailValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.detail)
     if not _user_password_ok(p):
         raise HTTPException(
             status_code=400,
             detail="password must be at least 8 characters and contain letters and digits",
         )
+    return normalized_email
+
+
+def _validate_registration_db(db: Session, u: str, e: str, c: str) -> None:
     if c not in get_valid_invite_codes(db):
         raise HTTPException(status_code=400, detail="invalid invitation code")
     if crud.get_user(db, u):
@@ -458,6 +486,14 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
         security_log.security_event("register_rate_limited", ip=_client_ip(request), username=u)
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
 
+    try:
+        e = _validate_registration_input(u, e, p)
+    except HTTPException as exc:
+        _record_failure(key)
+        _record_ip_failure(_register_ip_failures, fail_key)
+        security_log.security_event("register_failed", ip=_client_ip(request), username=u, detail=exc.detail)
+        raise
+
     pw_hash = ""
     try:
         pw_hash = hash_password(p)
@@ -466,7 +502,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
 
     with _invite_lock:
         try:
-            _validate_registration(db, u, e, p, c)
+            _validate_registration_db(db, u, e, c)
         except HTTPException as exc:
             _record_failure(key)
             _record_ip_failure(_register_ip_failures, fail_key)
@@ -1001,8 +1037,11 @@ def admin_create_user(req: AdminCreateUserRequest, admin_id: str = Depends(requi
     if role == "worker":
         _ensure_worker_capacity(db)
     e = req.email.strip().lower()
-    if e and not EMAIL_RE.fullmatch(e):
-        raise HTTPException(status_code=400, detail="invalid email address")
+    if e:
+        try:
+            e = validate_real_email(e)
+        except EmailValidationError as exc:
+            raise HTTPException(status_code=400, detail=exc.detail)
     generated = not req.password.strip()
     p = req.password.strip() or _generate_temp_password(12)
     if not _user_password_ok(p):

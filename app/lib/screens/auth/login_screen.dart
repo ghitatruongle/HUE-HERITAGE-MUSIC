@@ -17,7 +17,6 @@ import '../../widgets/app_logo.dart';
 import '../../widgets/avatar_view.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/error_panel.dart';
-import '../../widgets/heritage_motif.dart';
 import '../../widgets/hue_icons.dart';
 import '../../widgets/server_onboarding_dialog.dart';
 
@@ -165,7 +164,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       setState(() => _error = strings.authErrUsernameShort);
       return;
     }
-    if (!RegExp(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$').hasMatch(email)) {
+    if (!RegExp(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$').hasMatch(email) ||
+        email.contains('..') ||
+        email.startsWith('.') ||
+        email.contains('.@') ||
+        email.contains('@.')) {
       setState(() => _error = strings.authErrEmail);
       return;
     }
@@ -240,85 +243,20 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   Widget _buildBrandHeroCard(BuildContext context, AppStrings strings) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: AppSpacing.lg),
-      decoration: BoxDecoration(
-        gradient: AppTheme.brandGradientOf(context),
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        boxShadow: AppElevation.card(Theme.of(context).brightness),
-      ),
-      child: HeritageMotif(
-        color: Colors.white,
-        opacity: 0.05,
-        radius: 12,
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          child: Row(
-            children: [
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.14),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
-                ),
-                child: const Center(
-                  child: AppLogo(size: 52, iconSize: 28, iconColor: Colors.white),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.lg),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.28),
-                        borderRadius: BorderRadius.circular(AppRadius.sm),
-                        border: Border.all(color: AppTheme.gradientAccentGold.withValues(alpha: 0.5)),
-                      ),
-                      child: Text(
-                        strings.authEntryBadge,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppTheme.gradientAccentGold,
-                          fontSize: AppFontSize.xs,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      strings.appTitle,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: AppFontSize.headline,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: AppTheme.displayFontFamily,
-                        height: 1.2,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      widget.entryGate ? strings.authEntrySubtitle : strings.appSubtitle,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
-                        fontSize: AppFontSize.sm,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const AppLogo(size: 48),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(child: Text(strings.appTitle, style: theme.textTheme.headlineMedium)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          Text(widget.entryGate ? strings.authEntrySubtitle : strings.appSubtitle, style: theme.textTheme.bodyMedium),
+        ],
       ),
     );
   }

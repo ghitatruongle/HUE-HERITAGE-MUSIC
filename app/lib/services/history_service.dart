@@ -10,6 +10,7 @@ class HistoryEntry {
   final String status;
   final DateTime at;
   final double? score;
+  final int? sectionIndex;
   final String detail;
   final String localFilePath;
 
@@ -20,6 +21,7 @@ class HistoryEntry {
     required this.status,
     required this.at,
     this.score,
+    this.sectionIndex,
     this.detail = '',
     this.localFilePath = '',
   });
@@ -31,6 +33,7 @@ class HistoryEntry {
         'status': status,
         'at': at.toIso8601String(),
         if (score != null) 'score': score,
+        if (sectionIndex != null) 'sectionIndex': sectionIndex,
         'detail': detail,
         if (localFilePath.isNotEmpty) 'localFilePath': localFilePath,
       };
@@ -42,6 +45,7 @@ class HistoryEntry {
         status: j['status']?.toString() ?? '',
         at: DateTime.tryParse(j['at']?.toString() ?? '') ?? DateTime.now(),
         score: double.tryParse(j['score']?.toString() ?? ''),
+        sectionIndex: int.tryParse(j['sectionIndex']?.toString() ?? ''),
         detail: j['detail']?.toString() ?? '',
         localFilePath: j['localFilePath']?.toString() ?? '',
       );
@@ -98,6 +102,7 @@ class HistoryService extends ChangeNotifier {
         status: status,
         at: _entries[idx].at,
         score: _entries[idx].score,
+        sectionIndex: _entries[idx].sectionIndex,
         detail: _entries[idx].detail,
         localFilePath: (localFilePath != null && localFilePath.isNotEmpty)
             ? localFilePath

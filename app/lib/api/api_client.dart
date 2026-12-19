@@ -83,6 +83,11 @@ class ApiClient {
     'username or email already exists': 'Tên tài khoản hoặc email đã tồn tại.',
     'invalid invitation code': 'Mã mời không hợp lệ, đã hết lượt hoặc đã hết hạn.',
     'invalid email address': 'Địa chỉ email không hợp lệ.',
+    'disposable email domain is not allowed': 'Không chấp nhận email tạm/rác — hãy dùng địa chỉ email thật của bạn.',
+    'reserved email domain is not allowed': 'Tên miền email giả hoặc nội bộ không hợp lệ — hãy dùng email thật.',
+    'email domain looks mistyped': 'Tên miền email có vẻ bị gõ sai chính tả (ví dụ gmail.com, icloud.com) — hãy kiểm tra lại.',
+    'email domain cannot receive mail': 'Tên miền email không tồn tại máy chủ nhận thư — hãy dùng địa chỉ email thật.',
+    'email domain verification failed': 'Không xác minh được tên miền email lúc này — hãy kiểm tra lại email hoặc thử lại sau.',
     'username must be 3-32 characters': 'Tên tài khoản phải dài từ 3 đến 32 ký tự.',
     'username may only contain letters, digits, dot, underscore, hyphen':
         'Tên tài khoản chỉ được chứa chữ, số, dấu chấm, gạch dưới và gạch ngang.',

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import io
 import math
 import wave
@@ -28,7 +30,10 @@ def _tone_wav(freqs, sr=16000, tone_len=2.0, gap=1.0):
     return buf.getvalue()
 
 
-def test_lesson_section_audio_url_for_web_and_copyright_gate(monkeypatch):
+def test_lesson_section_audio_url_for_web_and_copyright_gate(monkeypatch, tmp_path):
+    from app.api import lessons
+    approved = tmp_path / "practice_clips.json"
+    monkeypatch.setattr(lessons, "PRACTICE_CLIPS", approved)
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", "test-secret-" + "0" * 40, raising=False)
     client = TestClient(create_app())
@@ -85,6 +90,21 @@ def test_lesson_section_audio_url_for_web_and_copyright_gate(monkeypatch):
         )
         assert native_lesson_wav.status_code == 200
         assert native_lesson_wav.content[:4] == b"RIFF"
+        clip_url = f"/api/lessons/{lid}/sections/0/practice.wav"
+        assert client.get(clip_url).status_code == 404
+        digest = hashlib.sha256(native_lesson_wav.content).hexdigest()
+        approved.write_text(json.dumps({lid: {"0": digest}}))
+        assert client.get(f"/api/lessons/{lid}").json()["sections"][0]["practice_url"] == clip_url
+        with monkeypatch.context() as auth:
+            auth.setattr(settings, "auth_required", True)
+            clip = client.get(clip_url)
+            assert clip.status_code == 200
+            assert clip.content == native_lesson_wav.content
+            assert "no-store" in clip.headers["cache-control"]
+            assert client.get(f"/api/lessons/{lid}/sections/1/practice.wav").status_code == 404
+        approved.write_text(json.dumps({lid: {"0": "0" * 64}}))
+        assert client.get(clip_url).status_code == 404
+
         assert "no-store" in native_lesson_wav.headers.get("cache-control", "")
 
         native_heritage_src = client.get(
@@ -279,7 +299,9 @@ def test_local_source_respects_admin_only_visibility_and_sing_original_uses_cove
         db2.close()
 
 
-def test_clean_lyrics_filters_stage_notes_and_vocal_demucs_rebuild_and_manual_edit(monkeypatch):
+def test_clean_lyrics_filters_stage_notes_and_vocal_demucs_rebuild_and_manual_edit(monkeypatch, tmp_path):
+    from app.api import lessons
+    monkeypatch.setattr(lessons, "PRACTICE_CLIPS", tmp_path / "practice_clips.json")
     import numpy as np
     from app.database.models import AudioFile, HeritageItem, User
     from app.database.session import init_db
@@ -396,7 +418,38 @@ def test_clean_lyrics_filters_stage_notes_and_vocal_demucs_rebuild_and_manual_ed
         assert man_body["sections"][0]["end"] == 6.5
         assert man_body["sections"][0]["lyrics"] == "Chỉnh câu một"
 
-        adm_wav = client.get(f"/api/lessons/{lid}/sections/0/admin-audio.wav", headers=ah)
+        admin_detail = client.get(f"/api/lessons/{lid}", headers=ah).json()
+        admin_url = admin_detail["sections"][0]["practice_url"]
+        assert admin_url == f"/api/lessons/{lid}/sections/0/admin-audio.wav"
+        assert client.get(f"/api/lessons/{lid}", headers=uh).json()["sections"][0]["practice_url"] == ""
+        assert client.get(admin_url).status_code == 401
+        assert client.patch(f"/api/heritage/{lid}", json={"visibility": "admin_only"}, headers=ah).status_code == 200
+        assert client.get(f"/api/lessons/{lid}", headers=uh).status_code == 404
+        assert client.get(f"/api/lessons/{lid}").status_code == 404
+        private = client.get(f"/api/lessons/{lid}", headers=ah).json()
+        assert private["sections"][0]["practice_url"] == admin_url
+        assert client.get(admin_url, headers=uh).status_code == 403
+        adm_wav = client.get(admin_url, headers=ah)
+        clips = {
+            str(row["index"]): hashlib.sha256(client.get(row["practice_url"], headers=ah).content).hexdigest()
+            for row in private["sections"]
+        }
+        (tmp_path / "lesson_only_clips.json").write_text(json.dumps({lid: clips}))
+        assert lid not in {entry["id"] for entry in client.get("/api/lessons").json()}
+        assert lid in {entry["id"] for entry in client.get("/api/lessons?include_practice_clips=true").json()}
+        shared = client.get(f"/api/lessons/{lid}").json()
+        assert "reference_video_id" not in shared
+        assert client.get(shared["sections"][0]["practice_url"]).content == adm_wav.content
+        assert client.get(f"/api/heritage/{lid}").status_code == 404
+        assert client.get(admin_url, headers=uh).status_code == 403
+        assert client.get(f"/api/lessons/{lid}/sections/99/practice.wav").status_code == 404
+        result = client.post(
+            f"/api/lessons/{lid}/practice?section=0&speed=1.0",
+            files={"file": ("u.wav", _tone_wav([220.0]), "audio/wav")},
+            headers=uh,
+        )
+        assert result.status_code == 200
+        assert client.patch(f"/api/heritage/{lid}", json={"visibility": "public"}, headers=ah).status_code == 200
         assert adm_wav.status_code == 200
         assert adm_wav.content[:4] == b"RIFF"
 

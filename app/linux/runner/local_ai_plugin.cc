@@ -650,6 +650,14 @@ void OnMethodCall(FlMethodChannel* channel,
     fl_method_call_respond_success(method_call, res, nullptr);
     return;
   }
+  if (g_strcmp0(method, "releaseCache") == 0) {
+    if (state->release_cache_fn) {
+      state->release_cache_fn();
+    }
+    g_autoptr(FlValue) res = fl_value_new_bool(TRUE);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
   fl_method_call_respond_not_implemented(method_call, nullptr);
 }
 

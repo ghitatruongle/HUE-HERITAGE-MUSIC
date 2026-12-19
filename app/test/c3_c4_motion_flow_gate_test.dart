@@ -30,6 +30,7 @@ import 'package:hue_heritage_music/screens/learning/lesson_practice_view.dart';
 import 'package:hue_heritage_music/screens/learning/scale_practice_card.dart';
 import 'package:hue_heritage_music/screens/restoration/restoration_screen.dart';
 import 'package:hue_heritage_music/screens/transcription/transcription_screen.dart';
+import 'package:hue_heritage_music/services/recording_controller.dart';
 import 'package:hue_heritage_music/services/auth_service.dart';
 import 'package:hue_heritage_music/services/history_service.dart';
 import 'package:hue_heritage_music/services/locale_provider.dart';
@@ -359,6 +360,9 @@ void main() {
   late Uint8List wavBytes;
   late String? activeRecPath;
   bool allowMicPermission = true;
+  int starts = 0;
+  int stops = 0;
+  Completer<bool>? pendingPermission;
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -411,6 +415,7 @@ void main() {
             }
             return 'mock-rec';
           case 'hasPermission':
+            if (pendingPermission != null) return pendingPermission!.future;
             return allowMicPermission;
           case 'isEncoderSupported':
             return true;
@@ -420,12 +425,14 @@ void main() {
           case 'listInputDevices':
             return <dynamic>[];
           case 'start':
+            starts++;
             if (call.arguments is Map && call.arguments['path'] is String) {
               activeRecPath = call.arguments['path'] as String;
               File(activeRecPath!).writeAsBytesSync(wavBytes);
             }
             return null;
           case 'stop':
+            stops++;
             return activeRecPath ?? wavPath;
           case 'getAmplitude':
             return {'current': -15.0, 'max': -15.0};
@@ -574,6 +581,53 @@ void main() {
     sw.stop();
     tester.view.reset();
     debugPrint('PERF-GATE-C3-PAINTER 9x5 matrix elapsed=${sw.elapsedMilliseconds}ms');
+  });
+
+  testWidgets('Leaving the pitch tab stops recording even without closing the screen', (tester) async {
+    const s = AppStrings('vi');
+    final before = stops;
+    final server = ServerConfig();
+    server.api.dio.httpClientAdapter = _GateMockAdapter((opt) async =>
+        ResponseBody.fromString('[]', 200, headers: _jsonHeaders));
+    await tester.pumpWidget(_wrapProviders(const LearningScreen(), server: server));
+    await tester.pump();
+    await tester.tap(find.text(s.learnRecordBtn));
+    await tester.pump();
+    expect(find.text(s.learnStopBtn), findsOneWidget);
+    await tester.tap(find.text(s.practiceTabTitle));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(stops, before + 1);
+    expect(RecordingController.anyBusy, isFalse);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Granting permission after leaving pitch does not start recording', (tester) async {
+    const s = AppStrings('vi');
+    final before = starts;
+    pendingPermission = Completer<bool>();
+    addTearDown(() => pendingPermission = null);
+    final server = ServerConfig();
+    server.api.dio.httpClientAdapter = _GateMockAdapter((opt) async =>
+        ResponseBody.fromString('[]', 200, headers: _jsonHeaders));
+    await tester.pumpWidget(_wrapProviders(const LearningScreen(), server: server));
+    await tester.pump();
+    await tester.tap(find.text(s.learnRecordBtn));
+    await tester.pump();
+    await tester.tap(find.text(s.practiceTabTitle));
+    await tester.pump();
+    pendingPermission!.complete(true);
+    await tester.pump(const Duration(milliseconds: 500));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(starts, before);
+    expect(RecordingController.anyBusy, isFalse);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
   });
 
   testWidgets('C3 reduced motion: PulsingDot stays static (0 transient callbacks)', (tester) async {

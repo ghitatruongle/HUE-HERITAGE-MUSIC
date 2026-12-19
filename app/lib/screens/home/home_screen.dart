@@ -19,6 +19,7 @@ import '../../services/session_media.dart';
 import '../../widgets/app_logo.dart';
 import '../../widgets/avatar_view.dart';
 import '../../widgets/empty_state.dart';
+import '../../services/video_resume.dart';
 import '../../widgets/heritage_motif.dart';
 import '../../widgets/hue_icons.dart';
 import '../../widgets/server_onboarding_dialog.dart';
@@ -27,11 +28,13 @@ import '../../widgets/status_colors.dart';
 import '../../widgets/responsive_layout.dart';
 import '../../widgets/youtube_thumbnail.dart';
 import '../analysis/analysis_screen.dart';
+import '../about/about_screen.dart';
 import '../admin/admin_screen.dart';
 import '../auth/login_screen.dart';
 import '../creation/creation_screen.dart';
 import '../heritage/heritage_list_screen.dart';
 import '../history/history_screen.dart';
+import '../info/project_info_screen.dart';
 import '../learning/learning_screen.dart';
 import '../restoration/restoration_screen.dart';
 import '../settings/settings_screen.dart';
@@ -54,14 +57,19 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _flagsAttemptedServer;
   String? _featuredAttemptedServer;
   List<HeritageItem> _featured = const [];
+  List<HeritageItem> _archive = const [];
   bool _didInitDeps = false;
 
   Future<void> _loadFeatured(ServerConfig server) async {
+    final source = server.baseUrl;
     try {
       final page = await HeritageApi(server.api.dio).list(limit: 30);
       final picks = _pickFeatured(page.items);
-      if (mounted) {
-        setState(() => _featured = picks);
+      if (mounted && source == server.baseUrl) {
+        setState(() {
+          _featured = picks;
+          _archive = page.items;
+        });
       }
     } catch (_) {}
   }
@@ -105,6 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
         picked.add(it);
       }
     }
+    picked.sort((a, b) => (b.hasYoutube ? 1 : 0).compareTo(a.hasYoutube ? 1 : 0));
     return picked;
   }
 
@@ -121,6 +130,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     if (server.hasServer && _featuredAttemptedServer != server.baseUrl) {
+      _archive = const [];
+      _featured = const [];
       _featuredAttemptedServer = server.baseUrl;
       Future.microtask(() {
         if (mounted) {
@@ -150,6 +161,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final history = context.read<HistoryService>();
       Future.microtask(() {
         PracticeResume.clear();
+        VideoResume.clear();
+        HeritageListScreen.pendingItemId.value = null;
         sessionMedia.clearRecording();
         if (mounted) {
           unawaited(history.clear());
@@ -226,13 +239,19 @@ class _HomeScreenState extends State<HomeScreen> {
     _syncSessionBoundary(context, auth, server);
     _maybeShowOnboarding(context);
     _maybeShowSessionNotices(context);
-    final destinations = [
+    late final List<NavigationDestinationItem> destinations;
+    void select(String key) {
+      final index = destinations.indexWhere((item) => item.labelKey == key);
+      if (index >= 0) setState(() => _navIndex = index);
+    }
+    destinations = [
       NavigationDestinationItem(
         icon: HueIcons.home,
         selectedIcon: HueIcons.home,
         labelKey: 'home',
         screen: _HomeContent(
           featured: _featured,
+          onOpenAbout: () => select('about'),
           onSelectTab: (idx) => setState(() => _navIndex = idx),
         ),
         pinnedMobile: true,
@@ -257,7 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: HueIcons.mic,
         selectedIcon: HueIcons.mic,
         labelKey: 'learning',
-        screen: LearningScreen(),
+        screen: LearningScreen(openPractice: true),
         group: NavGroup.listenLearn,
         pinnedMobile: true,
       ),
@@ -304,6 +323,26 @@ class _HomeScreenState extends State<HomeScreen> {
         screen: LoginScreen(),
         group: NavGroup.system,
       ),
+      NavigationDestinationItem(
+        icon: HueIcons.info,
+        selectedIcon: HueIcons.info,
+        labelKey: 'info',
+        screen: ProjectInfoScreen(onSelectKey: select),
+        group: NavGroup.system,
+      ),
+      NavigationDestinationItem(
+        icon: HueIcons.menuBook,
+        selectedIcon: HueIcons.menuBook,
+        labelKey: 'about',
+        screen: AboutScreen(
+          recordings: _archive,
+          onOpenRecording: (item) {
+            HeritageListScreen.pendingItemId.value = item.id;
+            select('heritage');
+          },
+        ),
+        group: NavGroup.listenLearn,
+      ),
     ];
 
     if (auth.isStaff) {
@@ -333,9 +372,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _HomeContent extends StatelessWidget {
   final List<HeritageItem> featured;
+  final VoidCallback onOpenAbout;
   final void Function(int) onSelectTab;
 
-  const _HomeContent({required this.featured, required this.onSelectTab});
+  const _HomeContent({required this.featured, required this.onSelectTab, required this.onOpenAbout});
 
   @override
   Widget build(BuildContext context) {
@@ -372,225 +412,199 @@ class _HomeContent extends StatelessWidget {
       ),
     ];
 
-    return CustomScrollView(
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.lg, AppSpacing.xl, 0),
-          sliver: SliverToBoxAdapter(
-            child: RepaintBoundary(child: _buildHeroHeader(context, strings, server)),
-          ),
+    final recent = context.watch<HistoryService>().entries;
+    final resume = PracticeResume.pickLatest(recent);
+    final scheme = Theme.of(context).colorScheme;
+    final quick = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: HueIcon(HueIcons.menuBook, color: scheme.primary, decorative: true),
+          title: Text(strings.navAbout),
+          subtitle: Text(strings.aboutOverview),
+          trailing: const HueIcon(HueIcons.chevronRight, decorative: true),
+          onTap: onOpenAbout,
         ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.lg, AppSpacing.xl, 0),
-          sliver: SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  strings.quickAccessTitle,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    for (var i = 0; i < quickActions.length; i++)
-                      StaggeredEntrance(
-                        index: i,
-                        child: _QuickActionChip(
-                          action: quickActions[i],
-                          onSelect: () => onSelectTab(quickActions[i].tabIndex),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (featured.isNotEmpty)
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, 0),
-            sliver: SliverToBoxAdapter(
-              child: _buildFeaturedSection(context, strings),
-            ),
-          ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, 0),
-          sliver: SliverToBoxAdapter(
-            child: _buildRecentSection(context, strings),
-          ),
-        ),
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.xl, AppSpacing.xl, AppSpacing.xl, AppSpacing.xxl),
-          sliver: SliverToBoxAdapter(
-            child: Center(
-              child: Text(
-                'Hue Heritage Music · ${strings.versionLabel} ${AppConstants.appVersion}',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: AppFontSize.xs,
-                    ),
-              ),
-            ),
-          ),
+        const SizedBox(height: AppSpacing.md),
+        Text(strings.quickAccessTitle, style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          children: [
+            for (final action in quickActions)
+              _QuickActionChip(action: action, onSelect: () => onSelectTab(action.tabIndex)),
+          ],
         ),
       ],
+    );
+    final study = resume != null
+        ? _ResumeTile(
+            title: resume.title,
+            onTap: () {
+              PracticeResume.request(resume);
+              onSelectTab(3);
+            },
+          )
+        : Material(
+            color: scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: ListTile(
+              leading: HueIcon(HueIcons.mic, color: scheme.primary, decorative: true),
+              title: Text(strings.navLearning, style: Theme.of(context).textTheme.titleLarge),
+              subtitle: Text(strings.practiceTabTitle),
+              trailing: const HueIcon(HueIcons.arrowForward, decorative: true),
+              onTap: () => onSelectTab(3),
+            ),
+          );
+    return LayoutBuilder(builder: (context, bounds) {
+      final wide = bounds.maxWidth >= 700;
+      final low = bounds.maxHeight < 480 && bounds.maxWidth >= 570;
+      return SingleChildScrollView(
+        padding: EdgeInsets.symmetric(horizontal: wide ? AppSpacing.xxxl : AppSpacing.lg, vertical: AppSpacing.md),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          _buildHeroHeader(context, strings, server),
+          const SizedBox(height: AppSpacing.lg),
+          if (featured.isNotEmpty)
+            ValueListenableBuilder<String?>(
+              valueListenable: VideoResume.latest,
+              builder: (context, id, _) {
+                final first = featured.where((item) => item.youtubeId == id).firstOrNull ?? featured.first;
+                final rest = featured.where((item) => item.id != first.id).toList();
+                final lead = _spotlight(context, first, strings);
+                final list = _trackList(context, rest, strings);
+                if (low) {
+                  return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(child: Column(children: [lead, const SizedBox(height: AppSpacing.md), study])),
+                    const SizedBox(width: AppSpacing.lg),
+                    Expanded(child: list),
+                  ]);
+                }
+                return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  lead,
+                  const SizedBox(height: AppSpacing.xl),
+                  if (wide)
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Expanded(flex: 3, child: list),
+                      const SizedBox(width: AppSpacing.xxl),
+                      Expanded(flex: 2, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        study, const SizedBox(height: AppSpacing.xl), quick,
+                      ])),
+                    ])
+                  else ...[study, const SizedBox(height: AppSpacing.md), list],
+                ]);
+              },
+            )
+          else if (resume != null) study,
+          if (featured.isEmpty || !wide || low) ...[
+            const SizedBox(height: AppSpacing.lg),
+            quick,
+          ],
+          const SizedBox(height: AppSpacing.xl),
+          _buildRecentSection(context, strings),
+          const SizedBox(height: AppSpacing.xxl),
+          Text('Hue Heritage Music · ${strings.versionLabel} ${AppConstants.appVersion}',
+            textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      );
+    });
+  }
+
+  void _open(HeritageItem item) {
+    HeritageListScreen.pendingItemId.value = item.id;
+    onSelectTab(1);
+  }
+
+  Widget _spotlight(BuildContext context, HeritageItem item, dynamic strings) {
+    final theme = Theme.of(context);
+    final resume = VideoResume.position(item.youtubeId) > 0;
+    return Material(
+      color: theme.colorScheme.surfaceContainerHighest,
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: InkWell(
+        onTap: () => _open(item),
+        child: LayoutBuilder(builder: (context, bounds) {
+          final wide = bounds.maxWidth >= 540;
+          final cover = AspectRatio(
+            aspectRatio: 16 / 9,
+            child: item.youtubeId.isEmpty
+                ? const RiverScene()
+                : YoutubeThumbnail(youtubeId: item.youtubeId, width: double.infinity, height: double.infinity),
+          );
+          final info = Padding(
+            padding: EdgeInsets.all(wide ? AppSpacing.xxl : AppSpacing.lg),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (item.type.isNotEmpty || item.artist.isNotEmpty)
+                Text([item.type, item.artist].where((s) => s.isNotEmpty).join(' · '),
+                  style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.primary)),
+              const SizedBox(height: AppSpacing.xs),
+              Semantics(button: true, child: Text(item.title, style: wide ? theme.textTheme.headlineLarge : theme.textTheme.headlineMedium)),
+              const SizedBox(height: AppSpacing.lg),
+              FilledButton.icon(
+                icon: HueIcon(item.hasYoutube ? HueIcons.playArrow : HueIcons.menuBook, decorative: true),
+                onPressed: () => _open(item),
+                label: Text(resume ? strings.resumeVideo : item.hasYoutube ? strings.viewVideo : strings.viewDetails),
+              ),
+            ]),
+          );
+          return wide
+              ? Row(children: [Expanded(flex: 4, child: info), Expanded(flex: 5, child: cover)])
+              : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [cover, info]);
+        }),
+      ),
     );
   }
 
-  Widget _buildFeaturedSection(BuildContext context, dynamic strings) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(
-                strings.homeFeaturedTitle,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () => onSelectTab(1),
-              icon: const HueIcon(HueIcons.arrowForward, size: 15),
-              label: Text(strings.homeFeaturedViewAll),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                textStyle: Theme.of(context).textTheme.labelMedium,
-              ),
-            ),
-          ],
+  Widget _trackList(BuildContext context, List<HeritageItem> items, dynamic strings) {
+    final theme = Theme.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: Text(strings.homeFeaturedTitle, style: theme.textTheme.headlineSmall)),
+        TextButton(onPressed: () => onSelectTab(1), child: Text(strings.homeFeaturedViewAll)),
+      ]),
+      for (final item in items) ...[
+        InkWell(
+          onTap: () => _open(item),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+            child: Row(children: [
+              if (item.youtubeId.isNotEmpty)
+                YoutubeThumbnail(youtubeId: item.youtubeId, width: 80, height: 48)
+              else
+                const SizedBox(width: 80, height: 48, child: RiverScene()),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelLarge),
+                Text([item.artist, item.type].where((s) => s.isNotEmpty).join(' · '),
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
+              ])),
+              HueIcon(item.hasYoutube ? HueIcons.playArrow : HueIcons.chevronRight, color: theme.colorScheme.primary, decorative: true),
+            ]),
+          ),
         ),
-        const SizedBox(height: 10),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final cols = width >= 960 ? 3 : (width >= 560 ? 2 : 1);
-            final cardWidth = (width - (cols - 1) * AppSpacing.md) / cols;
-            return Wrap(
-              spacing: AppSpacing.md,
-              runSpacing: AppSpacing.md,
-              children: [
-                for (final item in featured)
-                  SizedBox(
-                    width: cardWidth,
-                    child: Semantics(
-                      button: true,
-                      label: item.title,
-                      child: Material(
-                        color: scheme.surface,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.md),
-                          side: BorderSide(color: scheme.outline, width: 1),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(AppRadius.md),
-                          onTap: () {
-                            HeritageListScreen.pendingItemId.value = item.id;
-                            onSelectTab(1);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.all(AppSpacing.md),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: double.infinity,
-                                  height: 112,
-                                  child: YoutubeThumbnail(
-                                    youtubeId: item.youtubeId,
-                                    width: double.infinity,
-                                    height: 112,
-                                    borderRadius: AppRadius.md,
-                                  ),
-                                ),
-                                const SizedBox(height: AppSpacing.sm),
-                                Text(
-                                  item.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: AppFontSize.md,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: [
-                                    if (item.type.isNotEmpty)
-                                      Flexible(
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: AppSpacing.sm,
-                                            vertical: AppSpacing.xs,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: scheme.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(AppRadius.sm),
-                                          ),
-                                          child: Text(
-                                            item.type,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: AppFontSize.xs,
-                                              color: scheme.onSurfaceVariant,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    const Spacer(),
-                                    if (item.lyrics.trim().isNotEmpty || item.lyricsWithOrnaments.trim().isNotEmpty)
-                                      HueIcon(
-                                        HueIcons.menuBook,
-                                        size: 14,
-                                        color: scheme.primary,
-                                        decorative: true,
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
+        const Divider(height: 1),
       ],
-    );
+    ]);
   }
 
   Widget _buildRecentSection(BuildContext context, dynamic strings) {
     final entries = context.watch<HistoryService>().entries;
     final recent = entries.take(3).toList();
-    final resume = PracticeResume.pickLatest(entries);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
+            Expanded(child: Text(
               strings.recentActivityTitle,
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
-            ),
+            )),
             if (entries.isNotEmpty)
               TextButton.icon(
                 onPressed: () => onSelectTab(7),
@@ -604,17 +618,6 @@ class _HomeContent extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
-        if (resume != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-            child: _ResumeTile(
-              title: resume.title,
-              onTap: () {
-                PracticeResume.lessonId.value = resume.detail;
-                onSelectTab(3);
-              },
-            ),
-          ),
         if (recent.isEmpty)
           EmptyState(icon: HueIcons.historyToggleOff, title: strings.recentActivityEmpty)
         else
@@ -635,36 +638,8 @@ class _HomeContent extends StatelessWidget {
   }
 
   Widget _buildHeroHeader(BuildContext context, dynamic strings, ServerConfig server) {
-    final logoBox = Container(
-      width: 44,
-      height: 44,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        color: Colors.white.withValues(alpha: 0.15),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
-      ),
-      child: const AppLogo(size: 44, iconSize: 24, iconColor: Colors.white),
-    );
-    final titleText = Text(
-      strings.appTitle,
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: AppFontSize.title,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.2,
-        fontFamily: AppTheme.displayFontFamily,
-      ),
-    );
-    final subtitleText = Text(
-      strings.appSubtitle,
-      maxLines: 3,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: Colors.white.withValues(alpha: 0.88),
-        fontSize: AppFontSize.sm,
-        height: 1.35,
-      ),
-    );
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final statusPill = Container(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
       decoration: BoxDecoration(
@@ -702,167 +677,39 @@ class _HomeContent extends StatelessWidget {
         ],
       ),
     );
-    final accountButton = Consumer<AuthService?>(
-      builder: (context, auth, _) {
-        final loggedIn = auth?.isLoggedIn ?? false;
-        final avatarUrl = auth?.avatar ?? '';
-        return IconButton(
-          tooltip: loggedIn ? (auth?.username ?? strings.authTooltipLoggedIn) : strings.authTooltipGuest,
-          icon: loggedIn && avatarUrl.isNotEmpty
-              ? AvatarView(
-                  url: avatarUrl,
-                  size: 28,
-                  iconColor: Colors.white,
-                )
-              : const HueIcon(
-                  HueIcons.accountCircle,
-                  color: Colors.white,
-                  size: 26,
-                ),
-          onPressed: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const LoginScreen()),
-            );
-          },
-        );
-      },
-    );
-
-    final accountBadge = Consumer<AuthService?>(
-      builder: (context, auth, _) {
-        final loggedIn = auth?.isLoggedIn ?? false;
-        if (loggedIn) {
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(AppRadius.xl),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
-            ),
-            child: Text(
-              strings.homeGreeting(auth?.username ?? strings.authDefaultUser),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: AppFontSize.xs,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          );
-        }
-        return InkWell(
-          borderRadius: BorderRadius.circular(AppRadius.xl),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const LoginScreen()),
-            );
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(AppRadius.xl),
-              border: Border.all(color: AppTheme.gradientAccentGold.withValues(alpha: 0.65)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const HueIcon(HueIcons.login, size: 13, color: AppTheme.gradientAccentGold, decorative: true),
-                const SizedBox(width: 4),
-                Text(
-                  strings.homeLoginPromptBtn,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppTheme.gradientAccentGold,
-                    fontSize: AppFontSize.xs,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
+    final auth = context.watch<AuthService>();
+    void account() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LoginScreen()));
+    return LayoutBuilder(builder: (context, bounds) {
+      final wide = bounds.maxWidth >= 650;
+      final actions = Wrap(
+        spacing: AppSpacing.sm, crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          statusPill,
+          if (!auth.isLoggedIn)
+            TextButton(onPressed: account, child: Text(strings.homeLoginPromptBtn))
+          else
+            Text(strings.homeGreeting(auth.username ?? strings.authDefaultUser), style: theme.textTheme.labelMedium),
+        ],
+      );
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          if (MediaQuery.sizeOf(context).width < AppBreakpoints.desktop) ...[
+            const AppLogo(size: 36),
+            const SizedBox(width: AppSpacing.sm),
+          ],
+          Expanded(child: Text(wide ? strings.navHome : strings.appTitle, style: theme.textTheme.headlineMedium)),
+          if (wide) Flexible(child: actions),
+          IconButton(
+            tooltip: auth.isLoggedIn ? (auth.username ?? strings.authTooltipLoggedIn) : strings.authTooltipGuest,
+            onPressed: account,
+            icon: auth.isLoggedIn && auth.avatar.isNotEmpty
+                ? AvatarView(url: auth.avatar, size: 34)
+                : HueIcon(HueIcons.accountCircle, size: 28, color: scheme.primary),
           ),
-        );
-      },
-    );
-
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        gradient: AppTheme.brandGradientOf(context),
-        boxShadow: AppElevation.card(Theme.of(context).brightness),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
-      child: HeritageMotif(
-        color: Colors.white,
-        opacity: 0.05,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth < AppBreakpoints.compact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      logoBox,
-                      const SizedBox(width: 12),
-                      Expanded(child: titleText),
-                      accountButton,
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  subtitleText,
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      statusPill,
-                      accountBadge,
-                    ],
-                  ),
-                ],
-              );
-            }
-            return Row(
-              children: [
-                logoBox,
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      titleText,
-                      const SizedBox(height: 2),
-                      subtitleText,
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    alignment: WrapAlignment.end,
-                    children: [
-                      statusPill,
-                      accountBadge,
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                accountButton,
-              ],
-            );
-          },
-        ),
-      ),
-    );
+        ]),
+        if (!wide) actions,
+      ]);
+    });
   }
 }
 
@@ -900,7 +747,7 @@ class _QuickActionChip extends StatelessWidget {
         color: scheme.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          side: BorderSide(color: scheme.outline, width: 1),
+
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(AppRadius.md),
@@ -917,7 +764,7 @@ class _QuickActionChip extends StatelessWidget {
                     color: scheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(AppRadius.sm),
                   ),
-                  child: HueIcon(action.icon, size: 17, color: scheme.primary, decorative: true),
+                  child: HueIcon(action.icon, size: 19, color: scheme.primary, decorative: true),
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 Flexible(

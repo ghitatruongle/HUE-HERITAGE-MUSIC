@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../services/auth_service.dart';
 import '../services/server_config.dart';
 import 'hue_icons.dart';
 
@@ -25,9 +26,13 @@ class AvatarView extends StatefulWidget {
   static final Map<String, DateTime> _negativeAt = <String, DateTime>{};
   static final Map<String, Future<Uint8List?>> _inflight = <String, Future<Uint8List?>>{};
 
+  static int _generation = 0;
+  static int _revision = 0;
+
   static String _key(Dio dio, String url) => '${dio.options.baseUrl}$url';
 
   static Future<Uint8List?> _fetch(String key, Dio dio, String url) {
+    final generation = _generation;
     return _inflight.putIfAbsent(key, () async {
       try {
         final res = await dio.get<List<int>>(
@@ -36,15 +41,17 @@ class AvatarView extends StatefulWidget {
         );
         final data = res.data;
         final bytes = (data == null || data.isEmpty) ? Uint8List(0) : Uint8List.fromList(data);
+        if (generation != _generation || bytes.isEmpty) return null;
         _cache[key] = bytes;
         return bytes;
-      } catch (_) {
-        final empty = Uint8List(0);
-        _cache[key] = empty;
-        _negativeAt[key] = DateTime.now();
-        return empty;
+      } catch (error) {
+        if (generation == _generation && error is DioException && error.response?.statusCode == 404) {
+          _cache[key] = Uint8List(0);
+          _negativeAt[key] = DateTime.now();
+        }
+        return null;
       } finally {
-        _inflight.remove(key);
+        if (generation == _generation) _inflight.remove(key);
       }
     });
   }
@@ -61,6 +68,7 @@ class AvatarView extends StatefulWidget {
   }
 
   static void clearCache() {
+    _generation++;
     _cache.clear();
     _negativeAt.clear();
     _inflight.clear();
@@ -73,6 +81,11 @@ class AvatarView extends StatefulWidget {
 class _AvatarViewState extends State<AvatarView> {
   @override
   Widget build(BuildContext context) {
+    context.select<AuthService?, String?>((auth) => auth?.token);
+    if (AvatarView._revision != AuthService.sessionRevision) {
+      AvatarView.clearCache();
+      AvatarView._revision = AuthService.sessionRevision;
+    }
     if (widget.url.isEmpty) {
       return _fallback(context);
     }
@@ -93,6 +106,7 @@ class _AvatarViewState extends State<AvatarView> {
       }
     }
     return FutureBuilder<Uint8List?>(
+      key: ValueKey((AvatarView._generation, key)),
       future: AvatarView._fetch(key, dio, widget.url),
       builder: (context, snap) {
         final bytes = snap.data;

@@ -1,9 +1,23 @@
-import 'package:flutter/material.dart';
+import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-Widget buildYoutubeIframeView(String videoId) {
-  return const SizedBox.shrink();
+Future<Future<void> Function()> openVideoWindow(String url) async {
+  if (!await WebviewWindow.isWebviewAvailable()) throw StateError('WebView');
+  final window = await WebviewWindow.create(
+    configuration: const CreateConfiguration(title: 'Hue Heritage Music · YouTube', windowWidth: 960, windowHeight: 640),
+  );
+  try {
+    await window.launch(url);
+  } catch (_) {
+    await window.close();
+    rethrow;
+  }
+  var closed = false;
+  window.onClose.then((_) => closed = true);
+  return () async {
+    if (!closed) await window.close();
+  };
 }
 
 Future<bool> openExternalYoutubeUrl(String url) async {

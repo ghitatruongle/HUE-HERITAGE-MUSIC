@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     basic_pitch_warmup: bool = False
     heavy_inflight_per_user: int = 2
     crash_report_retention_days: int = 30
+    email_verify_strict: bool = True
+    email_verify_dns: bool = True
+    email_dns_timeout: float = 2.5
+    feature_flags_cache_ttl: float = 15.0
 
 
 settings = Settings()

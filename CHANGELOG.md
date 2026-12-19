@@ -1,5 +1,26 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.7 (2026-12-19)
+
+> Phát hành **0.0.7**: kiểm tra email thật/giả khi đăng ký không cần OTP (chuẩn hóa RFC/IDNA, chặn miền giả/nội bộ, phát hiện gõ sai tên miền phổ biến, chặn danh sách mail tạm/rác và xác minh bản ghi DNS MX thật) · tối ưu hiệu năng & sửa lỗi tồn đọng trên máy chủ FastAPI/SQLite/Demucs và bổ sung `releaseCache` đồng bộ cho plugin Local AI Windows/Linux · thiết kế lại mục **Giới thiệu** 3 chủ đề (6 loại hình âm nhạc, 6 nhạc cụ, 3 nghệ nhân) kèm phát **YouTube ngay trong ứng dụng**, bổ sung mục **Thông tin** ngắn gọn (3 khối) và tinh chỉnh giao diện di động/máy tính.
+
+### 1 — Xác minh Email thật khi đăng ký (không OTP)
+- `email_validator.py` + `dnspython`: chuẩn hóa cú pháp/IDNA, chặn tên miền dành riêng (`.local`, `example.*`, `test.*`, IP literal), chặn tên miền gõ sai phổ biến (`gmial.com`, `hotmial.com`, `iclod.com`...), chặn danh sách tên miền mail tạm/rác (hỗ trợ khớp cả subdomain) và kiểm tra bản ghi DNS MX thật (từ chối Null MX `0 .` theo RFC 7505) kèm cache TTL có giới hạn trong RAM
+- `auth.py`: kiểm tra dữ liệu & email thật trước khi băm mật khẩu PBKDF2 và trước khi giữ khóa `_invite_lock`, giúp không chặn đăng ký đồng thời khi chờ DNS và chống lãng phí CPU trên yêu cầu rác
+- `api_client.dart` & `login_screen.dart`: kiểm tra định dạng chặt phía client và ánh xạ đầy đủ thông báo lỗi email sang tiếng Việt dễ hiểu
+
+### 2 — Sửa lỗi tồn đọng & Tối ưu Server / Native
+- `session.py` & `models.py`: bổ sung PRAGMA tối ưu SQLite (`temp_store=MEMORY`, `cache_size=-32000`, `mmap_size=134217728`) và 10 chỉ mục cho các bảng truy vấn nóng (`audio_files`, `tasks`, `heritage_items`, `practice_sessions`, `crash_reports`, `artifact_owners`, `artifact_access`, `users`)
+- `feature_flags.py` & `crud.py`: bổ sung cache TTL 15 giây an toàn đa luồng cho cờ tính năng hệ thống và tự động xóa cache ngay khi quản trị viên thay đổi
+- `auth.py`, `rate_limit.py`, `maintenance.py`, `vocal_separator.py`: vá rò rỉ khóa rỗng trong bộ đếm thất bại đăng nhập/đăng ký, siết giới hạn bộ nhớ rate-limit khi có burst, sửa truy vấn N+1 khi dọn thư mục câu mẫu mồ côi, và trả mô hình Demucs về CPU sau suy luận MPS/CUDA để giải phóng bộ nhớ GPU
+- `windows/runner/local_ai_plugin.cpp`, `linux/runner/local_ai_plugin.cc` & `local_ai_native_channel.dart`: bổ sung method `releaseCache` đồng bộ với Apple/Android để giải phóng warm cache Local AI theo yêu cầu
+
+### 3 — Giới thiệu, Thông tin & Phát YouTube trong ứng dụng
+- `about_content.dart`, `about_screen.dart` & `guide_art.dart`: xây dựng mục **Giới thiệu** song ngữ Việt/Anh gồm 3 chủ đề (**Các loại hình âm nhạc truyền thống** — 6 thẻ, **Nhạc cụ** — 6 thẻ, **Nghệ nhân** — 3 thẻ), hiển thị dạng lưới thích ứng trên máy tính và danh sách gọn trên điện thoại, chạm thẻ mở hộp thoại/sheet xem chi tiết và bản nhạc tiêu biểu
+- `youtube_embed_player.dart`, `youtube_source.dart`, `video_resume.dart` & `media_visibility.dart`: nhúng phát YouTube trực tiếp trong app/web (`youtube_player_iframe`, `desktop_webview_window`), lưu vị trí xem tiếp và tự tạm dừng khi rời tab; bổ sung `libwebkit2gtk-4.1-dev` cho Linux CI trong `.github/workflows/ci.yml`
+- `project_info_screen.dart`: thêm mục **Thông tin** trong nhóm **Hệ thống** gồm 3 khối ngắn gọn (Về dự án + phiên bản, Mục đích dự án, 6 Chức năng chính chạm mở thẳng tab tương ứng)
+- Cập nhật `.gitignore` chặn `lesson_only_clips.json` / `practice_clips.json` và nâng phiên bản đồng bộ `0.0.7+17` (Flutter) / `0.0.7` (FastAPI `/health`)
+
 ## 0.0.6 (2026-12-14)
 
 > Phát hành **0.0.6 chính thức (6 nền tảng: macOS Apple Silicon, iOS 13+ / iPhone 11+, Windows 64-bit, Linux 64-bit, Android 10+ 64-bit, Web)**: chạy tạo nhạc AI trực tiếp trên thiết bị qua `acestep.cpp` (`ggml` + GGUF LoKr tích hợp sẵn) không cần mạng · đại tu Học hát Ca Huế (tách giọng Demucs, căn câu/chữ theo dải năng lượng, chỉnh phân đoạn & nghe câu mẫu cho quản trị trưởng `ghitatruongle`, tải câu mẫu dùng offline & DTW theo tốc độ) · thống nhất Cover & Hát nguyên bản (bài di sản hoặc tệp âm thanh trên cả Server API lẫn Local AI) · tối ưu vùng an toàn Dynamic Island trên iOS & vá bảo mật phát âm thanh.

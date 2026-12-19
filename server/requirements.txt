@@ -13,3 +13,4 @@ music21>=9.0
 rq>=2.0
 redis>=5.0
 soundfile>=0.12
+dnspython>=2.6

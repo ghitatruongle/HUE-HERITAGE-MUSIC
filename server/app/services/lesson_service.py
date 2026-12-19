@@ -623,10 +623,37 @@ def build_lesson(item: HeritageItem, force_auto: bool = False) -> dict:
         return payload
 
 
+def _recut_cached_vocals(directory, previous, requested, sample_count, sr):
+    import numpy as np
+
+    if not previous or sr != SECTION_SR:
+        return None
+    samples = np.zeros(sample_count, dtype=np.float32)
+    coverage = np.zeros(sample_count, dtype=bool)
+    try:
+        for section in previous:
+            idx = int(section["index"])
+            offset = int(float(section["start"]) * sr)
+            with wave.open(str(directory / f"{idx:02d}_vocal.wav"), "rb") as wav:
+                if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (sr, 1, 2):
+                    return None
+                chunk = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+            if offset < 0 or offset + len(chunk) > sample_count:
+                return None
+            samples[offset:offset + len(chunk)] = chunk.astype(np.float32) / 32767.0
+            coverage[offset:offset + len(chunk)] = True
+    except (OSError, EOFError, wave.Error, ValueError, KeyError, TypeError):
+        return None
+    if not all(coverage[int(a * sr):int(b * sr)].all() for a, b, _ in requested):
+        return None
+    return samples
+
+
 def save_manual_sections(
     item: HeritageItem,
     raw_sections: List[dict],
     preserve_contour: Optional[dict] = None,
+    practice_video_id: Optional[str] = None,
 ) -> dict:
     if not raw_sections:
         raise ValueError("sections required")
@@ -693,11 +720,12 @@ def save_manual_sections(
         )
         old_mode = old_data.get("alignment_mode") if isinstance(old_data, dict) else None
         need_vocal_sep = (not all_vocal_wavs_ready) or (not ct or not cf) or (old_mode == "auto_dsp")
-        vocal_samples = (
-            vocal_separator.separate_vocals_16k(audio, samples, sr=sr, max_seconds=LESSON_MAX_SECONDS)
-            if need_vocal_sep
-            else None
-        )
+        vocal_samples = None
+        if need_vocal_sep:
+            if old_mode in ("demucs", "manual") and ct and cf:
+                vocal_samples = _recut_cached_vocals(sec_dir, old_sections, cleaned_defs, len(samples), sr)
+            if vocal_samples is None:
+                vocal_samples = vocal_separator.separate_vocals_16k(audio, samples, sr=sr, max_seconds=LESSON_MAX_SECONDS)
         full_times, full_f0 = None, None
         if vocal_samples is not None and (not ct or not cf or old_mode == "auto_dsp" or not preserve_contour):
             full_times, full_f0 = pitch_service.estimate_f0(vocal_samples, sr, hop=CONTOUR_HOP)
@@ -756,6 +784,7 @@ def save_manual_sections(
             "lyrics_hash": lyrics_fingerprint(item),
             "alignment_mode": "manual",
             "manual_aligned": True,
+            "practice_video_id": (old_data or {}).get("practice_video_id", "") if practice_video_id is None else practice_video_id,
         }
         _write_lesson_cache(item, payload)
         compare_service.invalidate_reference(f"lesson:{sha_key}:")
@@ -803,6 +832,18 @@ def get_lesson(item: HeritageItem) -> Optional[dict]:
         return build_lesson(item)
 
 
+def lyrics_only_duration(item: HeritageItem) -> Optional[float]:
+    path = _audio_path(item)
+    if path is None or _lesson_cache_path(item).exists():
+        return None
+    try:
+        with wave.open(str(path), "rb") as audio:
+            duration = round(audio.getnframes() / audio.getframerate(), 2)
+        return duration if duration < SECTION_MIN_SECONDS else None
+    except (wave.Error, EOFError, OSError, ZeroDivisionError):
+        return None
+
+
 def lesson_summary(item: HeritageItem) -> Optional[dict]:
     if is_instrumental_item(item) or _audio_path(item) is None:
         return None
@@ -823,6 +864,7 @@ def lesson_summary(item: HeritageItem) -> Optional[dict]:
         "bpm": item.bpm,
         "has_ornaments": bool((item.lyrics_with_ornaments or "").strip()),
         "sections": count,
+        "lyrics_only": not cache_ready and lyrics_only_duration(item) is not None,
     }
 
 

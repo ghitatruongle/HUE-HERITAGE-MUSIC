@@ -35,6 +35,9 @@ import '../../services/history_service.dart';
 import '../../services/recording_controller.dart';
 import '../../services/locale_provider.dart';
 import '../../services/server_config.dart';
+import '../../services/auth_service.dart';
+import '../../widgets/media_visibility.dart';
+import '../../widgets/youtube_embed_player.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/chart_palette.dart';
@@ -58,7 +61,24 @@ class _TakeRec {
   const _TakeRec(this.bytes, this.no, {this.speed = 1.0});
 }
 
-class _LessonPracticeViewState extends State<LessonPracticeView> {
+class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  double _lyricSize = AppFontSize.heading;
+  int _phrase = 0;
+  bool _activeTab = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = MediaVisibility.of(context);
+    if (_activeTab && !active) {
+      unawaited(_stopEverything());
+    }
+    _activeTab = active;
+  }
+
   final RecordingController _rec = RecordingController(AudioRecorder());
   final AudioPlayer _samplePlayer = AudioPlayer();
   final AudioPlayer _metronomePlayer = AudioPlayer();
@@ -87,6 +107,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   int? _practicingSection;
   int? _countInSection;
   int _detailEpoch = 0;
+  Future<void>? _detailCacheWrite;
+  int _cacheCheck = 0;
   Timer? _countInBeatTimer;
   Completer<void>? _countInDone;
   final Map<int, PracticeResult> _results = {};
@@ -252,7 +274,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   Future<List<Lesson>> _offlineLessonCatalog() async {
-    final cached = await _offlineStore.loadCachedLessons();
+    final cached = context.read<AuthService?>()?.isGuest == true ? <Lesson>[] : await _offlineStore.loadCachedLessons();
     final builtIn = LocalLessonEngine.builtInLessons();
     final seen = <String>{};
     final merged = <Lesson>[];
@@ -266,6 +288,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   Future<void> _loadLessons() async {
+    if (_loadingLessons) return;
     setState(() {
       _loadingLessons = true;
       _loadError = null;
@@ -273,11 +296,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     final server = context.read<ServerConfig>();
     final dio = server.api.dio;
     final api = LessonApi(dio);
+    final guest = context.read<AuthService?>()?.isGuest == true;
     try {
+      final scaleRequest = api.scales().catchError((_) => LocalScaleEngine.listScales());
       final lessons = await api.list();
-      final scales = await api.scales();
-      unawaited(_offlineStore.saveLessons(lessons));
+      final scales = await scaleRequest;
       if (!mounted) return;
+      if (!guest) unawaited(_offlineStore.saveLessons(lessons));
       final resolvedScales = scales.isNotEmpty ? scales : LocalScaleEngine.listScales();
       setState(() {
         _lessons = lessons;
@@ -287,7 +312,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         _loadedOfflineFallback = false;
         _loadingLessons = false;
       });
-      _flushPendingResume();
+      _flushPendingResume(afterLoad: true);
     } catch (e) {
       final isOfflineErr = !server.hasServer ||
           !(await ConnectivityGuard.instance.isOnline) ||
@@ -296,6 +321,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                   e.type == DioExceptionType.connectionTimeout ||
                   e.type == DioExceptionType.receiveTimeout ||
                   e.type == DioExceptionType.unknown));
+      if (!mounted) return;
       if (isOfflineErr) {
         final offlineLessons = await _offlineLessonCatalog();
         final offlineScales = LocalScaleEngine.listScales();
@@ -308,7 +334,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           _loadedOfflineFallback = true;
           _loadingLessons = false;
         });
-        _flushPendingResume();
+        _flushPendingResume(afterLoad: true);
         return;
       }
       if (mounted) {
@@ -322,7 +348,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     }
   }
 
-  void _flushPendingResume() {
+  void _flushPendingResume({bool afterLoad = false}) {
     final id = PracticeResume.lessonId.value;
     if (id == null || id.isEmpty || !mounted) return;
     if (id.startsWith('scale:')) {
@@ -331,12 +357,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     }
     if (_loadingLessons) return;
     final hasTarget = _lessons.any((l) => l.id == id);
-    if (_lessons.isEmpty || (_loadedOfflineFallback && !hasTarget)) {
+    if (!afterLoad && (_lessons.isEmpty || (_loadedOfflineFallback && !hasTarget))) {
       unawaited(_loadLessons());
       return;
     }
-    PracticeResume.lessonId.value = null;
-    unawaited(_openLessonById(id));
+    final index = PracticeResume.sectionIndex;
+    PracticeResume.clear();
+    unawaited(_openLessonById(id, index));
   }
 
   String _localizedError(Object e) {
@@ -411,6 +438,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     if (existing != null) {
       return existing;
     }
+    final recordedSpeed = _speed;
     final done = Completer<void>();
     _stopUiLock = done.future;
     _vuTimer?.cancel();
@@ -418,46 +446,39 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     _scaleAutoStop?.cancel();
     _rec.stop().then((result) async {
       try {
-        String? p = result.path;
-        Uint8List? takeBytes;
-        LocalPitchResult? preview;
-        int newTakeNo = 0;
-        if (result.started && result.mode == RecordingMode.section && p != null) {
-          if (kIsWeb) {
-            try {
-              takeBytes = AudioWavUtils.ensureWavBytes(await XFile(p).readAsBytes());
-            } catch (_) {}
-          } else {
-            try {
-              final raw = await File(p).readAsBytes();
-              takeBytes = AudioWavUtils.ensureWavBytes(raw);
-              if (takeBytes.length != raw.length) {
-                await File(p).writeAsBytes(takeBytes, flush: true);
-              }
-            } catch (_) {}
-          }
-          if (takeBytes != null && !kIsWeb) {
-            try {
-              preview = await compute(LocalPitch.analyze, takeBytes);
-            } catch (_) {}
-          }
-        }
-        if (!mounted) {
+        if (!mounted || !result.started) return;
+        final p = result.path;
+        Uint8List bytes;
+        try {
+          bytes = await readRecordingWav(p);
+        } catch (_) {
+          if (!mounted) return;
+          setState(() {
+            _activeRecordPath = null;
+            _recStartAt = null;
+            _vuLevel.value = -60;
+            _livePitch.value = null;
+            _recElapsed.value = 0;
+            if (result.mode == RecordingMode.scale) {
+              _scaleError = strings.recordingReadFailed;
+              _scaleCanRetry = false;
+            } else {
+              _error = strings.recordingReadFailed;
+            }
+          });
           return;
         }
-        var webAnalyze = false;
-        Uint8List? scaleBytesRead;
-        if (result.started && result.mode == RecordingMode.scale && p != null) {
+        if (!mounted) return;
+        final takeBytes = result.mode == RecordingMode.section ? bytes : null;
+        LocalPitchResult? preview;
+        int newTakeNo = 0;
+        if (takeBytes != null && !kIsWeb) {
           try {
-            final raw = kIsWeb ? await XFile(p).readAsBytes() : await File(p).readAsBytes();
-            scaleBytesRead = AudioWavUtils.ensureWavBytes(raw);
-            if (!kIsWeb && scaleBytesRead.length != raw.length) {
-              await File(p).writeAsBytes(scaleBytesRead, flush: true);
-            }
-          } catch (_) {
-            scaleBytesRead = null;
-          }
+            preview = await LocalPitch.analyzeAsync(takeBytes, secondsLimit: 10);
+          } catch (_) {}
         }
+        if (!mounted) return;
+        var webAnalyze = false;
         setState(() {
           _vuLevel.value = -60;
           _livePitch.value = null;
@@ -479,7 +500,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             if (takeBytes != null) {
               final takes = _takes[result.sectionIndex] ?? <_TakeRec>[];
               _takeCounter++;
-              takes.add(_TakeRec(takeBytes, _takeCounter, speed: _speed));
+              takes.add(_TakeRec(takeBytes, _takeCounter, speed: recordedSpeed));
               newTakeNo = _takeCounter;
               while (takes.length > 3) {
                 final removed = takes.removeAt(0);
@@ -503,7 +524,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             _scaleResult = null;
             _scaleError = null;
             _scaleCanRetry = false;
-            _scaleBytes = scaleBytesRead;
+            _scaleBytes = bytes;
           }
         });
         if (webAnalyze && takeBytes != null) {
@@ -554,7 +575,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     return done.future;
   }
 
-  Future<void> _openLessonById(String lessonId) async {
+  Future<void> _openLessonById(String lessonId, [int? index]) async {
     if (lessonId.isEmpty || lessonId.startsWith('scale:')) return;
     final matches = _lessons.where((l) => l.id == lessonId).toList();
     if (matches.isEmpty) {
@@ -563,7 +584,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       }
       return;
     }
-    await _openLesson(matches.first);
+    if (_detail?.id != lessonId) await _openLesson(matches.first);
+    if (!mounted || _detail?.id != lessonId || index == null) return;
+    final offset = _detail!.sections.indexWhere((s) => s.index == index);
+    if (offset >= 0) await _choosePhrase(offset);
   }
 
   Future<void> _openLesson(Lesson lesson) async {
@@ -582,7 +606,14 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       }));
     }
     setState(() {
+      _phrase = 0;
       _selected = lesson;
+      _detailCacheWrite = null;
+      _practicingSection = null;
+      _uploadProgress.value = null;
+      _scaleBusy = false;
+      _scaleError = null;
+      _scaleCanRetry = false;
       _loadingDetail = true;
       _error = null;
       _detail = null;
@@ -611,9 +642,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     final dio = server.api.dio;
     final api = LessonApi(dio);
     final isBuiltIn = LocalLessonEngine.isBuiltInLesson(lesson.id);
+    final guest = context.read<AuthService?>()?.isGuest == true;
 
     Future<void> applyOfflineDetail() async {
-      final cached = await _offlineStore.loadLessonDetail(lesson.id);
+      final cached = guest ? null : await _offlineStore.loadLessonDetail(lesson.id);
       final localDetail = cached ?? LocalLessonEngine.builtInDetail(lesson.id);
       if (localDetail == null) {
         if (mounted && epoch == _detailEpoch) {
@@ -621,7 +653,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         }
         return;
       }
-      final offlineAll = await _offlineStore.loadProgress();
+      final offlineAll = guest ? <ProgressEntry>[] : await _offlineStore.loadProgress();
       final offlineLesson = offlineAll.where((e) => e.lessonId == lesson.id).toList();
       if (!mounted || epoch != _detailEpoch) return;
       setState(() {
@@ -631,7 +663,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         _allProgress = offlineAll;
         _serverProgressAvailable = offlineAll.isNotEmpty;
       });
-      unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
+      if (!guest) unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
     }
 
     if (isBuiltIn) {
@@ -646,63 +678,48 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     try {
       final detail = await api.detail(lesson.id);
       if (!mounted || epoch != _detailEpoch) return;
-      final allowRefAudio =
-          FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
-      final sampleTargets = detail.sections.where((s) => s.hasSample && s.sampleUrl.isNotEmpty).toList();
-      final sectionAudioTargets = detail.sections
-          .where((s) => !(s.hasSample && s.sampleUrl.isNotEmpty) && s.audioUrl.isNotEmpty)
-          .toList();
-      final signedList = await Future.wait<String?>([
-        if (allowRefAudio) _signPath(dio, '/api/heritage/${lesson.id}/audio') else Future.value(null),
-        for (final s in sampleTargets) _signPath(dio, s.sampleUrl),
-        if (allowRefAudio)
-          for (final s in sectionAudioTargets) _signPath(dio, s.audioUrl),
-      ]);
-      if (!mounted || epoch != _detailEpoch) return;
-      _signedRefUrl = signedList[0];
-      for (var i = 0; i < sampleTargets.length; i++) {
-        final signed = signedList[i + 1];
-        if (signed != null) _signedSampleUrls[sampleTargets[i].index] = signed;
-      }
-      if (allowRefAudio) {
-        final offset = 1 + sampleTargets.length;
-        for (var i = 0; i < sectionAudioTargets.length; i++) {
-          final signed = signedList[offset + i];
-          if (signed != null) _signedSampleUrls[sectionAudioTargets[i].index] = signed;
-        }
-      }
-      List<ProgressEntry> progress = [];
-      List<ProgressEntry> allProgress = [];
-      bool serverOk = false;
-      DateTime? serverToday;
-      try {
-        final page = await api.myProgress(limit: 400);
-        allProgress = page.items;
-        progress = allProgress.where((e) => e.lessonId == lesson.id).toList();
-        serverToday = parsePracticeDate(
-          page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
-          utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
-        );
-        serverOk = true;
-      } catch (_) {}
-      if (!mounted || epoch != _detailEpoch) return;
       setState(() {
         _detail = detail;
         _offlineMode = false;
-        _serverProgress = progress;
-        _allProgress = allProgress;
-        _serverProgressAvailable = serverOk;
-        _serverToday = serverToday;
+        _serverProgressAvailable = false;
+        _serverToday = null;
       });
-      unawaited(
-        _offlineStore.saveLessonDetail(detail).then((_) {
-          if (mounted && epoch == _detailEpoch) {
-            return _refreshOfflineAudioStatus(detail, epoch);
-          }
-        }),
-      );
+      if (!guest && detail.sections.isNotEmpty) {
+        unawaited(_loadProgress(api, lesson.id, epoch));
+      }
+      if (!guest) {
+        final write = _offlineStore.saveLessonDetail(detail);
+        _detailCacheWrite = write;
+        unawaited(
+          write.then((_) {
+            if (mounted && epoch == _detailEpoch) {
+              return _refreshOfflineAudioStatus(detail, epoch);
+            }
+          }),
+        );
+      }
     } catch (e) {
-      final cached = await _offlineStore.loadLessonDetail(lesson.id);
+      if (!mounted || epoch != _detailEpoch) return;
+      if (e is DioException && e.response?.statusCode == 400) {
+        try {
+          final response = await dio.get('/api/heritage/${Uri.encodeComponent(lesson.id)}');
+          if (!mounted || epoch != _detailEpoch) return;
+          final data = response.data;
+          if (data is Map && data['id'] == lesson.id) {
+            final text = LessonDetail.fromJson({
+              'id': lesson.id,
+              'title': lesson.title,
+              'lyrics_plain': data['lyrics'],
+              'lyrics_with_ornaments': data['lyrics_with_ornaments'],
+            });
+            if (text.plainLyrics.trim().isNotEmpty || text.ornamentedLyrics.trim().isNotEmpty) {
+              setState(() => _detail = text);
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+      final cached = guest ? null : await _offlineStore.loadLessonDetail(lesson.id);
       if (cached != null || LocalLessonEngine.isBuiltInLesson(lesson.id)) {
         await applyOfflineDetail();
       } else if (mounted && epoch == _detailEpoch) {
@@ -713,21 +730,44 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     }
   }
 
+  int _progressRequest = 0;
+
+  Future<void> _loadProgress(LessonApi api, String lessonId, int epoch) async {
+    final request = ++_progressRequest;
+    try {
+      final page = await api.myProgress(limit: 400);
+      if (!mounted || epoch != _detailEpoch || request != _progressRequest || _offlineMode) return;
+      setState(() {
+        _allProgress = page.items;
+        _serverProgress = page.items.where((e) => e.lessonId == lessonId).toList();
+        _serverToday = parsePracticeDate(
+          page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
+          utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
+        );
+        _serverProgressAvailable = true;
+      });
+    } catch (_) {}
+  }
+
   Future<void> _refreshOfflineAudioStatus(LessonDetail detail, int epoch) async {
     if (kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id) || detail.sections.isEmpty) {
       return;
     }
+    if (_downloadingOffline) return;
+    final check = ++_cacheCheck;
     final count = await _offlineStore.cachedSectionAudioCount(
       detail.id,
       detail.sections.map((s) => s.index),
     );
     if (!mounted || epoch != _detailEpoch) return;
+    if (check != _cacheCheck || _downloadingOffline) return;
     if (_offlineCachedSections != count) {
       setState(() => _offlineCachedSections = count);
     }
   }
 
   Future<void> _downloadLessonOffline() async {
+    if (context.read<AuthService?>()?.isGuest == true) return;
     final detail = _detail;
     if (detail == null || _downloadingOffline || kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id)) {
       return;
@@ -740,6 +780,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     if (total == 0) return;
 
     setState(() {
+      _cacheCheck++;
       _downloadingOffline = true;
       _offlineDownDone = 0;
       _offlineDownTotal = total;
@@ -748,8 +789,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     var saved = 0;
     var failed = false;
     try {
-      await _offlineStore.saveLessons(_lessons);
-      await _offlineStore.saveLessonDetail(detail);
+      await _detailCacheWrite;
       for (final section in detail.sections) {
         if (!mounted || epoch != _detailEpoch) return;
         if (await _offlineStore.hasSectionAudio(detail.id, section.index)) {
@@ -818,6 +858,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   Future<Uint8List?> _fetchNativeSectionWav(Dio dio, LessonDetail detail, LessonSection section, int epoch) async {
+    await _detailCacheWrite;
+    if (!mounted || epoch != _detailEpoch) return null;
     final localWav = await _offlineStore.loadSectionAudio(detail.id, section.index);
     if (localWav != null && localWav.isNotEmpty) {
       return localWav;
@@ -838,13 +880,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         final bytes = Uint8List.fromList(data);
         final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes);
         if (wrote && mounted && epoch == _detailEpoch) {
-          unawaited(
-        _offlineStore.saveLessonDetail(detail).then((_) {
-          if (mounted && epoch == _detailEpoch) {
-            return _refreshOfflineAudioStatus(detail, epoch);
-          }
-        }),
-      );
+          unawaited(_refreshOfflineAudioStatus(detail, epoch));
         }
         return bytes;
       }
@@ -907,9 +943,81 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     unawaited(_samplePlayer.play());
   }
 
+  bool get _needsVideo =>
+      !kIsWeb && !_offlineMode && context.read<AuthService?>()?.isGuest == true;
+
+  String _webPhrasePath(LessonSection section) {
+    if (section.hasSample && section.sampleUrl.isNotEmpty) return section.sampleUrl;
+    if (section.practiceUrl.isNotEmpty) return section.practiceUrl;
+    final enabled = FeatureFlagsProvider.maybeOf(context, listen: false)?.heritageAudioPublic ?? true;
+    return enabled ? section.audioUrl : '';
+  }
+
+  Future<Uint8List?> _webPhraseAudio(Dio dio, LessonSection section) async {
+    final path = _webPhrasePath(section);
+    if (path.isEmpty) return null;
+    final response = await dio.get<List<int>>(path, options: Options(responseType: ResponseType.bytes));
+    final data = response.data;
+    if (data == null || data.isEmpty) return null;
+    final bytes = Uint8List.fromList(data);
+    return AudioWavUtils.isRiffWav(bytes) ? bytes : null;
+  }
+
+  void _missingPhrase() {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(strings.practiceNoRecording)));
+  }
+
+  Future<void> _openPhraseVideo(LessonSection section, {double start = 0, double? end}) async {
+    final detail = _detail;
+    if (detail == null || _phraseLocked) return;
+    final matched = detail.practiceVideoId.isNotEmpty;
+    final videoId = matched ? detail.practiceVideoId : detail.referenceVideoId;
+    if (videoId.isEmpty || (!matched && end != null)) {
+      _missingPhrase();
+      return;
+    }
+    await _stopSamplePlayback();
+    if (!mounted || detail != _detail || !_activeTab || _phraseLocked) return;
+    final from = (section.start + start).clamp(section.start, section.end).toDouble();
+    final to = end == null ? section.end : (section.start + end).clamp(from, section.end).toDouble();
+    if (to <= from) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                Expanded(child: Text(detail.title, style: Theme.of(ctx).textTheme.titleMedium)),
+                IconButton(onPressed: () => Navigator.of(ctx).pop(), tooltip: strings.closeBtn, icon: const HueIcon(HueIcons.close, decorative: true)),
+              ]),
+              if (!matched) Text(strings.practiceDifferentRecording),
+              if (matched) Text(section.lyrics, style: TextStyle(fontSize: _lyricSize, height: 1.5)),
+              const SizedBox(height: 12),
+              YoutubeEmbedPlayer(
+                youtubeUrl: '',
+                youtubeId: videoId,
+                playRequest: 1,
+                startSeconds: matched ? from : 0,
+                endSeconds: matched ? to : null,
+                playbackRate: matched ? _speed : 1,
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleSample(LessonSection section) async {
     final detail = _detail;
     if (detail == null) return;
+    if (_needsVideo) return _openPhraseVideo(section);
     final gen = ++_playGen;
     final dio = context.read<ServerConfig>().api.dio;
     final basePath = '/api/heritage/${detail.id}/audio';
@@ -925,10 +1033,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       }
       _activePlaySection = null;
       _samplePos.value = 0;
-      if (_offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id)) {
-        final cachedBytes = await _offlineStore.loadSectionAudio(detail.id, section.index);
+      final guest = context.read<AuthService?>()?.isGuest == true;
+      if (kIsWeb || _offlineMode || guest || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+        final wavBytes = kIsWeb
+            ? await _webPhraseAudio(dio, section)
+            : guest ? null : await _offlineStore.loadSectionAudio(detail.id, section.index);
         if (gen != _playGen || !mounted) return;
-        final wavBytes = cachedBytes ?? LocalLessonEngine.synthesizeSectionWav(detail, section);
+        if (wavBytes == null) return _missingPhrase();
         _activePlaySection = section.index;
         _samplePos.value = 0;
         await _playLocalWav(wavBytes, loop: true, gen: gen);
@@ -945,9 +1056,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
       final useSectionAudio = !useSample && allowRefAudio && section.audioUrl.isNotEmpty;
       if (!useSample && !allowRefAudio) {
-        final localWav = (await _fetchNativeSectionWav(dio, detail, section, _detailEpoch)) ??
-            LocalLessonEngine.synthesizeSectionWav(detail, section);
+        final localWav = await _fetchNativeSectionWav(dio, detail, section, _detailEpoch);
         if (gen != _playGen || !mounted) return;
+        if (localWav == null) return _missingPhrase();
         _activePlaySection = section.index;
         _samplePos.value = 0;
         await _playLocalWav(localWav, loop: true, gen: gen);
@@ -966,6 +1077,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           ? (_signedSampleUrls[section.index] ?? (await _signPath(dio, targetPath)))
           : (_signedRefUrl ?? (await _signPath(dio, targetPath)));
       if (gen != _playGen || !mounted) return;
+      if (url != null) {
+        if (useSample || useSectionAudio) {
+          _signedSampleUrls[section.index] = url;
+        } else {
+          _signedRefUrl = url;
+        }
+      }
       url ??= '${dio.options.baseUrl}$targetPath';
       final needsClip = !useSample && !useSectionAudio;
       final clipStart = needsClip ? Duration(milliseconds: (section.start * 1000).round()) : null;
@@ -988,9 +1106,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           _samplePos.value = 0;
           await _playSegment(resigned, clipStart: clipStart, clipEnd: clipEnd, loop: true, gen: gen);
         } else {
-          final fallbackWav = await _offlineStore.loadSectionAudio(detail.id, section.index) ??
-              LocalLessonEngine.synthesizeSectionWav(detail, section);
+          final fallbackWav = await _offlineStore.loadSectionAudio(detail.id, section.index);
           if (gen != _playGen || !mounted) return;
+          if (fallbackWav == null) return _missingPhrase();
           _activePlaySection = section.index;
           _samplePos.value = 0;
           await _playLocalWav(fallbackWav, loop: true, gen: gen);
@@ -1080,7 +1198,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
 
   Future<void> _playRefSegment(double start, double end, LessonSection section, {double leadIn = 0.25}) async {
     final detail = _detail;
-    if (detail == null || end <= start) return;
+    if (detail == null || end <= start || _phraseLocked) return;
+    if (_needsVideo) return _openPhraseVideo(section, start: math.max(0, start - leadIn), end: end);
     final gen = ++_playGen;
     _activePlaySection = null;
     _samplePos.value = 0;
@@ -1089,10 +1208,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     try {
       final clipStartSec = math.max(0.0, start - leadIn);
       final clipEndSec = end;
-      if (_offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id)) {
-        final cachedBytes = await _offlineStore.loadSectionAudio(detail.id, section.index);
+      final guest = context.read<AuthService?>()?.isGuest == true;
+      if (kIsWeb || _offlineMode || guest || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+        final wavBytes = kIsWeb
+            ? await _webPhraseAudio(dio, section)
+            : guest ? null : await _offlineStore.loadSectionAudio(detail.id, section.index);
         if (gen != _playGen || !mounted) return;
-        final wavBytes = cachedBytes ?? LocalLessonEngine.synthesizeSectionWav(detail, section);
+        if (wavBytes == null) return _missingPhrase();
         await _playLocalWav(
           wavBytes,
           loop: false,
@@ -1121,9 +1243,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       if (gen != _playGen || !mounted) return;
       if (url == null) {
         if (!allowRefAudio) {
-          final localWav = (await _fetchNativeSectionWav(dio, detail, section, _detailEpoch)) ??
-              LocalLessonEngine.synthesizeSectionWav(detail, section);
+          final localWav = await _fetchNativeSectionWav(dio, detail, section, _detailEpoch);
           if (gen != _playGen || !mounted) return;
+          if (localWav == null) return _missingPhrase();
           await _playLocalWav(
             localWav,
             loop: false,
@@ -1387,13 +1509,16 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       setState(() => _error = strings.practiceBusyScale);
       return;
     }
-    if (_rec.arming || _rec.stopping || _stopUiLock != null) return;
-    await _stopSamplePlayback();
-    if (!mounted) return;
+    if (!_activeTab || RecordingController.anyBusy || _stopUiLock != null) return;
+    final epochAtStart = _rec.epoch;
     _rec.arming = true;
+    await _stopSamplePlayback();
+    if (!mounted || !_activeTab || epochAtStart != _rec.epoch) return;
     final lessonAtStart = _selected?.id;
     setState(() => _countInSection = section.index);
-    if (!await _rec.hasPermission()) {
+    final granted = await _rec.hasPermission();
+    if (!mounted || !_activeTab || epochAtStart != _rec.epoch) return;
+    if (!granted) {
       _rec.arming = false;
       if (!mounted) return;
       setState(() {
@@ -1407,9 +1532,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       if (mounted) setState(() => _countInSection = null);
       return;
     }
-    final epochAtStart = _rec.epoch;
     final bpmVal = (((_detail?.bpm ?? 60) * _speed).round()).clamp(30, 200);
     final ok = await _runCountIn(bpmVal: bpmVal, epochAtStart: epochAtStart, lessonAtStart: lessonAtStart);
+    if (epochAtStart != _rec.epoch || !mounted || !_activeTab) return;
     if (!ok) {
       _rec.arming = false;
       if (mounted) setState(() => _countInSection = null);
@@ -1417,6 +1542,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     }
     final recPath = _practicePath(section.index);
     final started = await _rec.begin(
+      permissionGranted: true,
       mode: RecordingMode.section,
       path: recPath,
       sectionIndex: section.index,
@@ -1461,10 +1587,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   Future<void> _submitPractice(LessonSection section) async {
-    if (_practicingSection == section.index) return;
+    if (_phraseLocked) return;
+    final epoch = _detailEpoch;
     final detail = _detail;
     if (detail == null) return;
     final selectedTake = _selectedTakeRec(section.index);
+    final guest = context.read<AuthService?>()?.isGuest == true;
     final history = context.read<HistoryService>();
     final server = context.read<ServerConfig>();
     final rawTakeBytes = selectedTake?.bytes;
@@ -1484,15 +1612,15 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       } else {
         bytes = AudioWavUtils.ensureWavBytes(await File(path!).readAsBytes());
       }
-      final selectedTake = _selectedTakeRec(section.index);
       final effectiveSpeed = selectedTake?.speed ?? _speed;
       final dio = server.api.dio;
       final api = LessonApi(dio);
       final isBuiltIn = LocalLessonEngine.isBuiltInLesson(detail.id);
-      final useOnline = !_offlineMode &&
+      final useOnline = !_offlineMode && !guest &&
           !isBuiltIn &&
           await ConnectivityGuard.instance.isOnline;
 
+      if (!mounted || epoch != _detailEpoch) return;
       PracticeResult result;
       bool gradedOffline = false;
       if (!useOnline) {
@@ -1512,7 +1640,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             bytes,
             speed: effectiveSpeed,
             onProgress: (sent, total) {
-              if (!mounted) return;
+              if (!mounted || epoch != _detailEpoch) return;
               if (total > 0) _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
             },
           );
@@ -1530,10 +1658,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           );
         }
       }
-      if (!mounted || _selected?.id != detail.id) return;
+      if (!mounted || epoch != _detailEpoch) return;
       final stillSelectedTake = _selectedTakeRec(section.index)?.no == takeNo;
       setState(() {
-        if (gradedOffline) _offlineMode = true;
+        if (gradedOffline && !guest) _offlineMode = true;
         if (takeNo != null) {
           final m = _takeResults[section.index] ?? <int, PracticeResult>{};
           m[takeNo] = result;
@@ -1543,6 +1671,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           _results[section.index] = result;
         }
       });
+      if (guest) return;
       history.add(
             HistoryEntry(
               id: HistoryService.newId(),
@@ -1551,6 +1680,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
               status: 'done',
               at: DateTime.now(),
               score: result.metrics.score,
+              sectionIndex: section.index,
               detail: detail.id,
             ),
           );
@@ -1566,7 +1696,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           createdAt: nowIso,
         ));
         final offlineAll = await _offlineStore.loadProgress();
-        if (mounted && _selected?.id == detail.id) {
+        if (mounted && epoch == _detailEpoch) {
           setState(() {
             _allProgress = offlineAll;
             _serverProgress = offlineAll.where((e) => e.lessonId == detail.id).toList();
@@ -1574,24 +1704,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           });
         }
       } else {
-        try {
-          final page = await api.myProgress(limit: 400);
-          if (mounted && _selected?.id == detail.id) {
-            setState(() {
-              _allProgress = page.items;
-              _serverProgress = page.items.where((e) => e.lessonId == detail.id).toList();
-              _serverToday = parsePracticeDate(
-                page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
-                utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
-              ) ?? _serverToday;
-            });
-          }
-        } catch (_) {}
+        await _loadProgress(api, detail.id, epoch);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = _localizedError(e));
+      if (mounted && epoch == _detailEpoch) setState(() => _error = _localizedError(e));
     } finally {
-      if (mounted) {
+      if (mounted && epoch == _detailEpoch) {
         _uploadProgress.value = null;
         setState(() => _practicingSection = null);
       }
@@ -1658,6 +1776,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   }
 
   Future<void> _toggleScaleRecord() async {
+    if (_scaleBusy) return;
     if (_rec.isScaleRecording) {
       await _stopActiveRecording();
       return;
@@ -1669,15 +1788,18 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       });
       return;
     }
-    if (_rec.arming || _rec.stopping || _stopUiLock != null) return;
-    await _stopSamplePlayback();
-    if (!mounted) return;
+    if (!_activeTab || RecordingController.anyBusy || _stopUiLock != null) return;
+    final epochAtStart = _rec.epoch;
     _rec.arming = true;
+    await _stopSamplePlayback();
+    if (!mounted || !_activeTab || epochAtStart != _rec.epoch) return;
     setState(() {
       _scaleError = null;
       _scaleCanRetry = false;
     });
-    if (!await _rec.hasPermission()) {
+    final granted = await _rec.hasPermission();
+    if (!mounted || !_activeTab || epochAtStart != _rec.epoch) return;
+    if (!granted) {
       _rec.arming = false;
       if (!mounted) return;
       setState(() {
@@ -1690,14 +1812,15 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       _rec.arming = false;
       return;
     }
-    final epochAtStart = _rec.epoch;
     final ok = await _runCountIn(bpmVal: 60, epochAtStart: epochAtStart);
+    if (epochAtStart != _rec.epoch || !mounted || !_activeTab) return;
     if (!ok) {
       _rec.arming = false;
       if (mounted) setState(() {});
       return;
     }
     final started = await _rec.begin(
+      permissionGranted: true,
       mode: RecordingMode.scale,
       path: _scalePathTmp(),
     );
@@ -1715,18 +1838,21 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       _scaleCanRetry = false;
       _scaleResult = null;
     });
+    final recordingEpoch = _rec.epoch;
     _scaleAutoStop = Timer(const Duration(seconds: 18), () {
-      if (mounted && _rec.isScaleRecording && _rec.epoch == epochAtStart) {
+      if (mounted && _rec.isScaleRecording && _rec.epoch == recordingEpoch) {
         _stopActiveRecording();
       }
     });
   }
 
   Future<void> _submitScalePractice() async {
-    if (_scaleBusy) return;
+    if (_scaleBusy || RecordingController.anyBusy) return;
+    final epoch = _detailEpoch;
     final scale = _selectedScale;
     final path = _scalePath;
     if (scale == null || (path == null && _scaleBytes == null)) return;
+    final guest = context.read<AuthService?>()?.isGuest == true;
     final history = context.read<HistoryService>();
     final server = context.read<ServerConfig>();
     setState(() {
@@ -1740,9 +1866,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       final bytes = AudioWavUtils.ensureWavBytes(rawBytes);
       final dio = server.api.dio;
       final api = LessonApi(dio);
-      final useOnline = !_offlineMode &&
+      final useOnline = !_offlineMode && !guest &&
           await ConnectivityGuard.instance.isOnline;
 
+      if (!mounted || epoch != _detailEpoch) return;
       ScalePractice result;
       if (!useOnline) {
         result = await LocalScaleEngine.practiceScale(
@@ -1763,11 +1890,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             bytes,
             transpose: _scaleTranspose,
           );
-          if (mounted) setState(() => _offlineMode = true);
+          if (mounted && epoch == _detailEpoch) setState(() => _offlineMode = true);
         }
       }
-      if (!mounted) return;
+      if (!mounted || epoch != _detailEpoch) return;
       setState(() => _scaleResult = result);
+      if (guest) return;
       history.add(
             HistoryEntry(
               id: HistoryService.newId(),
@@ -1780,23 +1908,24 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             ),
           );
     } catch (e) {
-      if (mounted) {
+      if (mounted && epoch == _detailEpoch) {
         setState(() {
           _scaleError = _localizedError(e);
           _scaleCanRetry = true;
         });
       }
     } finally {
-      if (mounted) setState(() => _scaleBusy = false);
+      if (mounted && epoch == _detailEpoch) setState(() => _scaleBusy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     strings = context.watch<LocaleProvider>().strings;
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(AppSpacing.md),
-      children: [
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (_loadingLessons)
           const Column(
             children: [
@@ -1818,9 +1947,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             decoration: InputDecoration(labelText: strings.practicePickLesson, border: const OutlineInputBorder()),
             items: [
               for (final l in _lessons)
-                DropdownMenuItem(value: l, child: Text(l.title, overflow: TextOverflow.ellipsis)),
+                DropdownMenuItem(value: l, child: Text(
+                  l.lyricsOnly ? '${strings.lyricsOnlyLabel} · ${l.title}' : l.title,
+                  overflow: TextOverflow.ellipsis,
+                )),
             ],
-            onChanged: (l) {
+            onChanged: _phraseLocked || _scaleBusy ? null : (l) {
               if (l != null) _openLesson(l);
             },
           ),
@@ -1847,10 +1979,14 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
         if (_loadingDetail)
           const Padding(padding: EdgeInsets.all(AppSpacing.lg), child: Center(child: CircularProgressIndicator())),
         if (_detail != null) ...[
-          _buildPracticeToolbar(),
-          for (final section in _detail!.sections) _buildSectionCard(section),
-          const SizedBox(height: 12),
-          _buildProgressCard(),
+          if (_detail!.sections.isEmpty)
+            _textOnlyLesson(_detail!)
+          else ...[
+            _buildPracticeToolbar(),
+            _buildSectionCard(_detail!.sections[_phrase.clamp(0, _detail!.sections.length - 1)]),
+            const SizedBox(height: 12),
+            _buildProgressCard(),
+          ],
         ],
         if (_scales.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -1868,7 +2004,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             recording: _rec.isScaleRecording,
             onToggleRecord: _toggleScaleRecord,
             busy: _scaleBusy,
-            arming: _rec.arming,
+            arming: _rec.arming || _rec.isSectionRecording,
             countInLeft: _countInLeft,
             errorMessage: _scaleError,
             onRetryError: (_scaleCanRetry && _scalePath != null && !_scaleBusy && !_rec.isScaleRecording && !_rec.arming)
@@ -1887,17 +2023,19 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                 _scaleCanRetry = false;
               }),
             ),
-            if (_scaleResult != null && _scaleBytes != null) ...[
+            if (!_rec.isScaleRecording && !_rec.isSectionRecording && !_rec.arming && _scaleResult != null && _scaleBytes != null) ...[
               const SizedBox(height: 8),
               AudioPlayerBar(bytes: _scaleBytes),
             ],
           ],
-        ],
+        ]),
     );
   }
 
   Uint8List? _cachedScaleRefBytes() {
-    if (!_offlineMode || _selectedScale == null) return null;
+    if (_selectedScale == null) return null;
+    if (!_offlineMode && context.read<AuthService?>()?.isGuest != true) return null;
+    if (!LocalScaleEngine.listScales().any((s) => s.id == _selectedScale!.id)) return null;
     final key = '${_selectedScale!.id}_$_scaleTranspose';
     if (_offlineScaleCacheKey == key && _offlineScaleRefBytes != null) {
       return _offlineScaleRefBytes;
@@ -1908,6 +2046,21 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       transpose: _scaleTranspose,
     );
     return _offlineScaleRefBytes;
+  }
+
+  Widget _textOnlyLesson(LessonDetail detail) {
+    final text = [detail.ornamentedLyrics, detail.plainLyrics, detail.lyrics]
+        .map((line) => line.trim()).where((line) => line.isNotEmpty).firstOrNull;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(text == null ? strings.noLyricsYet : strings.practiceTextOnly),
+        if (text != null) ...[
+          TextButton.icon(onPressed: _showSongText, icon: const HueIcon(HueIcons.menuBook), label: Text(strings.allLyrics)),
+          SelectableText(text, style: TextStyle(height: 1.65, fontSize: _lyricSize)),
+        ],
+      ]),
+    );
   }
 
   Widget _buildPracticeToolbar() {
@@ -1928,7 +2081,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                 visualDensity: VisualDensity.standard,
                 label: Text('${v}x', style: const TextStyle(fontSize: AppFontSize.xs)),
                 selected: _speed == v,
-                onSelected: (_) => _setSpeed(v),
+                onSelected: _phraseLocked ? null : (_) => _setSpeed(v),
               ),
             Switch(
               value: _countIn,
@@ -1959,6 +2112,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   Widget _buildLessonHeader() {
     final d = _detail;
     final sel = _selected!;
+    final guest = context.read<AuthService?>()?.isGuest == true;
     final canDownloadOffline = !kIsWeb &&
         d != null &&
         !LocalLessonEngine.isBuiltInLesson(d.id) &&
@@ -1979,9 +2133,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
           if (sel.type.isNotEmpty) Chip(label: Text(sel.type, style: const TextStyle(fontSize: AppFontSize.xs))),
           if (sel.modeSystem.isNotEmpty) Chip(label: Text(strings.lessonModeChip(sel.modeSystem), style: const TextStyle(fontSize: AppFontSize.xs))),
           if (sel.bpm != null) Chip(label: Text('${sel.bpm!.toStringAsFixed(0)} BPM', style: const TextStyle(fontSize: AppFontSize.xs))),
-          if (d != null) Chip(label: Text(strings.lessonSectionCount(d.sections.length), style: const TextStyle(fontSize: AppFontSize.xs))),
+          if (d != null && d.sections.isNotEmpty) Chip(label: Text(strings.lessonSectionCount(d.sections.length), style: const TextStyle(fontSize: AppFontSize.xs))),
           if (!kIsWeb && d != null && !LocalLessonEngine.isBuiltInLesson(d.id))
-            if (_downloadingOffline)
+            if (guest && canDownloadOffline)
+              Text(strings.signInForLessonDownload, style: Theme.of(context).textTheme.bodySmall)
+            else if (_downloadingOffline)
               Chip(
                 avatar: const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                 label: Text(
@@ -2008,7 +2164,153 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
     );
   }
 
+  bool get _phraseLocked => _rec.isScaleRecording || _rec.isSectionRecording || _rec.arming || _countInSection != null || _practicingSection != null;
+
+  Future<void> _choosePhrase(int index) async {
+    final detail = _detail;
+    if (_phraseLocked || detail == null || index < 0 || index >= detail.sections.length || index == _phrase) return;
+    await _stopSamplePlayback();
+    if (!mounted || detail != _detail || _phraseLocked) return;
+    setState(() {
+      _phrase = index;
+      _takePreview = null;
+    });
+  }
+
+  Widget _phrasePicker(LessonSection section) {
+    final sections = _detail!.sections;
+    return Row(children: [
+      IconButton(
+        tooltip: MaterialLocalizations.of(context).previousPageTooltip,
+        icon: const HueIcon(HueIcons.chevronLeft, decorative: true),
+        onPressed: _phraseLocked || _phrase == 0 ? null : () => _choosePhrase(_phrase - 1),
+      ),
+      Expanded(
+        child: DropdownButton<int>(
+          value: _phrase,
+          isExpanded: true,
+          alignment: Alignment.center,
+          items: [
+            for (final (index, item) in sections.indexed)
+              DropdownMenuItem(
+                value: index,
+                child: Text('${strings.practiceSentence} ${item.index + 1} / ${sections.length}   ·   ${item.start.round()}–${item.end.round()} s',
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _phraseLocked ? null : (i) { if (i != null) _choosePhrase(i); },
+        ),
+      ),
+      if (section.hasSample) HueIcon(HueIcons.recordVoiceOver, size: 18, color: AppTheme.goldReadable(context)),
+      IconButton(
+        tooltip: MaterialLocalizations.of(context).nextPageTooltip,
+        icon: const HueIcon(HueIcons.chevronRight, decorative: true),
+        onPressed: _phraseLocked || _phrase + 1 == sections.length ? null : () => _choosePhrase(_phrase + 1),
+      ),
+    ]);
+  }
+
+  void _showSongText() {
+    final detail = _detail!;
+    final plain = detail.plainLyrics.trim();
+    final ornamented = detail.ornamentedLyrics.trim();
+    final both = plain.isNotEmpty && ornamented.isNotEmpty && plain != ornamented;
+    var useOrnaments = ornamented.isNotEmpty;
+    final fallback = detail.lyrics.trim().isNotEmpty ? detail.lyrics : detail.sections.map((s) => s.lyrics).join('\n');
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(builder: (context, refresh) {
+        final text = useOrnaments ? ornamented : plain.isNotEmpty ? plain : fallback;
+        return Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text(detail.title, style: Theme.of(context).textTheme.headlineSmall)),
+              const CloseButton(),
+            ]),
+            if (both)
+              Wrap(spacing: AppSpacing.sm, children: [
+                for (final use in [false, true])
+                  ChoiceChip(label: Text(use ? strings.lyricsTabOrnament : strings.lyricsTabPlain),
+                    selected: use == useOrnaments, onSelected: (_) => refresh(() => useOrnaments = use)),
+              ]),
+            Flexible(child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: SelectableText(text.trim().isEmpty ? strings.noLyricsYet : text,
+                style: TextStyle(height: 1.7, fontSize: _lyricSize)),
+            )),
+          ]),
+        );
+      }),
+    );
+  }
+
+  Widget _phraseLyrics(LessonSection section) {
+    final scheme = Theme.of(context).colorScheme;
+    final sections = _detail!.sections;
+    final lines = section.lyrics.split('\n').where((line) => line.trim().isNotEmpty).toList();
+    final recording = _rec.isSectionRecording && _rec.activeSection == section.index;
+    final playing = _playingSample[section.index] == true || _looping[section.index] == true;
+    final synced = lines.length == section.lineTimes.length && lines.isNotEmpty;
+    final neighbors = <int>[_phrase - 1, _phrase + 1];
+    Widget neighbor(int index) {
+      if (index < 0 || index >= sections.length) return const SizedBox.shrink();
+      final label = sections[index].lyrics.trim();
+      if (label.isEmpty) return const SizedBox.shrink();
+      return Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+        style: TextStyle(fontSize: AppFontSize.lg, color: scheme.onSurfaceVariant, height: 1.7));
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(color: AppTheme.lyricsSurface(context), borderRadius: BorderRadius.circular(AppRadius.sm)),
+      child: Column(children: [
+        neighbor(neighbors.first),
+        AnimatedBuilder(
+          animation: Listenable.merge([_recElapsed, _samplePos]),
+          builder: (context, _) {
+            final pos = (recording ? _recElapsed.value * _speed : _samplePos.value) + section.start;
+            final active = synced && (recording || playing)
+                ? section.lineTimes.indexWhere((t) => t.start <= pos && pos < t.end)
+                : -1;
+            return Column(children: [
+              if (lines.isEmpty) Text(strings.noLyricsYet),
+              for (final (i, line) in lines.indexed)
+                Text(line,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    height: 1.65, fontSize: _lyricSize,
+                    color: i == active ? scheme.primary : scheme.onSurface,
+                    fontWeight: i == active ? FontWeight.w700 : FontWeight.w500,
+                    decoration: i == active ? TextDecoration.underline : null,
+                  )),
+            ]);
+          },
+        ),
+        neighbor(neighbors.last),
+        Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            TextButton.icon(onPressed: recording ? null : _showSongText, icon: const HueIcon(HueIcons.menuBook, decorative: true), label: Text(strings.allLyrics)),
+            for (final delta in [-2, 2])
+              TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: _lyricSize + delta < 15 || _lyricSize + delta > 27 ? null : () => setState(() => _lyricSize += delta),
+                child: Text(delta < 0 ? 'A−' : 'A+', semanticsLabel: delta < 0 ? strings.lyricsFontDecrease : strings.lyricsFontIncrease),
+              ),
+          ]),
+      ]),
+    );
+  }
+
   Widget _buildSectionCard(LessonSection section) {
+    final video = _needsVideo;
+    final matchedVideo = video && _detail!.practiceVideoId.isNotEmpty;
+    final canPlay = kIsWeb
+        ? _webPhrasePath(section).isNotEmpty
+        : !video || matchedVideo || _detail!.referenceVideoId.isNotEmpty;
     final scheme = Theme.of(context).colorScheme;
     final result = _results[section.index];
     final recorded = _takes[section.index]?.isNotEmpty == true || _recordPaths.containsKey(section.index);
@@ -2021,40 +2323,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-            Row(
-              children: [
-                Text('${strings.practiceSentence} ${section.index + 1}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(width: 8),
-                Text('${section.start.toStringAsFixed(0)}s - ${section.end.toStringAsFixed(0)}s',
-                    style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant)),
-                if (section.hasSample) ...[
-                  const SizedBox(width: 8),
-                  HueIcon(HueIcons.recordVoiceOver, size: 14, color: AppTheme.goldReadable(context)),
-                ],
-              ],
-            ),
-            if (section.lyrics.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: Text(section.lyrics, style: const TextStyle(fontSize: AppFontSize.sm, height: 1.4)),
-              ),
-            const SizedBox(height: 6),
-            Wrap(
+            _phrasePicker(section),
+            const SizedBox(height: AppSpacing.sm),
+            LayoutBuilder(builder: (context, bounds) {
+              final actions = Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
-                OutlinedButton.icon(
-                  icon: HueIcon(((_looping[section.index] ?? false)) ? HueIcons.stop : HueIcons.headphones, size: 16, decorative: true),
-                  label: Text((_looping[section.index] ?? false) ? strings.practiceStopSample : strings.practiceListenLoop),
-                  onPressed: () => _toggleSample(section),
-                ),
-                if (section.hasSample)
-                  OutlinedButton.icon(
-                    icon: HueIcon(_playingSample[section.index] == true ? HueIcons.stop : HueIcons.recordVoiceOver, size: 16, decorative: true),
-                    label: Text(_playingSample[section.index] == true ? strings.practiceStopSample : strings.practiceListenSample),
-                    style: OutlinedButton.styleFrom(foregroundColor: AppTheme.goldReadable(context)),
-                    onPressed: () => _toggleMasterSample(section),
-                  ),
                 ValueListenableBuilder<int>(
                   valueListenable: _countInLeft,
                   builder: (context, countLeft, _) {
@@ -2073,18 +2348,37 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                         backgroundColor: sectionRecording ? AppTheme.statusReadable(context, AppStatusKind.danger) : null,
                         foregroundColor: sectionRecording ? scheme.onError : null,
                       ),
-                      onPressed: counting || _rec.arming ? null : () => _toggleRecord(section),
+                      onPressed: !sectionRecording && (counting || _phraseLocked) ? null : () => _toggleRecord(section),
                     );
                   },
                 ),
+                if (canPlay)
+                  OutlinedButton.icon(
+                    icon: HueIcon(video ? HueIcons.smartDisplay : (_looping[section.index] == true ? HueIcons.stop : HueIcons.headphones),
+                        size: 16, decorative: true),
+                    label: Text(video
+                        ? (matchedVideo ? strings.practiceVideo : strings.practiceOtherVideo)
+                        : (_looping[section.index] == true ? strings.practiceStopSample : strings.practiceListenLoop)),
+                    onPressed: _phraseLocked ? null : () => _toggleSample(section),
+                  ),
+                if (kIsWeb && !canPlay)
+                  Text(strings.practiceWebUnavailable, style: Theme.of(context).textTheme.bodySmall),
+                if (video && !matchedVideo)
+                  Text(strings.practiceNativeLogin, style: Theme.of(context).textTheme.bodySmall),
+                if (section.hasSample && context.read<AuthService?>()?.isGuest != true)
+                  OutlinedButton.icon(
+                    icon: HueIcon(_playingSample[section.index] == true ? HueIcons.stop : HueIcons.recordVoiceOver, size: 16, decorative: true),
+                    label: Text(_playingSample[section.index] == true ? strings.practiceStopSample : strings.practiceListenSample),
+                    style: OutlinedButton.styleFrom(foregroundColor: AppTheme.goldReadable(context)),
+                    onPressed: _phraseLocked ? null : () => _toggleMasterSample(section),
+                  ),
                 ValueListenableBuilder<int>(
                   valueListenable: _countInLeft,
                   builder: (context, countLeft, _) {
-                    final sectionRecording = _rec.isSectionRecording && _rec.activeSection == section.index;
                     return CommonButton(
                       label: strings.practiceGrade,
                       loading: _practicingSection == section.index,
-                      onPressed: recorded && _practicingSection != section.index && !sectionRecording && countLeft == 0 && !_rec.arming
+                      onPressed: recorded && !_phraseLocked && countLeft == 0
                           ? () => _submitPractice(section)
                           : null,
                     );
@@ -2094,7 +2388,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                   OutlinedButton.icon(
                     icon: const HueIcon(HueIcons.refresh, size: 16),
                     label: Text(strings.practiceRegrade),
-                    onPressed: _practicingSection == section.index ? null : () => _submitPractice(section),
+                    onPressed: _phraseLocked ? null : () => _submitPractice(section),
                   ),
                 if (result?.userMidi.isNotEmpty == true)
                   OutlinedButton.icon(
@@ -2103,7 +2397,19 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                     onPressed: _downloadingMidi ? null : () => _downloadPracticeMidi(result!),
                   ),
               ],
-            ),
+            );
+              final lyrics = _phraseLyrics(section);
+              if (bounds.maxWidth >= 520 && MediaQuery.textScalerOf(context).scale(16) <= 20) {
+                return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(flex: 3, child: lyrics),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(flex: 2, child: actions),
+                ]);
+              }
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                lyrics, const SizedBox(height: AppSpacing.md), actions,
+              ]);
+            }),
             if (_practicingSection == section.index)
               Padding(
                 padding: const EdgeInsets.only(top: AppSpacing.sm),
@@ -2119,7 +2425,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                 ),
               ),
             if (_detail?.contourF0.isNotEmpty ?? false) ...[
-              _buildSectionGuide(section),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(strings.practiceGuideTitle, style: Theme.of(context).textTheme.labelLarge),
+                leading: const HueIcon(HueIcons.musicNote, decorative: true),
+                initiallyExpanded: MediaQuery.sizeOf(context).height >= 600,
+                children: [_buildSectionGuide(section)],
+              ),
               const SizedBox(height: 8),
             ],
             if (_rec.isSectionRecording && _rec.activeSection == section.index) ...[
@@ -2223,7 +2535,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                 ],
               ),
               _buildTakeScoreRow(section),
-              AudioPlayerBar(bytes: _selectedTakeRec(section.index)?.bytes),
+              if (!_rec.isScaleRecording && !_rec.isSectionRecording && !_rec.arming)
+                AudioPlayerBar(bytes: _selectedTakeRec(section.index)?.bytes),
             ] else if (recorded && _recordPaths[section.index] != null) ...[
               const SizedBox(height: 8),
               Row(
@@ -2578,9 +2891,6 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
   Widget _buildSectionGuide(LessonSection section) {
     final scheme = Theme.of(context).colorScheme;
     final spots = _guideSpots(section);
-    final lines = section.lyrics.isEmpty
-        ? <String>[]
-        : section.lyrics.split('\n').where((l) => l.trim().isNotEmpty).toList();
     final boundaries = <double>[
       for (final lt in section.lineTimes)
         if (lt.start - section.start > 0.01) lt.start - section.start,
@@ -2592,15 +2902,6 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              HueIcon(HueIcons.musicNote, size: 13, color: AppTheme.goldReadable(context)),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(strings.practiceGuideTitle, style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant)),
-              ),
-            ],
-          ),
           if (spots.isNotEmpty)
             RepaintBoundary(
               child: SizedBox(
@@ -2657,57 +2958,6 @@ class _LessonPracticeViewState extends State<LessonPracticeView> {
                 }(),
               ),
             ),
-          if (lines.isNotEmpty)
-            () {
-              final recActive = _rec.isSectionRecording && _rec.activeSection == section.index;
-              final playActive = !recActive &&
-                  ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
-              Widget buildLines(int current) => Padding(
-                    padding: const EdgeInsets.only(top: AppSpacing.xs),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (var i = 0; i < lines.length; i++)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 0),
-                            child: Text(
-                              lines[i],
-                              style: TextStyle(
-                                fontSize: i == current ? 14 : 12,
-                                height: 1.35,
-                                fontWeight: i == current ? FontWeight.bold : FontWeight.w400,
-                                color: i == current ? AppTheme.goldReadable(context) : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-              if (!recActive && !playActive) {
-                return buildLines(-1);
-              }
-              return AnimatedBuilder(
-                animation: Listenable.merge([_recElapsed, _samplePos]),
-                builder: (context, _) {
-                  final rAct = _rec.isSectionRecording && _rec.activeSection == section.index;
-                  final pAct = !rAct &&
-                      ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
-                  final activePos = rAct
-                      ? _recElapsed.value * _speed
-                      : (pAct ? _samplePos.value : -1.0);
-                  final current = activePos >= 0
-                      ? currentLineIndex(
-                          lineTimes: section.lineTimes,
-                          lineCount: lines.length,
-                          duration: section.duration,
-                          elapsed: activePos,
-                          offset: section.start,
-                        )
-                      : -1;
-                  return buildLines(current);
-                },
-              );
-            }(),
         ],
       ),
     );

@@ -21,7 +21,7 @@ class FeatureHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final gold = AppTheme.goldReadable(context);
+    final short = MediaQuery.sizeOf(context).height < 480;
     return RepaintBoundary(
       child: Container(
         width: double.infinity,
@@ -39,26 +39,8 @@ class FeatureHeader extends StatelessWidget {
             final headerRow = Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Container(
-                  width: 3,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: gold,
-                    borderRadius: BorderRadius.circular(AppRadius.xs),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.md),
-                if (icon != null) ...[
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(AppRadius.sm),
-                      border: Border.all(color: scheme.outline, width: 1),
-                    ),
-                    child: HueIcon(icon!, size: 20, color: scheme.onPrimaryContainer),
-                  ),
+                if (icon != null && constraints.maxWidth >= AppBreakpoints.compact) ...[
+                  HueIcon(icon!, size: 22, color: scheme.onPrimaryContainer, decorative: true),
                   const SizedBox(width: AppSpacing.md),
                 ],
                 Expanded(
@@ -73,13 +55,13 @@ class FeatureHeader extends StatelessWidget {
                         style: TextStyle(
                           fontFamily: AppTheme.displayFontFamily,
                           fontFamilyFallback: const [AppTheme.bodyFontFamily],
-                          fontSize: AppFontSize.title,
+                          fontSize: short ? AppFontSize.title : AppFontSize.headline,
                           fontWeight: FontWeight.w700,
                           height: 1.25,
                           color: scheme.onSurface,
                         ),
                       ),
-                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      if (!short && subtitle != null && subtitle!.isNotEmpty) ...[
                         const SizedBox(height: 2),
                         Text(
                           subtitle!,
@@ -87,7 +69,7 @@ class FeatureHeader extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: AppTheme.bodyFontFamily,
-                            fontSize: AppFontSize.sm,
+                            fontSize: AppFontSize.md,
                             height: 1.35,
                             color: scheme.onSurfaceVariant,
                           ),

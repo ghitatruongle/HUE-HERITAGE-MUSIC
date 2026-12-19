@@ -84,12 +84,20 @@ def test_beta3_security_headers_allow_youtube_csp_and_scoped_referrer(monkeypatc
 
     r_health = client.get("/health")
     assert r_health.status_code == 200
-    assert r_health.json()["version"] == "0.0.6"
+    assert r_health.json()["version"] == "0.0.7"
     assert r_health.headers.get("referrer-policy") == "no-referrer"
     csp = r_health.headers.get("content-security-policy", "")
     assert "https://www.youtube.com" in csp
     assert "https://www.youtube-nocookie.com" in csp
-    assert "https://i.ytimg.com" in csp
+    directives = {d.split()[0]: d.split()[1:] for d in csp.split(";") if d.strip()}
+    assert set(directives["media-src"]) == {"'self'", "blob:", "data:"}
+    assert "https://i.ytimg.com" in directives["img-src"]
+    assert "blob:" in directives["connect-src"]
+    assert "data:" not in directives["connect-src"]
+    assert "https://i.ytimg.com" in directives["connect-src"]
+    assert "https://i3.ytimg.com" in directives["connect-src"]
+    assert "https://www.youtube.com/iframe_api" in directives["script-src"]
+    assert "https://www.youtube.com/s/player/" in directives["script-src"]
     assert "frame-ancestors 'none'" in csp
 
     r_api = client.get("/api/system/features")

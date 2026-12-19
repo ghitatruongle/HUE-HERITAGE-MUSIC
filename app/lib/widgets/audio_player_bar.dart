@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'media_visibility.dart';
 
 import '../core/theme/app_theme.dart';
 import 'package:just_audio/just_audio.dart';
@@ -59,6 +60,14 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     widget.pauseSignal?.addListener(_onPauseSignal);
     widget.playSignal?.addListener(_onPlaySignal);
     _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!MediaVisibility.of(context) && _player.playing) {
+      unawaited(_player.pause());
+    }
   }
 
   void _onPauseSignal() {
@@ -205,7 +214,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       }
       if (gen != _loadGen || !mounted) return;
       setState(() => _ready = true);
-      if (widget.autoPlay) {
+      if (widget.autoPlay && MediaVisibility.of(context)) {
         await _player.play();
       }
     } catch (e) {

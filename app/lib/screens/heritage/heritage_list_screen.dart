@@ -25,7 +25,7 @@ import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/error_panel.dart';
 import '../../widgets/common_button.dart';
-import '../../widgets/heritage_motif.dart';
+import '../../widgets/feature_header.dart';
 import '../../widgets/heritage_youtube_dialog.dart';
 import '../../widgets/hue_icons.dart';
 import '../../widgets/skeleton_loader.dart';
@@ -44,6 +44,8 @@ class HeritageListScreen extends StatefulWidget {
 
 class _HeritageListScreenState extends State<HeritageListScreen> {
   final GlobalKey _listKey = GlobalKey();
+  final GlobalKey _desktopPlayerKey = GlobalKey();
+  final GlobalKey _sheetPlayerKey = GlobalKey();
   final GlobalKey _paneKey = GlobalKey();
   final ValueNotifier<bool> _panePauseSignal = ValueNotifier<bool>(false);
   final _searchCtrl = TextEditingController();
@@ -56,9 +58,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   HeritageItem? _selectedItem;
   HeritageItem? _paneItem;
   bool _preferYoutube = false;
+  int _playRequest = 0;
+  String? _requestedId;
   bool _showOrnamentedLyrics = true;
   String _categoryFilter = 'all';
-  double _lyricsFontSize = 15.0;
+  double _lyricsFontSize = 18.0;
 
   @override
   void initState() {
@@ -68,6 +72,12 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   void _onPendingItemChanged() {
+    if (HeritageListScreen.pendingItemId.value == null) return;
+    if (_searchCtrl.text.isNotEmpty) {
+      _searchCtrl.clear();
+      unawaited(_reload());
+      return;
+    }
     _consumePendingSelection(openSheetOnNarrow: true);
   }
 
@@ -82,6 +92,8 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     HeritageListScreen.pendingItemId.value = null;
     setState(() {
       _categoryFilter = 'all';
+      _requestedId = match.hasYoutube ? match.id : null;
+      _playRequest++;
       _selectedItem = match;
       _paneItem = match;
       _preferYoutube = match.hasYoutube;
@@ -90,7 +102,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (MediaQuery.of(context).size.width < AppBreakpoints.desktop) {
-          _openItem(match, context.read<LocaleProvider>().strings);
+          _showMobileListeningSheet(match, context.read<LocaleProvider>().strings);
         }
       });
     }
@@ -158,7 +170,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           _preferYoutube = _selectedItem!.hasYoutube;
         }
       });
-      _consumePendingSelection(openSheetOnNarrow: false);
+      _consumePendingSelection(openSheetOnNarrow: true);
     } catch (_) {
       if (mounted && _queryEpoch.isCurrent(epoch)) {
         final all = _allVisibleItems(localStore);
@@ -329,6 +341,8 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   void _select(HeritageItem item) {
     setState(() {
       _selectedItem = item;
+      _requestedId = item.hasYoutube ? item.id : null;
+      _playRequest++;
       _preferYoutube = item.hasYoutube;
     });
   }
@@ -498,7 +512,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                   Positioned.fill(
                     child: Offstage(
                       offstage: true,
-                      child: pane,
+                      child: TickerMode(enabled: false, child: pane),
                     ),
                   ),
                 listColumn,
@@ -518,7 +532,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     return Row(
       children: [
         SizedBox(
-          width: 380,
+          width: MediaQuery.sizeOf(context).width < 1120 ? 292 : 352,
           child: listColumn,
         ),
         VerticalDivider(width: 1, color: borderColor),
@@ -535,39 +549,9 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   Widget _buildArchiveHeader(dynamic strings) {
-    final primary = Theme.of(context).colorScheme.primary;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.md, AppSpacing.md, 0),
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: primary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: primary.withValues(alpha: 0.3), width: 1.2),
-      ),
-      child: Row(
-        children: [
-          HueIcon(HueIcons.headphones, size: 20, color: primary),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  strings.heritageArchiveTitle,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.md),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  strings.heritageArchiveSubtitle,
-                  style: TextStyle(fontSize: AppFontSize.xs, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return FeatureHeader(
+      title: strings.heritageArchiveTitle,
+      subtitle: strings.heritageArchiveSubtitle,
     );
   }
 
@@ -868,6 +852,8 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
+      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).longestSide),
       showDragHandle: true,
       builder: (sheetNavContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) => SizedBox(
@@ -908,26 +894,10 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
+        padding: const EdgeInsets.all(AppSpacing.sm),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                HueIcon(
-                  showYoutube ? HueIcons.smartDisplay : HueIcons.musicNote,
-                  size: 20,
-                  color: AppTheme.goldReadable(context),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    strings.heritageNowPlaying(item.title),
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.xl),
-                  ),
-                ),
-              ],
-            ),
             if (isAdmin && !item.isLocalCreation) ...[
               const SizedBox(height: AppSpacing.sm),
               FilledButton.tonalIcon(
@@ -958,10 +928,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                 },
               ),
             ],
-            const SizedBox(height: 12),
+            if (hasBothSources || isAdmin) const SizedBox(height: 12),
             if (showYoutube)
               YoutubeEmbedPlayer(
                 key: ValueKey('yt-${item.id}-${item.youtubeId}'),
+                playRequest: _requestedId == item.id && (pauseSignal == null || MediaQuery.sizeOf(context).width >= AppBreakpoints.desktop) ? _playRequest : 0,
                 youtubeUrl: item.youtubeUrl,
                 youtubeId: item.youtubeId,
                 title: item.title,
@@ -1144,7 +1115,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     final audioUrl = HeritageApi(dio).audioUrl(item.id);
     final screenWidth = MediaQuery.of(context).size.width;
     final labelWidth = screenWidth > 500 ? 150.0 : 110.0;
-    final horizontalPad = screenWidth < 500 ? AppSpacing.lg : AppSpacing.xxxl;
+    final horizontalPad = screenWidth < 1120 ? AppSpacing.md : AppSpacing.xl;
     final allowLocalAudio = !kIsWeb && item.isLocalCreation;
     final allowServerAudio = _canPlayServerAudio(context, item);
     final hasBothSources = item.hasYoutube && allowServerAudio;
@@ -1156,7 +1127,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         ? item.lyricsWithOrnaments
         : item.lyrics;
 
-    final playerCard = _buildPlayerCard(
+    final playerCard = KeyedSubtree(key: pauseSignal == null ? _sheetPlayerKey : _desktopPlayerKey, child: _buildPlayerCard(
       item,
       strings,
       isAdmin: isAdmin,
@@ -1169,7 +1140,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       pauseSignal: pauseSignal,
       onLocalStateChanged: onLocalStateChanged,
       onLocalDeleted: onLocalDeleted,
-    );
+    ));
     final lyricsSection = _buildLyricsSection(
       item,
       strings,
@@ -1182,64 +1153,29 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     return ListView(
       padding: EdgeInsets.fromLTRB(horizontalPad, AppSpacing.xl, horizontalPad, AppSpacing.xxxl),
       children: [
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          child: Container(
-            padding: const EdgeInsets.all(AppSpacing.xl),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              gradient: AppTheme.brandGradientOf(context),
-            ),
-            child: HeritageMotif(
-              color: Colors.white,
-              opacity: 0.05,
-              radius: 12,
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 72,
-                    height: 72,
-                    child: DanNguyetDisc(size: 72),
-                  ),
-                const SizedBox(width: 20),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.title,
-                        style: const TextStyle(fontSize: AppFontSize.headline, fontWeight: FontWeight.w700, color: Colors.white),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        [item.artist, item.type].where((s) => s.isNotEmpty).join(' • '),
-                        style: const TextStyle(fontSize: AppFontSize.lg, color: AppTheme.gradientAccentGold, fontWeight: FontWeight.w600),
-                      ),
-                      if (item.tonal.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          strings.heritageTonal(item.tonal),
-                          style: TextStyle(fontSize: AppFontSize.sm, color: Colors.white.withValues(alpha: 0.88)),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-              ),
+        Text(item.title, style: Theme.of(context).textTheme.headlineMedium),
+        if (item.artist.isNotEmpty || item.type.isNotEmpty || item.tonal.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.xs),
+            child: Text(
+              [item.artist, item.type, if (item.tonal.isNotEmpty) strings.heritageTonal(item.tonal)]
+                  .where((s) => s.isNotEmpty).join(' · '),
+              style: Theme.of(context).textTheme.bodyLarge,
             ),
           ),
-        ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.md),
         LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth >= 780 && displayLyrics.isNotEmpty) {
+            if (constraints.maxWidth >= 580 && displayLyrics.isNotEmpty) {
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(flex: 11, child: playerCard),
                   const SizedBox(width: AppSpacing.xl),
-                  Expanded(flex: 9, child: lyricsSection),
+                  Expanded(flex: 9, child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.78),
+                    child: SingleChildScrollView(primary: false, child: lyricsSection),
+                  )),
                 ],
               );
             }
@@ -1247,6 +1183,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 playerCard,
+                if (displayLyrics.isEmpty && !item.isLocalCreation)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                    child: Text(item.isInstrumental ? strings.instrumentalOnly : strings.noLyricsYet),
+                  ),
                 if (displayLyrics.isNotEmpty) ...[
                   const SizedBox(height: 18),
                   lyricsSection,

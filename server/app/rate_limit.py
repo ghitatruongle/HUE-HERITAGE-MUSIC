@@ -22,6 +22,10 @@ def hit_and_allow(key: str, limit: int, window_seconds: float = 60.0) -> bool:
         if len(_hits) > 10000:
             for k in [k for k, q in _hits.items() if not q or now - q[-1] > window_seconds]:
                 _hits.pop(k, None)
+            if len(_hits) > 10000:
+                oldest = sorted(_hits.items(), key=lambda item: item[1][-1] if item[1] else 0.0)
+                for k, _ in oldest[: len(_hits) - 8000]:
+                    _hits.pop(k, None)
         return True
 
 

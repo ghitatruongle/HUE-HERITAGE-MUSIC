@@ -1,3 +1,5 @@
+import '../core/youtube_source.dart';
+
 class HeritageItem {
   final String id;
   final String title;
@@ -71,7 +73,7 @@ class HeritageItem {
 
   bool get isLocalCreation => localAudioPath.isNotEmpty;
 
-  bool get hasYoutube => youtubeId.isNotEmpty || youtubeUrl.trim().isNotEmpty;
+  bool get hasYoutube => YoutubeSource.resolve(youtubeId, youtubeUrl).isNotEmpty;
 
   String get categoryBucket {
     if (isLocalCreation) {
@@ -139,7 +141,7 @@ class HeritageItem {
       audioBackingPath: json['audio_backing_path']?.toString() ?? '',
       featuredInCreation: _parseBool(json['featured_in_creation'], fallback: true),
       youtubeUrl: ytUrl,
-      youtubeId: json['youtube_id']?.toString() ?? '',
+      youtubeId: YoutubeSource.resolve(json['youtube_id']?.toString() ?? '', ytUrl),
       hasAudio: hasLocal,
       bpm: (json['bpm'] as num?)?.toDouble(),
       sha256: json['sha256']?.toString() ?? '',

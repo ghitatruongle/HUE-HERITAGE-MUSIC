@@ -720,6 +720,11 @@ def set_system_setting(db: Session, key: str, value: str) -> str:
         row.value = val
     db.commit()
     db.refresh(row)
+    try:
+        from ..services import feature_flags
+        feature_flags.invalidate_cache()
+    except Exception:
+        pass
     return row.value
 
 

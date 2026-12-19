@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ import 'package:hue_heritage_music/services/locale_provider.dart';
 import 'package:hue_heritage_music/services/server_config.dart';
 import 'package:hue_heritage_music/services/session_media.dart';
 import 'package:hue_heritage_music/services/theme_provider.dart';
+import 'package:hue_heritage_music/widgets/hue_icons.dart';
 import 'package:hue_heritage_music/widgets/result_card.dart';
 import 'package:provider/provider.dart';
 
@@ -35,6 +37,8 @@ const Map<String, dynamic> _lessonDetailJson = {
   'id': 't8-lesson',
   'title': _lessonTitle,
   'lyrics': 'Tinh tang\nO ho',
+  'lyrics_plain': 'Tình tang\nHò',
+  'lyrics_with_ornaments': 'Tình tang\nƠ hò',
   'mode_system': 'Nam',
   'bpm': 60,
   'sections': [
@@ -45,21 +49,42 @@ const Map<String, dynamic> _lessonDetailJson = {
 };
 
 class _T8MockAdapter implements HttpClientAdapter {
+  static final requests = <String>[];
+  _T8MockAdapter({this.textOnly = false, this.matched = false});
+  final bool matched;
+  final bool textOnly;
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    requests.add(options.path);
+    if (options.path.endsWith('/practice.wav')) return ResponseBody.fromBytes([], 200);
     if (options.path.contains('/api/lessons/scales')) {
       return ResponseBody.fromString('[]', 200, headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
     }
     if (options.path.contains('/api/lessons/my-progress')) {
       return ResponseBody.fromString('{"items":[]}', 200, headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
     }
+    if (textOnly && options.path.contains('/api/heritage/t8-lesson')) {
+      return ResponseBody.fromString(jsonEncode({'id':'t8-lesson', 'lyrics':'Lời trong kho'}),
+          200, headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+    }
     if (options.path.contains('/api/lessons/t8-lesson')) {
+      if (textOnly) return ResponseBody.fromString('{}', 400);
       return ResponseBody.fromString(
-        jsonEncode(_lessonDetailJson),
+        jsonEncode({
+          ..._lessonDetailJson,
+          if (matched)
+            'sections': [
+              for (final row in _lessonDetailJson['sections'] as List)
+                {...row as Map, 'practice_url': '/api/lessons/t8-lesson/sections/${row['index']}/practice.wav'},
+            ],
+          'reference_video_id': 'abcdefghijk',
+          if (matched) 'practice_video_id': 'lmnopqrstuv',
+        }),
         200,
         headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
       );
@@ -78,14 +103,14 @@ class _T8MockAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-Widget _wrap(Widget screen, {required bool dark, ServerConfig? server}) {
+Widget _wrap(Widget screen, {required bool dark, ServerConfig? server, bool guest = false}) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<ServerConfig>.value(value: server ?? ServerConfig()),
       ChangeNotifierProvider<ThemeProvider>.value(value: ThemeProvider()),
       ChangeNotifierProvider<HistoryService>.value(value: HistoryService()),
       ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
-      ChangeNotifierProvider<AuthService>.value(value: AuthService()),
+      ChangeNotifierProvider<AuthService>.value(value: guest ? (AuthService()..continueAsGuest()) : AuthService()),
       ChangeNotifierProvider<SessionMedia>.value(value: SessionMedia()),
     ],
     child: MaterialApp(
@@ -108,20 +133,22 @@ Future<void> _loadBundledFonts() async {
   await playfair.load();
 }
 
-Future<void> _pumpLessonPage(WidgetTester tester, {required bool dark}) async {
+Future<void> _pumpLessonPage(WidgetTester tester, {required bool dark, bool textOnly = false, bool guest = false, bool matched = false}) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(900, 1400);
   addTearDown(tester.view.reset);
   final server = ServerConfig();
-  server.api.dio.httpClientAdapter = _T8MockAdapter();
-  await tester.pumpWidget(_wrap(const LessonPracticeView(), dark: dark, server: server));
+  server.api.dio.httpClientAdapter = _T8MockAdapter(textOnly: textOnly, matched: matched);
+  await tester.pumpWidget(_wrap(const LessonPracticeView(), dark: dark, server: server, guest: guest));
   for (var i = 0; i < 6; i++) {
+    if (kIsWeb) await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump(const Duration(milliseconds: 60));
   }
   await tester.tap(find.byType(DropdownButtonFormField<Lesson>));
   await tester.pump(const Duration(milliseconds: 400));
   await tester.tap(find.text(_lessonTitle).last);
   for (var i = 0; i < 14; i++) {
+    if (kIsWeb) await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump(const Duration(milliseconds: 60));
   }
 }
@@ -167,7 +194,76 @@ ScalePractice _mockScaleResult() {
 
 void main() {
   setUpAll(() async {
-    await _loadBundledFonts();
+    if (!kIsWeb) await _loadBundledFonts();
+  });
+
+  testWidgets('Web lấy WAV từng câu dù có video đã căn mốc', (tester) async {
+    await _pumpLessonPage(tester, dark: false, guest: true, matched: true);
+    expect(find.textContaining('YouTube'), findsNothing);
+    final listen = find.text('Nghe mẫu (lặp)');
+    await tester.ensureVisible(listen);
+    _T8MockAdapter.requests.clear();
+    await tester.tap(listen);
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+    expect(_T8MockAdapter.requests, contains('/api/lessons/t8-lesson/sections/0/practice.wav'));
+  }, skip: !kIsWeb);
+
+  testWidgets('Web không mở video thay câu chưa được phép phát', (tester) async {
+    await _pumpLessonPage(tester, dark: false, guest: true);
+    expect(find.textContaining('YouTube'), findsNothing);
+    expect(find.text('Câu này chưa có bản thu được phép phát trên web.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  }, skip: !kIsWeb);
+
+  testWidgets('Khách nghe đúng câu khi có video đã căn mốc', (tester) async {
+    await _pumpLessonPage(tester, dark: false, guest: true, matched: true);
+    expect(find.text('Nghe câu này trên YouTube'), findsOneWidget);
+    expect(find.text('Xem bản khác trên YouTube'), findsNothing);
+  }, skip: kIsWeb);
+
+  testWidgets('Video tham khảo không được dùng như mẫu chấm', (tester) async {
+    await _pumpLessonPage(tester, dark: false, guest: true);
+    expect(find.text('Xem bản khác trên YouTube'), findsOneWidget);
+    expect(find.text('Nghe câu này trên YouTube'), findsNothing);
+  }, skip: kIsWeb);
+
+  testWidgets('Bài chưa có câu mẫu vẫn đọc được đúng lời từ kho', (tester) async {
+    await _pumpLessonPage(tester, dark: false, textOnly: true);
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Lời trong kho');
+    expect(find.text('Thu câu này'), findsNothing);
+  });
+
+  testWidgets('Học hát giữ câu và cỡ chữ khi xoay, đọc được cả hai bản lời', (tester) async {
+    await _pumpLessonPage(tester, dark: false);
+    await tester.tap(find.byIcon(HueIcons.chevronRight).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    double size() => tester.widget<Text>(find.text('O ho')).style!.fontSize!;
+    final initial = size();
+    await tester.tap(find.text('A+'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(size(), greaterThan(initial));
+    tester.view.physicalSize = const Size(740, 360);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<DropdownButton<int>>(find.byType(DropdownButton<int>).first).value, 1);
+    expect(size(), greaterThan(initial));
+    await tester.ensureVisible(find.text('Lời cả bài'));
+    await tester.tap(find.text('Lời cả bài'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Tình tang\nƠ hò');
+    await tester.tap(find.text('Lời bài hát'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Tình tang\nHò');
   });
 
   testWidgets('Toolbar toan cuc: dung 2 Switch thay vi 2xN khi mo bai 2 cau', (tester) async {

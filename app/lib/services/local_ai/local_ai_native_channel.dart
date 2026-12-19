@@ -65,6 +65,16 @@ class LocalAiNativeChannel {
     }
   }
 
+  Future<bool> releaseCache() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('releaseCache').timeout(const Duration(seconds: 2));
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Stream<Map<String, dynamic>> events() {
     if (kIsWeb) return const Stream.empty();
     return _events.receiveBroadcastStream().map((event) {

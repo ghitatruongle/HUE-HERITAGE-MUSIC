@@ -747,13 +747,12 @@ void main() {
     expect(find.text(s.practiceDownloadOfflineBtn), findsOneWidget);
     await tester.ensureVisible(find.text(s.practiceDownloadOfflineBtn));
     await tester.tap(find.text(s.practiceDownloadOfflineBtn));
-    for (var round = 0; round < 5; round++) {
+    final ready = find.text(s.practiceOfflineAudioReady(1));
+    for (var round = 0; round < 80 && ready.evaluate().isEmpty; round++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 40));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     }
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
+    expect(ready, findsOneWidget);
 
     final localReq = adapter.requests.where(
       (r) => r.uri.path.endsWith('/api/lessons/srv_lesson_1/sections/0/local-audio.wav'),
@@ -809,19 +808,17 @@ void main() {
     expect(find.text(s.practiceDownloadOfflineBtn), findsOneWidget);
     await tester.ensureVisible(find.text(s.practiceDownloadOfflineBtn));
     await tester.tap(find.text(s.practiceDownloadOfflineBtn));
-    for (var round = 0; round < 5; round++) {
+    final ready = find.text(s.practiceOfflineAudioReady(1));
+    for (var round = 0; round < 80 && ready.evaluate().isEmpty; round++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 40));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
     }
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
+    expect(ready, findsOneWidget);
 
     expect(
       adapter.requests.any((r) => r.uri.path.endsWith('/api/lessons/srv_lesson_1/sections/0/audio.wav')),
       isTrue,
     );
-    expect(find.text(s.practiceOfflineAudioReady(1)), findsOneWidget);
     expect(File('${isolatedDir.path}/offline_lessons/sec_srv_lesson_1_0.wav').existsSync(), isTrue);
     expect(tester.takeException(), isNull);
   });

@@ -57,9 +57,9 @@ class AppTheme {
   static const String bodyFontFamily = 'BeVietnamPro';
   static const String monoFontFamily = 'JetBrainsMono';
 
-  static const Color primaryPurple = Color(0xFF5A2E66);
+  static const Color primaryPurple = Color(0xFF603953);
   static const Color primaryPurpleLight = Color(0xFF7B4A8B);
-  static const Color primaryPurpleGlow = Color(0xFFC9A2DC);
+  static const Color primaryPurpleGlow = Color(0xFFE9C3DB);
   static const Color deepPurple = Color(0xFF33193D);
   static const Color imperialGold = Color(0xFFD9B552);
   static const Color imperialGoldInk = Color(0xFF624A00);
@@ -105,18 +105,18 @@ class AppTheme {
   static const Color chartUserDark = Color(0xFF7DD3FC);
   static const Color chartUserLight = Color(0xFF2563EB);
 
-  static const Color darkBg = Color(0xFF131114);
-  static const Color darkSurface = Color(0xFF1C181E);
-  static const Color darkSurfaceVariant = Color(0xFF262029);
+  static const Color darkBg = Color(0xFF1D191F);
+  static const Color darkSurface = Color(0xFF241F26);
+  static const Color darkSurfaceVariant = Color(0xFF302830);
   static const Color darkBorder = Color(0xFF3A323F);
   static const Color darkTextPrimary = Color(0xFFF4EFEA);
-  static const Color darkTextSecondary = Color(0xFFABA2AE);
+  static const Color darkTextSecondary = Color(0xFFC8BCC4);
 
-  static const Color lightBg = Color(0xFFF8F5EF);
+  static const Color lightBg = Color(0xFFFBF8F2);
   static const Color lightSurface = Color(0xFFFFFDF9);
-  static const Color lightSurfaceVariant = Color(0xFFF0EAE0);
+  static const Color lightSurfaceVariant = Color(0xFFF3EEE5);
   static const Color lightBorder = Color(0xFFDFD7CA);
-  static const Color lightTextPrimary = Color(0xFF1E1821);
+  static const Color lightTextPrimary = Color(0xFF28202B);
   static const Color lightTextSecondary = Color(0xFF5E5563);
 
   static const Color lyricsParchmentLight = Color(0xFFFAF6EE);
@@ -167,7 +167,7 @@ class AppTheme {
   static const List<Color> brandGradientColorsLight = [
     Color(0xFF33193D),
     Color(0xFF492557),
-    Color(0xFF5A2E66),
+    Color(0xFF603953),
   ];
   static const LinearGradient brandGradient = LinearGradient(
     colors: brandGradientColors,
@@ -203,11 +203,21 @@ class AppTheme {
     );
   }
 
+  static NavigationBarThemeData _navigation(ColorScheme colorScheme) => NavigationBarThemeData(
+        elevation: 0,
+        backgroundColor: colorScheme.surface,
+        indicatorColor: colorScheme.primaryContainer,
+        labelTextStyle: WidgetStateProperty<TextStyle>.fromMap({
+          WidgetState.selected: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.w700, color: colorScheme.primary),
+          WidgetState.any: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.w500, color: colorScheme.onSurfaceVariant),
+        }),
+      );
+
   static ThemeData get darkTheme {
     const colorScheme = ColorScheme.dark(
       primary: primaryPurpleGlow,
       onPrimary: Color(0xFF170F1B),
-      primaryContainer: Color(0xFF3D2148),
+      primaryContainer: Color(0xFF423040),
       onPrimaryContainer: Color(0xFFF1E2F7),
       secondary: amberGold,
       onSecondary: Colors.black,
@@ -233,6 +243,7 @@ class AppTheme {
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: colorScheme,
+      navigationBarTheme: _navigation(colorScheme),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
@@ -258,7 +269,6 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          side: const BorderSide(color: darkBorder, width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
@@ -334,7 +344,8 @@ class AppTheme {
           foregroundColor: const Color(0xFF170F1B),
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
@@ -343,7 +354,8 @@ class AppTheme {
           backgroundColor: primaryPurpleGlow,
           foregroundColor: const Color(0xFF170F1B),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
@@ -352,7 +364,8 @@ class AppTheme {
           foregroundColor: primaryPurpleGlow,
           side: const BorderSide(color: primaryPurpleGlow),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
@@ -371,7 +384,7 @@ class AppTheme {
     const colorScheme = ColorScheme.light(
       primary: primaryPurple,
       onPrimary: Colors.white,
-      primaryContainer: Color(0xFFEFE2F2),
+      primaryContainer: Color(0xFFEDE3E8),
       onPrimaryContainer: Color(0xFF3A1A45),
       secondary: Color(0xFFC89F2D),
       onSecondary: Color(0xFF362700),
@@ -395,6 +408,7 @@ class AppTheme {
       useMaterial3: true,
       brightness: Brightness.light,
       colorScheme: colorScheme,
+      navigationBarTheme: _navigation(colorScheme),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
@@ -420,7 +434,6 @@ class AppTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          side: const BorderSide(color: lightBorder, width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
@@ -496,7 +509,8 @@ class AppTheme {
           foregroundColor: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
@@ -505,7 +519,8 @@ class AppTheme {
           backgroundColor: primaryPurple,
           foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
@@ -514,7 +529,8 @@ class AppTheme {
           foregroundColor: primaryPurple,
           side: const BorderSide(color: primaryPurple),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl, vertical: AppSpacing.lg),
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),

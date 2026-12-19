@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:cross_file/cross_file.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +16,8 @@ import '../../services/audio_wav_utils.dart';
 import '../../services/local_pitch.dart';
 import '../../services/recording_controller.dart';
 import '../../services/history_service.dart';
+import '../../services/auth_service.dart';
+import '../../widgets/media_visibility.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/locale_provider.dart';
 import '../../services/practice_resume.dart';
@@ -31,7 +32,9 @@ import 'lesson_practice_view.dart';
 import '../../widgets/hue_icons.dart';
 
 class LearningScreen extends StatefulWidget {
-  const LearningScreen({super.key});
+  const LearningScreen({super.key, this.openPractice = false});
+
+  final bool openPractice;
 
   @override
   State<LearningScreen> createState() => _LearningScreenState();
@@ -39,7 +42,10 @@ class LearningScreen extends StatefulWidget {
 
 class _LearningScreenState extends State<LearningScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
-  final AudioRecorder _recorder = AudioRecorder();
+  final _recorder = RecordingController(AudioRecorder());
+  int _captureId = 0;
+  bool _visible = true;
+  Uint8List? _lastRecording;
   bool _recording = false;
   bool _arming = false;
   bool _stopping = false;
@@ -62,27 +68,42 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 2, vsync: this, initialIndex: widget.openPractice ? 1 : 0);
+    _tabController.addListener(_syncTab);
     PracticeResume.lessonId.addListener(_syncResumeTab);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncResumeTab());
     _lifecycleHooks = AppLifecycleHooks(
-      onPause: () {
-        unawaited(_stopAndKeep());
-      },
+      onPause: _leavePitch,
     );
     AppLifecycleService.instance.register(_lifecycleHooks);
   }
 
+  void _leavePitch() {
+    _captureId++;
+    if (_recording) unawaited(_stopAndKeep());
+  }
+
+  void _syncTab() {
+    if (_tabController.index == 1) _leavePitch();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = MediaVisibility.of(context);
+    if (_visible && !visible) _leavePitch();
+    _visible = visible;
+  }
+
   @override
   void dispose() {
+    _captureId++;
+    _tabController.removeListener(_syncTab);
     PracticeResume.lessonId.removeListener(_syncResumeTab);
     AppLifecycleService.instance.unregister(_lifecycleHooks);
     _tabController.dispose();
-    if (_recording) {
-      _recorder.stop().catchError((_) => null).whenComplete(() => _recorder.dispose());
-    } else {
-      _recorder.dispose();
-    }
+    unawaited(_recorder.dispose());
     super.dispose();
   }
 
@@ -95,46 +116,24 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
       return;
     }
     _stopping = true;
-    String? p;
     try {
-      p = await _recorder.stop();
+      final path = (await _recorder.stop()).path;
       if (!mounted) return;
-      setState(() {
-        _recording = false;
-        _filePath = p;
-      });
-      if (p != null) {
-        final media = context.read<SessionMedia>();
-        if (kIsWeb) {
-          try {
-            final raw = await XFile(p).readAsBytes();
-            final wav = AudioWavUtils.ensureWavBytes(raw);
-            if (mounted) media.setRecording(path: p, bytes: wav);
-          } catch (_) {}
-        } else {
-          try {
-            final raw = await File(p).readAsBytes();
-            final wav = AudioWavUtils.ensureWavBytes(raw);
-            if (wav.length != raw.length) {
-              await File(p).writeAsBytes(wav, flush: true);
-            }
-            if (mounted) media.setRecording(path: p, bytes: wav);
-          } catch (_) {
-            if (mounted) media.setRecording(path: p);
-          }
-        }
-      }
+      final wav = await readRecordingWav(path);
+      if (!mounted) return;
+      context.read<SessionMedia>().setRecording(path: path, bytes: wav);
+      _lastRecording = wav;
+      _filePath = path;
     } catch (_) {
-      if (mounted) {
-        setState(() => _recording = false);
-      }
+      if (mounted) _error = strings.recordingReadFailed;
     } finally {
       _stopping = false;
+      if (mounted) setState(() => _recording = false);
     }
   }
 
   Future<void> _toggle() async {
-    if (_arming || _stopping || _busy) return;
+    if (!_visible || _tabController.index != 0 || _arming || _stopping || _busy) return;
     if (_recording) {
       await _stopAndKeep();
       return;
@@ -143,46 +142,38 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
       setState(() => _error = strings.practiceBusySection);
       return;
     }
-    _arming = true;
+    final id = ++_captureId;
+    _arming = _recorder.arming = true;
     try {
-      final ok = await _recorder.hasPermission();
-      if (!mounted) {
-        return;
-      }
-      if (!ok) {
+      final permission = await _recorder.hasPermission();
+      if (!mounted || id != _captureId) return;
+      if (!permission) {
         setState(() => _error = strings.practiceMicDenied);
         return;
       }
-      try {
-        await _recorder.start(
-          const RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
-          path: kIsWeb ? 'hue_learn.wav' : _tmpPath(),
-        );
-      } catch (e) {
-        if (!mounted) {
-          return;
-        }
-        setState(() => _error = strings.practiceMicStartFail);
+      final started = await _recorder.begin(
+        mode: RecordingMode.pitch,
+        path: kIsWeb ? 'hue_learn.wav' : _tmpPath(),
+        permissionGranted: true,
+      );
+      if (!mounted || id != _captureId) {
+        if (started) await _recorder.stop();
         return;
       }
-      if (!mounted) {
-        try {
-          await _recorder.stop();
-        } catch (_) {}
+      if (!started) {
+        setState(() => _error = strings.practiceMicStartFail);
         return;
       }
       setState(() {
         _recording = true;
+        _filePath = null;
+        _lastRecording = null;
         _error = null;
         _result = null;
         _analyzedOffline = false;
       });
     } finally {
-      _arming = false;
+      _arming = _recorder.arming = false;
     }
   }
 
@@ -207,76 +198,59 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
     final history = context.read<HistoryService>();
     final analyzeTitle = strings.learnAnalyzeBtn;
     final server = context.read<ServerConfig>();
-    final media = context.read<SessionMedia>();
+    final guest = context.read<AuthService?>()?.isGuest == true;
     setState(() {
       _busy = true;
       _error = null;
       _progress = 0;
     });
     try {
-      Uint8List? bytes = media.recordingBytes;
-      bytes ??= kIsWeb ? await XFile(path).readAsBytes() : await File(path).readAsBytes();
-      final wavBytes = AudioWavUtils.ensureWavBytes(bytes);
-
-      if (!server.hasServer) {
-        final localData = await _analyzeLocalFallback(wavBytes);
-        if (!mounted) return;
-        if (localData == null) {
-          setState(() => _error = strings.practiceErrNoVoice);
-          return;
+      final wav = _lastRecording ?? await readRecordingWav(path);
+      PitchData? data;
+      if (!guest && server.hasServer) {
+        try {
+          data = await SingApi(server.api.dio).analyzePitchBytes(
+            wav,
+            onProgress: (a, b) {
+              if (mounted && b > 0) setState(() => _progress = a / b);
+            },
+          );
+        } on DioException catch (e) {
+          if (!{
+            DioExceptionType.connectionError,
+            DioExceptionType.connectionTimeout,
+            DioExceptionType.receiveTimeout,
+            DioExceptionType.unknown,
+          }.contains(e.type)) {
+            rethrow;
+          }
         }
-        history.add(
-          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
-        );
-        setState(() {
-          _result = localData;
-          _analyzedOffline = true;
-        });
+      }
+      final local = data == null;
+      data ??= await _analyzeLocalFallback(wav);
+      if (!mounted) return;
+      if (data == null) {
+        setState(() => _error = strings.practiceErrNoVoice);
         return;
       }
-
-      try {
-        final api = SingApi(server.api.dio);
-        final data = await api.analyzePitchBytes(
-          wavBytes,
-          onProgress: (a, b) {
-            if (mounted && b > 0) {
-              setState(() => _progress = a / b);
-            }
-          },
-        );
-        if (!mounted) return;
-        history.add(
-          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
-        );
-        setState(() {
-          _result = data;
-          _analyzedOffline = false;
-        });
-      } on DioException catch (e) {
-        final isNetworkErr = e.type == DioExceptionType.connectionError ||
-            e.type == DioExceptionType.connectionTimeout ||
-            e.type == DioExceptionType.receiveTimeout ||
-            e.type == DioExceptionType.unknown;
-        if (!isNetworkErr) rethrow;
-        final localData = await _analyzeLocalFallback(wavBytes);
-        if (!mounted) return;
-        if (localData == null) rethrow;
-        history.add(
-          HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'done', at: DateTime.now()),
-        );
-        setState(() {
-          _result = localData;
-          _analyzedOffline = true;
-        });
+      if (!guest) {
+        history.add(HistoryEntry(
+          id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle,
+          status: 'done', at: DateTime.now(),
+        ));
       }
+      setState(() {
+        _result = data;
+        _analyzedOffline = local;
+      });
     } catch (e) {
-      history.add(
-            HistoryEntry(id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle, status: 'error', at: DateTime.now()),
-          );
-      if (mounted) {
-        setState(() => _error = ApiClient.describe(e));
+      if (!guest) {
+        history.add(HistoryEntry(
+          id: HistoryService.newId(), kind: 'analyze-pitch', title: analyzeTitle,
+          status: 'error', at: DateTime.now(),
+        ));
       }
+      if (mounted) setState(() => _error = ApiClient.describe(e));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -306,8 +280,8 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
           child: TabBarView(
             controller: _tabController,
             children: [
-              _buildPitchTab(scheme),
-              const LessonPracticeView(),
+              MediaVisibility(active: _visible && _tabController.index == 0, child: _buildPitchTab(scheme)),
+              MediaVisibility(active: _visible && _tabController.index == 1, child: const LessonPracticeView()),
             ],
           ),
         ),
@@ -332,21 +306,9 @@ class _LearningScreenState extends State<LearningScreen> with SingleTickerProvid
               Text(strings.learnRecording),
             ],
           ),
-        if (_filePath != null && !kIsWeb) Text(_filePath!, style: Theme.of(context).textTheme.bodySmall),
-        if (_filePath != null && !_recording) ...[
+        if (_lastRecording != null && !_recording) ...[
           const SizedBox(height: 8),
-          Builder(
-            builder: (ctx) {
-              final media = ctx.watch<SessionMedia>();
-              if (media.recordingBytes != null) {
-                return AudioPlayerBar(bytes: media.recordingBytes, compact: true, label: strings.practiceReplayTake);
-              }
-              if (!kIsWeb && _filePath != null) {
-                return AudioPlayerBar(filePath: _filePath!, compact: true, label: strings.practiceReplayTake);
-              }
-              return const SizedBox.shrink();
-            },
-          ),
+          AudioPlayerBar(bytes: _lastRecording, compact: true, label: strings.practiceReplayTake),
         ],
         const SizedBox(height: 8),
         CommonButton(

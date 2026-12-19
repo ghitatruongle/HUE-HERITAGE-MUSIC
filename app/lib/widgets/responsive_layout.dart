@@ -7,6 +7,7 @@ import 'hue_icons.dart';
 import '../services/locale_provider.dart';
 import '../services/server_config.dart';
 import 'app_logo.dart';
+import 'media_visibility.dart';
 import 'content_max_width.dart';
 import '../core/constants/app_constants.dart';
 
@@ -79,7 +80,10 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
-    final isDesktop = width >= AppBreakpoints.desktop;
+    final height = MediaQuery.sizeOf(context).height;
+    final low = height < 500;
+    final isDesktop = width >= AppBreakpoints.desktop && !low;
+    final useRail = !isDesktop && width >= (low ? 580 : 700) && widget.destinations.length > 5;
     final locale = context.watch<LocaleProvider>();
     final server = context.watch<ServerConfig>();
     if (widget.destinations.isNotEmpty) {
@@ -104,12 +108,78 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
             Expanded(
               child: isDesktop
                   ? _buildDesktopLayout(context, locale, server, contentArea)
-                  : _buildMobileLayout(contentArea),
+                  : useRail
+                      ? _compactLayout(context, locale, contentArea, low)
+                      : _buildMobileLayout(contentArea),
             ),
           ],
         ),
-        bottomNavigationBar: isDesktop ? null : _buildMobileBottomBar(context, locale),
+        bottomNavigationBar: isDesktop || useRail ? null : _buildMobileBottomBar(context, locale),
         ),
+      ),
+    );
+  }
+
+  String _shortLabel(String key, LocaleProvider locale) => switch (key) {
+    'heritage' => locale.strings.shortArchive,
+    'creation' => locale.strings.shortCreate,
+    'learning' => locale.strings.shortPractice,
+    _ => _resolveNavLabel(key, locale),
+  };
+
+  Widget _compactLayout(BuildContext context, LocaleProvider locale, Widget content, bool low) {
+    final scheme = Theme.of(context).colorScheme;
+    final pinned = _pinnedIndices();
+    final slots = [...pinned, -1];
+    return SafeArea(
+      child: Row(
+        children: [
+          SizedBox(
+            width: low ? 76 : 90,
+            child: ColoredBox(
+              color: scheme.surfaceContainerHighest,
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm, horizontal: AppSpacing.xs),
+                children: [
+                  if (!low) const Padding(
+                    padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
+                    child: Center(child: AppLogo(size: 42)),
+                  ),
+                  for (final i in slots)
+                    Builder(builder: (context) {
+                      final selected = i < 0 ? !pinned.contains(widget.selectedIndex) : i == widget.selectedIndex;
+                      final item = i < 0 ? null : widget.destinations[i];
+                      final label = item == null ? locale.strings.shortMore : _shortLabel(item.labelKey, locale);
+                      return Semantics(
+                        selected: selected,
+                        button: true,
+                        child: Material(
+                          color: selected ? scheme.primaryContainer : Colors.transparent,
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            onTap: () => i < 0 ? _showAllDestinationsSheet(context, locale) : widget.onDestinationSelected(i),
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(vertical: low ? AppSpacing.sm : AppSpacing.md),
+                              child: Column(children: [
+                                HueIcon(item?.icon ?? HueIcons.gridView, size: 21, color: selected ? scheme.primary : scheme.onSurfaceVariant, decorative: true),
+                                const SizedBox(height: AppSpacing.xs),
+                                Text(label, textAlign: TextAlign.center, style: TextStyle(
+                                  fontSize: AppFontSize.sm, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                                )),
+                              ]),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+          ),
+          Expanded(child: content),
+        ],
       ),
     );
   }
@@ -163,8 +233,8 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
             children: [
               Container(
                 padding: EdgeInsets.symmetric(
-                  horizontal: _isSidebarCollapsed ? 12 : 16,
-                  vertical: AppSpacing.sm,
+                  horizontal: _isSidebarCollapsed ? AppSpacing.md : AppSpacing.lg,
+                  vertical: 0,
                 ),
                 child: _isSidebarCollapsed
                     ? Column(
@@ -174,7 +244,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                             tooltip: locale.strings.expandSidebar,
                             onPressed: () => setState(() => _isSidebarCollapsed = false),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: AppSpacing.xs),
                           Container(
                             width: 36,
                             height: 36,
@@ -201,29 +271,14 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                           ),
                           const SizedBox(width: 10),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  locale.strings.appTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: AppFontSize.lg,
-                                    fontFamily: AppTheme.displayFontFamily,
-                                    color: Theme.of(context).colorScheme.onSurface,
-                                  ),
-                                ),
-                                Text(
-                                  locale.strings.sidebarTagline,
-                                  style: TextStyle(
-                                    fontSize: AppFontSize.xs,
-                                    color: AppTheme.goldReadable(context),
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
+                            child: Text(
+                              locale.strings.appTitle,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: AppFontSize.lg,
+                                fontFamily: AppTheme.displayFontFamily,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
                             ),
                           ),
                           IconButton(
@@ -236,22 +291,19 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
               ),
               const Divider(height: 1),
               Expanded(
-                child: _isSidebarCollapsed
-                    ? ListView.builder(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.md),
-                        itemCount: widget.destinations.length,
-                        itemBuilder: (context, index) => _collapsedNavTile(context, index),
-                      )
-                    : ListView(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-                        children: _groupedNavRows(context, locale, collapsed: false),
-                      ),
+                child: ListView(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: _isSidebarCollapsed ? AppSpacing.sm : AppSpacing.md,
+                    vertical: 0,
+                  ),
+                  children: _groupedNavRows(context, locale, collapsed: _isSidebarCollapsed),
+                ),
               ),
               const Divider(height: 1),
               Container(
                 padding: EdgeInsets.symmetric(
-                  horizontal: _isSidebarCollapsed ? 8 : 14,
-                  vertical: AppSpacing.xs,
+                  horizontal: _isSidebarCollapsed ? AppSpacing.sm : AppSpacing.md,
+                  vertical: 0,
                 ),
                 child: _isSidebarCollapsed
                     ? Tooltip(
@@ -306,11 +358,25 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     );
   }
 
+  List<int> _groupIndices(NavGroup group) {
+    final indices = <int>[];
+    for (var i = 0; i < widget.destinations.length; i++) {
+      final item = widget.destinations[i];
+      if (item.group != group || item.labelKey == 'home') continue;
+      if (item.labelKey == 'about') {
+        indices.insert(0, i);
+      } else {
+        indices.add(i);
+      }
+    }
+    return indices;
+  }
+
   List<Widget> _groupedNavRows(BuildContext context, LocaleProvider locale, {required bool collapsed}) {
     final rows = <Widget>[];
     final homeIndex = widget.destinations.indexWhere((d) => d.labelKey == 'home');
     if (homeIndex != -1) {
-      rows.add(_expandedNavTile(context, homeIndex));
+      rows.add(collapsed ? _collapsedNavTile(context, homeIndex) : _expandedNavTile(context, homeIndex));
     }
     final groups = <(NavGroup, String)>[
       (NavGroup.listenLearn, locale.strings.navGroupListen),
@@ -319,19 +385,25 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
       (NavGroup.admin, locale.strings.navGroupAdmin),
     ];
     for (final (group, groupLabel) in groups) {
-      final indices = <int>[
-        for (var i = 0; i < widget.destinations.length; i++)
-          if (widget.destinations[i].group == group && widget.destinations[i].labelKey != 'home') i,
-      ];
+      final indices = _groupIndices(group);
       if (indices.isEmpty) continue;
+      if (collapsed) {
+        rows.add(const Divider(height: AppSpacing.sm));
+        for (final index in indices) {
+          rows.add(_collapsedNavTile(context, index));
+        }
+        continue;
+      }
       rows.add(
         Padding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xs, AppSpacing.sm, AppSpacing.xs),
+          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xs, AppSpacing.sm, 0),
           child: Text(
             groupLabel.toUpperCase(),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: AppFontSize.xs,
+                  height: 1.1,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.8,
@@ -352,7 +424,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final label = _resolveNavLabel(item.labelKey, context.read<LocaleProvider>());
     return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      padding: EdgeInsets.zero,
       child: Semantics(
         button: true,
         selected: isSelected,
@@ -395,7 +467,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     final locale = context.read<LocaleProvider>();
     final label = _resolveNavLabel(item.labelKey, locale);
     return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      padding: EdgeInsets.zero,
       child: Semantics(
         button: true,
         selected: isSelected,
@@ -544,10 +616,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
       (NavGroup.admin, locale.strings.navGroupAdmin),
     ];
     for (final (group, groupLabel) in groups) {
-      final indices = <int>[
-        for (var i = 0; i < widget.destinations.length; i++)
-          if (widget.destinations[i].group == group && widget.destinations[i].labelKey != 'home') i,
-      ];
+      final indices = _groupIndices(group);
       if (indices.isEmpty) continue;
       rows.add(
         Padding(
@@ -615,6 +684,21 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
     );
   }
 
+  List<int> _pinnedIndices() {
+    final topIndices = <int>[
+      for (var i = 0; i < widget.destinations.length; i++)
+        if (widget.destinations[i].pinnedMobile) i,
+    ];
+    final fallback = [
+      for (var i = 0; i < widget.destinations.length; i++)
+        if (!topIndices.contains(i)) i,
+    ];
+    while (topIndices.length < 4 && fallback.isNotEmpty) {
+      topIndices.add(fallback.removeAt(0));
+    }
+    return topIndices;
+  }
+
   Widget _buildMobileBottomBar(BuildContext context, LocaleProvider locale) {
     if (widget.destinations.length <= 5) {
       return NavigationBar(
@@ -632,17 +716,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
       );
     }
 
-    final topIndices = <int>[
-      for (var i = 0; i < widget.destinations.length; i++)
-        if (widget.destinations[i].pinnedMobile) i,
-    ];
-    final fallback = [
-      for (var i = 0; i < widget.destinations.length; i++)
-        if (!topIndices.contains(i)) i,
-    ];
-    while (topIndices.length < 4 && fallback.isNotEmpty) {
-      topIndices.add(fallback.removeAt(0));
-    }
+    final topIndices = _pinnedIndices();
     final moreIndex = topIndices.length;
     final activeInTop = topIndices.indexOf(widget.selectedIndex);
     final currentIndex = activeInTop != -1 ? activeInTop : moreIndex;
@@ -662,12 +736,12 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
           NavigationDestination(
             icon: HueIcon(widget.destinations[i].icon, decorative: true),
             selectedIcon: HueIcon(widget.destinations[i].selectedIcon, decorative: true),
-            label: _resolveNavLabel(widget.destinations[i].labelKey, locale),
+            label: _shortLabel(widget.destinations[i].labelKey, locale),
           ),
         NavigationDestination(
           icon: const HueIcon(HueIcons.gridView),
           selectedIcon: const HueIcon(HueIcons.gridView),
-          label: locale.strings.navMore,
+          label: locale.strings.shortMore,
         ),
       ],
     );
@@ -686,6 +760,8 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
       'history' => s.taskHistoryTitle,
       'settings' => s.settingsTitle,
       'auth' => s.authTitle,
+      'info' => s.navInfo,
+      'about' => s.navAbout,
       'admin' => s.navAdmin,
       _ => key,
     };
@@ -767,7 +843,7 @@ class _LazyIndexedStack extends StatelessWidget {
       index: index,
       children: [
         for (var i = 0; i < children.length; i++)
-          (i == index || visited.contains(i)) ? children[i] : const SizedBox.shrink(),
+          (i == index || visited.contains(i)) ? MediaVisibility(active: i == index, child: children[i]) : const SizedBox.shrink(),
       ],
     );
   }

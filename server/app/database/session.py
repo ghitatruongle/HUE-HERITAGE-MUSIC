@@ -27,6 +27,9 @@ def _set_sqlite_pragmas(dbapi_connection, connection_record):
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA temp_store=MEMORY")
+    cursor.execute("PRAGMA cache_size=-32000")
+    cursor.execute("PRAGMA mmap_size=134217728")
     cursor.close()
 
 
@@ -108,6 +111,26 @@ def _ensure_schema_version():
         )
 
 
+PERFORMANCE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_audio_files_item_kind ON audio_files (item_id, kind)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_user_created ON tasks (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_status_finished ON tasks (status, finished_at)",
+    "CREATE INDEX IF NOT EXISTS ix_heritage_visibility_created ON heritage_items (visibility, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_heritage_owner ON heritage_items (owner_user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_practice_created ON practice_sessions (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_crash_reports_created ON crash_reports (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_artifact_owners_user_kind ON artifact_owners (user_id, kind)",
+    "CREATE INDEX IF NOT EXISTS ix_artifact_access_user ON artifact_access (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_users_role_active ON users (role, active)",
+)
+
+
+def _ensure_indexes():
+    with engine.begin() as conn:
+        for ddl in PERFORMANCE_INDEXES:
+            conn.execute(text(ddl))
+
+
 def init_db():
     from . import models
     Base.metadata.create_all(bind=engine)
@@ -120,6 +143,7 @@ def init_db():
             if col not in existing:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+    _ensure_indexes()
     _ensure_schema_version()
     with engine.begin() as conn:
         conn.execute(

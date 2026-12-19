@@ -1,3 +1,4 @@
+import 'youtube_thumbnail.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -91,6 +92,11 @@ Future<HeritageItem?> showHeritageYoutubeEditDialog(
                       enabled: !saving,
                     ),
                     if (parsedId.isNotEmpty) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: YoutubeThumbnail(youtubeId: parsedId, width: double.infinity, height: double.infinity),
+                      ),
                       const SizedBox(height: AppSpacing.xs),
                       Row(
                         children: [

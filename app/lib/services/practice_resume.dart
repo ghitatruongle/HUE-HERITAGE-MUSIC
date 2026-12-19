@@ -7,7 +7,15 @@ class PracticeResume {
 
   static final ValueNotifier<String?> lessonId = ValueNotifier<String?>(null);
 
+  static int? sectionIndex;
+
+  static void request(HistoryEntry entry) {
+    sectionIndex = entry.sectionIndex;
+    lessonId.value = entry.detail;
+  }
+
   static void clear() {
+    sectionIndex = null;
     lessonId.value = null;
   }
 
