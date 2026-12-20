@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 
+from ..client_ip import request_client_ip
 from ..config import settings
 from ..database.session import get_db
 from ..database import crud
@@ -26,7 +27,7 @@ from .auth import require_user, resolve_bearer_user
 
 router = APIRouter(tags=["music_gen"])
 
-GENERATED_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.mp3$")
+GENERATED_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(?:mp3|wav)$")
 
 
 def _validate_generation(duration: int, strength: float) -> None:
@@ -141,10 +142,11 @@ def download_generated(
     path = manager.generated_dir() / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="not found")
+    media_type = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
     return FileResponse(
         path,
-        media_type="audio/mpeg",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=3600, immutable"},
     )
 
 
@@ -152,6 +154,66 @@ def _extra(**kwargs):
     return {k: v for k, v in kwargs.items() if v not in (None, "")}
 
 
+class GenerateBody(BaseModel):
+    prompt: Optional[str] = None
+    duration: Optional[int] = None
+    lora: Optional[str] = None
+    strength: Optional[float] = None
+    seed: Optional[int] = None
+    lyrics: Optional[str] = None
+    genre: Optional[str] = None
+    instruments: Optional[str] = None
+    tempo: Optional[str] = None
+    mood: Optional[str] = None
+    vocal: Optional[str] = None
+    style_mode: Optional[str] = None
+    vocal_language: Optional[str] = None
+    bpm: Optional[int] = None
+    keyscale: Optional[str] = None
+    timesignature: Optional[str] = None
+
+
+class CoverBody(BaseModel):
+    heritage_id: Optional[str] = None
+    style: Optional[str] = None
+    lyrics: Optional[str] = None
+    duration: Optional[int] = None
+    lora: Optional[str] = None
+    strength: Optional[float] = None
+    seed: Optional[int] = None
+    tempo: Optional[str] = None
+    mood: Optional[str] = None
+    vocal: Optional[str] = None
+    style_mode: Optional[str] = None
+    vocal_language: Optional[str] = None
+    bpm: Optional[int] = None
+    keyscale: Optional[str] = None
+    timesignature: Optional[str] = None
+
+
+class SingOriginalBody(BaseModel):
+    heritage_id: Optional[str] = None
+    vocal: Optional[str] = None
+    tempo: Optional[str] = None
+    lora: Optional[str] = None
+    strength: Optional[float] = None
+    duration: Optional[int] = None
+    seed: Optional[int] = None
+    style_mode: Optional[str] = None
+    vocal_language: Optional[str] = None
+    bpm: Optional[int] = None
+    keyscale: Optional[str] = None
+    timesignature: Optional[str] = None
+
+
+class SaveCreationBody(BaseModel):
+    title: Optional[str] = None
+
+
+GENERATION_KINDS = ("generate", "cover", "sing_original", "sing_new_lyrics")
+
+
+@router.get("/music/generate")
 @router.get("/music/models")
 def list_models(user_id: Optional[str] = Depends(require_user)):
     return generator_service.models_info()
@@ -170,15 +232,71 @@ def generate(
     tempo: str = "",
     mood: str = "",
     vocal: str = "",
+    style_mode: str = "hue",
+    vocal_language: str = "vi",
+    bpm: Optional[int] = None,
+    keyscale: str = "",
+    timesignature: str = "",
+    body: Optional[GenerateBody] = Body(default=None),
     user_id: Optional[str] = Depends(require_user),
     _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
+    if body is not None:
+        if body.prompt is not None:
+            prompt = body.prompt
+        if body.duration is not None:
+            duration = body.duration
+        if body.lora is not None:
+            lora = body.lora
+        if body.strength is not None:
+            strength = body.strength
+        if body.seed is not None:
+            seed = body.seed
+        if body.lyrics is not None:
+            lyrics = body.lyrics
+        if body.genre is not None:
+            genre = body.genre
+        if body.instruments is not None:
+            instruments = body.instruments
+        if body.tempo is not None:
+            tempo = body.tempo
+        if body.mood is not None:
+            mood = body.mood
+        if body.vocal is not None:
+            vocal = body.vocal
+        if body.style_mode is not None:
+            style_mode = body.style_mode
+        if body.vocal_language is not None:
+            vocal_language = body.vocal_language
+        if body.bpm is not None:
+            bpm = body.bpm
+        if body.keyscale is not None:
+            keyscale = body.keyscale
+        if body.timesignature is not None:
+            timesignature = body.timesignature
     if not prompt.strip():
         raise HTTPException(status_code=400, detail="empty prompt")
     _validate_generation(duration, strength)
     return generator_service.create_task(
-        "generate", prompt.strip(), duration, lora.strip(), strength, seed,
-        extra=_extra(lyrics=lyrics, genre=genre, instruments=instruments, tempo=tempo, mood=mood, vocal=vocal),
+        "generate",
+        prompt.strip(),
+        duration,
+        lora.strip(),
+        strength,
+        seed,
+        extra=_extra(
+            lyrics=lyrics,
+            genre=genre,
+            instruments=instruments,
+            tempo=tempo,
+            mood=mood,
+            vocal=vocal,
+            style_mode=(style_mode or "hue").strip().lower(),
+            vocal_language=(vocal_language or "vi").strip(),
+            bpm=bpm,
+            keyscale=(keyscale or "").strip(),
+            timesignature=(timesignature or "").strip(),
+        ),
         user_id=user_id,
     )
 
@@ -192,13 +310,51 @@ def cover(
     duration: int = 60,
     lora: str = "",
     strength: float = 0.8,
+    seed: int = 0,
     tempo: str = "",
     mood: str = "",
     vocal: str = "",
+    style_mode: str = "hue",
+    vocal_language: str = "vi",
+    bpm: Optional[int] = None,
+    keyscale: str = "",
+    timesignature: str = "",
+    body: Optional[CoverBody] = Body(default=None),
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
     _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
+    if body is not None:
+        if body.heritage_id is not None:
+            heritage_id = body.heritage_id
+        if body.style is not None:
+            style = body.style
+        if body.lyrics is not None:
+            lyrics = body.lyrics
+        if body.duration is not None:
+            duration = body.duration
+        if body.lora is not None:
+            lora = body.lora
+        if body.strength is not None:
+            strength = body.strength
+        if body.seed is not None:
+            seed = body.seed
+        if body.tempo is not None:
+            tempo = body.tempo
+        if body.mood is not None:
+            mood = body.mood
+        if body.vocal is not None:
+            vocal = body.vocal
+        if body.style_mode is not None:
+            style_mode = body.style_mode
+        if body.vocal_language is not None:
+            vocal_language = body.vocal_language
+        if body.bpm is not None:
+            bpm = body.bpm
+        if body.keyscale is not None:
+            keyscale = body.keyscale
+        if body.timesignature is not None:
+            timesignature = body.timesignature
     if not heritage_id.strip() or not style.strip():
         raise HTTPException(status_code=400, detail="missing params")
     _validate_generation(duration, strength)
@@ -223,8 +379,20 @@ def cover(
     else:
         lyrics_text = item.lyrics_with_ornaments or item.lyrics
         effective_vocal = vocal_clean
+    eff_bpm = bpm
+    if eff_bpm is None and getattr(item, "bpm", None):
+        try:
+            eff_bpm = int(round(float(item.bpm)))
+        except (TypeError, ValueError):
+            eff_bpm = None
+    eff_keyscale = (keyscale or "").strip() or (getattr(item, "tonal", "") or "").strip()
     return generator_service.create_task(
-        "cover", prompt, duration, lora.strip(), strength, 0,
+        "cover",
+        prompt,
+        duration,
+        lora.strip(),
+        strength,
+        seed,
         extra=_extra(
             heritage_id=heritage_id.strip(),
             style=style.strip(),
@@ -234,6 +402,11 @@ def cover(
             tempo=tempo,
             mood=mood,
             vocal=effective_vocal,
+            style_mode=(style_mode or "hue").strip().lower(),
+            vocal_language=(vocal_language or "vi").strip(),
+            bpm=eff_bpm,
+            keyscale=eff_keyscale,
+            timesignature=(timesignature or "").strip(),
         ),
         user_id=user_id,
     )
@@ -249,9 +422,15 @@ async def cover_upload(
     duration: int = Form(60),
     lora: str = Form(""),
     strength: float = Form(0.8),
+    seed: int = Form(0),
     tempo: str = Form("Vừa"),
     mood: str = Form("Trữ tình"),
     vocal: str = Form("Nữ"),
+    style_mode: str = Form("hue"),
+    vocal_language: str = Form("vi"),
+    bpm: Optional[int] = Form(None),
+    keyscale: str = Form(""),
+    timesignature: str = Form(""),
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
     _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
@@ -286,6 +465,11 @@ async def cover_upload(
         tempo=tempo.strip(),
         mood=mood.strip(),
         vocal=effective_vocal,
+        style_mode=(style_mode or "hue").strip().lower(),
+        vocal_language=(vocal_language or "vi").strip(),
+        bpm=bpm,
+        keyscale=(keyscale or "").strip(),
+        timesignature=(timesignature or "").strip(),
     )
 
     def _write_and_enqueue():
@@ -298,7 +482,7 @@ async def cover_upload(
                 duration,
                 lora.strip(),
                 strength,
-                0,
+                seed,
                 extra=extra_payload,
                 user_id=user_id,
             )
@@ -332,10 +516,41 @@ def sing_original(
     strength: float = 0.8,
     duration: int = 60,
     seed: int = 0,
+    style_mode: str = "hue",
+    vocal_language: str = "vi",
+    bpm: Optional[int] = None,
+    keyscale: str = "",
+    timesignature: str = "",
+    body: Optional[SingOriginalBody] = Body(default=None),
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
     _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
+    if body is not None:
+        if body.heritage_id is not None:
+            heritage_id = body.heritage_id
+        if body.vocal is not None:
+            vocal = body.vocal
+        if body.tempo is not None:
+            tempo = body.tempo
+        if body.lora is not None:
+            lora = body.lora
+        if body.strength is not None:
+            strength = body.strength
+        if body.duration is not None:
+            duration = body.duration
+        if body.seed is not None:
+            seed = body.seed
+        if body.style_mode is not None:
+            style_mode = body.style_mode
+        if body.vocal_language is not None:
+            vocal_language = body.vocal_language
+        if body.bpm is not None:
+            bpm = body.bpm
+        if body.keyscale is not None:
+            keyscale = body.keyscale
+        if body.timesignature is not None:
+            timesignature = body.timesignature
     if not heritage_id.strip():
         raise HTTPException(status_code=400, detail="missing heritage_id")
     _validate_generation(duration, strength)
@@ -347,9 +562,21 @@ def sing_original(
         raise HTTPException(status_code=404, detail="heritage item not found")
     lyrics_text = "" if getattr(item, "is_instrumental", False) else (item.lyrics_with_ornaments or item.lyrics)
     effective_vocal = "Không lời" if getattr(item, "is_instrumental", False) else vocal
+    eff_bpm = bpm
+    if eff_bpm is None and getattr(item, "bpm", None):
+        try:
+            eff_bpm = int(round(float(item.bpm)))
+        except (TypeError, ValueError):
+            eff_bpm = None
+    eff_keyscale = (keyscale or "").strip() or (getattr(item, "tonal", "") or "").strip()
     prompt = f"original heritage recreation {item.title}: {item.mode_system or item.tonal or item.genre}"
     return generator_service.create_task(
-        "sing_original", prompt, duration, lora.strip(), strength, seed,
+        "sing_original",
+        prompt,
+        duration,
+        lora.strip(),
+        strength,
+        seed,
         extra=_extra(
             heritage_id=heritage_id.strip(),
             lyrics=lyrics_text,
@@ -358,13 +585,31 @@ def sing_original(
             tempo=tempo,
             mood="Truyen thong",
             vocal=effective_vocal,
+            style_mode=(style_mode or "hue").strip().lower(),
+            vocal_language=(vocal_language or "vi").strip(),
+            bpm=eff_bpm,
+            keyscale=eff_keyscale,
+            timesignature=(timesignature or "").strip(),
         ),
         user_id=user_id,
     )
 
 
 class SingNewLyricsBody(BaseModel):
+    heritage_id: Optional[str] = None
     new_lyrics: str = ""
+    vocal: Optional[str] = None
+    tempo: Optional[str] = None
+    mood: Optional[str] = None
+    lora: Optional[str] = None
+    strength: Optional[float] = None
+    duration: Optional[int] = None
+    seed: Optional[int] = None
+    style_mode: Optional[str] = None
+    vocal_language: Optional[str] = None
+    bpm: Optional[int] = None
+    keyscale: Optional[str] = None
+    timesignature: Optional[str] = None
 
 
 @router.post("/music/sing-new-lyrics")
@@ -379,13 +624,45 @@ def sing_new_lyrics(
     strength: float = 0.8,
     duration: int = 60,
     seed: int = 0,
+    style_mode: str = "hue",
+    vocal_language: str = "vi",
+    bpm: Optional[int] = None,
+    keyscale: str = "",
+    timesignature: str = "",
     body: Optional[SingNewLyricsBody] = Body(default=None),
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
     _feature: None = Depends(feature_flags.require_feature_enabled("creation_enabled")),
 ):
-    if body is not None and body.new_lyrics.strip():
-        new_lyrics = body.new_lyrics
+    if body is not None:
+        if body.heritage_id is not None:
+            heritage_id = body.heritage_id
+        if body.new_lyrics.strip():
+            new_lyrics = body.new_lyrics
+        if body.vocal is not None:
+            vocal = body.vocal
+        if body.tempo is not None:
+            tempo = body.tempo
+        if body.mood is not None:
+            mood = body.mood
+        if body.lora is not None:
+            lora = body.lora
+        if body.strength is not None:
+            strength = body.strength
+        if body.duration is not None:
+            duration = body.duration
+        if body.seed is not None:
+            seed = body.seed
+        if body.style_mode is not None:
+            style_mode = body.style_mode
+        if body.vocal_language is not None:
+            vocal_language = body.vocal_language
+        if body.bpm is not None:
+            bpm = body.bpm
+        if body.keyscale is not None:
+            keyscale = body.keyscale
+        if body.timesignature is not None:
+            timesignature = body.timesignature
     if not heritage_id.strip() or not new_lyrics.strip():
         raise HTTPException(status_code=400, detail="missing heritage_id or new_lyrics")
     _validate_generation(duration, strength)
@@ -397,7 +674,12 @@ def sing_new_lyrics(
         raise HTTPException(status_code=404, detail="heritage item not found")
     prompt = f"sing new lyrics on heritage melody {item.title}: {item.mode_system or item.tonal or item.genre}"
     return generator_service.create_task(
-        "sing_new_lyrics", prompt, duration, lora.strip(), strength, seed,
+        "sing_new_lyrics",
+        prompt,
+        duration,
+        lora.strip(),
+        strength,
+        seed,
         extra=_extra(
             heritage_id=heritage_id.strip(),
             lyrics=new_lyrics.strip(),
@@ -406,18 +688,124 @@ def sing_new_lyrics(
             tempo=tempo,
             mood=mood,
             vocal=vocal,
+            style_mode=(style_mode or "hue").strip().lower(),
+            vocal_language=(vocal_language or "vi").strip(),
+            bpm=bpm,
+            keyscale=(keyscale or "").strip(),
+            timesignature=(timesignature or "").strip(),
         ),
         user_id=user_id,
     )
 
 
+@router.get("/music/creations")
+def list_creations(
+    saved_only: bool = False,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+):
+    rows = crud.list_generated_tasks(db, user_id=user_id, saved_only=saved_only, limit=limit)
+    out = []
+    for row in rows:
+        d = crud.task_to_dict(row)
+        result = d.get("result") or {}
+        audio_url = result.get("audio_url") or ""
+        if audio_url:
+            audio_url = generator_service._signed_audio_url(audio_url, user_id=row.user_id)
+        out.append(
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "status": row.status,
+                "saved": bool(getattr(row, "saved", 0)),
+                "saved_title": getattr(row, "saved_title", "") or "",
+                "audio_url": audio_url,
+                "info": result.get("info", ""),
+                "params": d.get("params") or {},
+                "error": d.get("error", ""),
+                "created_at": d.get("created_at"),
+                "finished_at": d.get("finished_at"),
+            }
+        )
+    return out
+
+
+def _require_creation_owner(db: Session, task_id: str, user_id: Optional[str]):
+    row = crud.get_task(db, task_id)
+    if not row or row.kind not in GENERATION_KINDS:
+        raise HTTPException(status_code=404, detail="not found")
+    if settings.auth_required and row.user_id and row.user_id != user_id:
+        caller = crud.get_user_by_id(db, user_id) if user_id else None
+        if not caller or not crud.is_admin_user(caller):
+            raise HTTPException(status_code=404, detail="not found")
+    return row
+
+
+@router.post("/music/creations/{task_id}/save")
+def save_creation(
+    task_id: str,
+    title: Optional[str] = None,
+    body: Optional[SaveCreationBody] = Body(default=None),
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+):
+    _require_creation_owner(db, task_id, user_id)
+    eff_title = body.title if body is not None and body.title is not None else title
+    updated = crud.set_task_saved(db, task_id, True, title=eff_title)
+    return {
+        "id": updated.id,
+        "saved": bool(updated.saved),
+        "saved_title": updated.saved_title or "",
+    }
+
+
+@router.delete("/music/creations/{task_id}/save")
+def unsave_creation(
+    task_id: str,
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+):
+    _require_creation_owner(db, task_id, user_id)
+    updated = crud.set_task_saved(db, task_id, False)
+    return {
+        "id": updated.id,
+        "saved": bool(updated.saved),
+        "saved_title": updated.saved_title or "",
+    }
+
+
+@router.delete("/music/creations/{task_id}")
+def delete_creation(
+    task_id: str,
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+):
+    row = _require_creation_owner(db, task_id, user_id)
+    if row.status in ("running", "pending", "queued"):
+        generator_service.cancel_task(task_id)
+    gen_dir = manager.generated_dir()
+    for ext in ("mp3", "wav"):
+        (gen_dir / f"{task_id}.{ext}").unlink(missing_ok=True)
+    with generator_service.TASKS_LOCK:
+        generator_service.TASKS.pop(task_id, None)
+    crud.delete_task_row(db, task_id)
+    return {"deleted": True, "id": task_id}
+
+
 @router.get("/music/task/{task_id}")
-def gen_task(task_id: str, user_id: Optional[str] = Depends(require_user)):
+def gen_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(require_user),
+):
     task = generator_service.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="not found")
     if settings.auth_required and task.get("user_id") and task["user_id"] != user_id:
-        raise HTTPException(status_code=404, detail="not found")
+        caller = crud.get_user_by_id(db, user_id) if user_id else None
+        if not caller or not crud.is_admin_user(caller):
+            raise HTTPException(status_code=404, detail="not found")
     return task
 
 
@@ -451,32 +839,57 @@ _SSE_LIMIT_PER_CLIENT = 8
 async def gen_task_events(request: Request, task_id: str):
     def _authorize_events():
         uid = require_user(request) if settings.auth_required else None
-        return uid, generator_service.get_task(task_id)
+        t = generator_service.get_task(task_id)
+        is_admin = False
+        if settings.auth_required and t and t.get("user_id") and t["user_id"] != uid and uid:
+            from ..database.session import SessionLocal
 
-    user_id, task = await asyncio.to_thread(_authorize_events)
+            db = SessionLocal()
+            try:
+                caller = crud.get_user_by_id(db, uid)
+                is_admin = bool(caller and crud.is_admin_user(caller))
+            finally:
+                db.close()
+        return uid, t, is_admin
+
+    user_id, task, is_admin = await asyncio.to_thread(_authorize_events)
     if not task:
         raise HTTPException(status_code=404, detail="not found")
-    if settings.auth_required and task.get("user_id") and task["user_id"] != user_id:
+    if settings.auth_required and task.get("user_id") and task["user_id"] != user_id and not is_admin:
         raise HTTPException(status_code=404, detail="not found")
-    key = user_id or (request.client.host if request.client else "unknown")
+    key = user_id or request_client_ip(request)
     with _SSE_LOCK:
         if _SSE_ACTIVE.get(key, 0) >= _SSE_LIMIT_PER_CLIENT:
             raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
         _SSE_ACTIVE[key] = _SSE_ACTIVE.get(key, 0) + 1
 
     async def stream():
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        generator_service.register_task_waiter(task_id, loop, ev)
         try:
             deadline = time.time() + 960.0
+            last_json = None
             while time.time() < deadline:
+                if await request.is_disconnected():
+                    return
+                ev.clear()
                 payload = await asyncio.to_thread(generator_service.get_task, task_id)
                 if payload is None:
                     yield "event: gone\ndata: {}\n\n"
                     return
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                encoded = json.dumps(payload, ensure_ascii=False)
+                if encoded != last_json:
+                    last_json = encoded
+                    yield f"data: {encoded}\n\n"
                 if payload.get("status") not in NON_TERMINAL_STATUSES:
                     return
-                await asyncio.sleep(2.0)
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
         finally:
+            generator_service.unregister_task_waiter(task_id, ev)
             with _SSE_LOCK:
                 remaining = _SSE_ACTIVE.get(key, 0) - 1
                 if remaining > 0:

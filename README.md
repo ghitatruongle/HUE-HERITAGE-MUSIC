@@ -5,8 +5,14 @@
 </p>
 
 <p align="center">
-  <b>Hệ thống AI bảo tồn và phát huy di sản âm nhạc truyền thống Huế</b><br>
-  <i>An AI-Powered Platform for Preserving and Promoting Hue Traditional Music Heritage</i>
+  <b>Nền tảng số bảo tồn, học tập và sáng tạo âm nhạc truyền thống Huế (v0.0.8)</b><br>
+  <i>A Digital Platform for Preserving, Learning, and Creating Traditional Hue Music (v0.0.8)</i>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ghitatruongle/hue-heritage-music-app/releases/latest">Tải ứng dụng / Releases</a> ·
+  <a href="https://huggingface.co/ghitatruongle/GHM_V1_Preview">GHM V1 Preview (LoKr)</a> ·
+  <a href="https://huggingface.co/ghitatruongle/GHM_V1_Preview-GGUF">GHM V1 Preview (GGUF)</a>
 </p>
 
 ---
@@ -14,85 +20,67 @@
 ## 🇻🇳 TIẾNG VIỆT
 
 ### 1. Giới thiệu tổng quan
-**HUE HERITAGE MUSIC** là một giải pháp công nghệ toàn diện kết hợp giữa trí tuệ nhân tạo (AI), xử lý tín hiệu âm thanh (Digital Signal Processing - DSP), phiên âm tự động (Automatic Music Transcription - AMT) và hệ thống lưu trữ số có cấu trúc nhằm bảo tồn, số hóa, truyền dạy và phát huy các giá trị đặc sắc của âm nhạc truyền thống Cố đô Huế.
+**HUE HERITAGE MUSIC** kết hợp trí tuệ nhân tạo (AI), xử lý tín hiệu âm thanh (DSP), phiên âm tự động (AMT) và kho lưu trữ số có cấu trúc nhằm bảo tồn, nghiên cứu, truyền dạy và sáng tạo âm nhạc truyền thống Cố đô Huế:
+- **Nhã nhạc cung đình Huế** (Di sản văn hóa phi vật thể đại diện của nhân loại)
+- **Ca Huế thính phòng** (Di sản văn hóa phi vật thể quốc gia)
+- **Dân ca, âm nhạc nghi lễ – tín ngưỡng, Phật giáo, sân khấu truyền thống và nhạc cụ cổ truyền** (đàn tranh, đàn nguyệt, đàn nhị, đàn tỳ bà, đàn bầu, sáo trúc...)
 
-Hệ thống tập trung vào các loại hình di sản:
-- **Ca Huế** (Di sản văn hóa phi vật thể quốc gia)
-- **Nhã nhạc cung đình Huế** (Kiệt tác truyền khẩu và phi vật thể nhân loại được UNESCO công nhận)
-- **Âm nhạc lễ nhạc & nhạc cụ truyền thống** (Đàn tranh, đàn nguyệt, đàn bầu, tỳ bà, sáo trúc, v.v.)
+### 2. Nguyên tắc cốt lõi
+1. **Bảo toàn nguyên bản:** Bản thu gốc (`ORIGINAL`) được kiểm soát bằng mã băm SHA-256 và không bao giờ bị ghi đè.
+2. **Minh bạch nguồn gốc:** Tác phẩm sinh bởi AI hoặc có AI hỗ trợ đều được gắn nhãn rõ ràng (`AI_GENERATED` / `AI_ASSISTED`).
+3. **Đo lường định lượng:** Học hát và ký âm dựa trên phân tích DSP (tách giọng Demucs, trích cao độ F0, căn chỉnh DTW theo tốc độ hát).
+4. **Con người là trung tâm:** Nghệ nhân và nhà nghiên cứu luôn giữ vai trò thẩm định cuối cùng.
 
----
-
-### 2. Triết lý & Nguyên tắc cốt lõi
-Hệ thống không được xây dựng chỉ với mục đích "AI tạo nhạc", mà hướng đến việc **bảo tồn, nghiên cứu khoa học và phát huy di sản**:
-1. **Bảo toàn nguyên bản:** Bản ghi gốc (`ORIGINAL`) luôn được bảo vệ toàn vẹn, tính toán mã băm (Hash SHA-256) và tuyệt đối không bao giờ bị ghi đè.
-2. **Minh bạch dữ liệu:** Mọi tác phẩm sinh ra từ AI hoặc có AI can thiệp đều phải gắn nhãn rõ ràng (`AI_GENERATED` hoặc `AI_ASSISTED`).
-3. **Đo lường định lượng:** Phân hệ học hát và phiên âm sử dụng các thuật toán xử lý tín hiệu chính xác (F0 tracking, Dynamic Time Warping), không suy đoán cảm tính.
-4. **Con người là trung tâm:** AI đóng vai trò công cụ trợ giảng, trợ lý nghiên cứu; nghệ nhân và các nhà nghiên cứu âm nhạc luôn giữ vai trò thẩm định cuối cùng.
-
----
-
-### 3. Bốn phân hệ chức năng chính
-| Phân hệ | Nhiệm vụ chính | Công nghệ nền tảng |
+### 3. Tính năng chính (`0.0.8`)
+| Nhóm | Tính năng | Mô tả ngắn |
 | :--- | :--- | :--- |
-| **1. Hỗ trợ học hát Ca Huế** | Thu âm giọng hát, căn chỉnh thời gian, so sánh cao độ với bản mẫu của nghệ nhân, chỉ ra sai số theo cents và nhịp phách. | DSP, F0 Pitch Tracking (YIN/CREPE), DTW Alignment |
-| **2. Kho di sản số có cấu trúc** | Quản lý bản ghi, tác giả, nghệ nhân, lời bài hát, siêu dữ liệu (metadata), lưu trữ phân tầng bản gốc và bản phục chế. | Structured Database, Object Storage, Version Control |
-| **3. AI Sáng tạo & Cover** | Sáng tác tác phẩm mới mang âm hưởng Huế, cover hoặc chuyển đổi phong cách phối khí kết hợp nhạc cụ truyền thống. | ACE-Step 1.5 Base kết hợp HueMusic-LoRA |
-| **4. Ký âm tự động (Audio -> Sheet)** | Chuyển bản thu âm bài bản Huế thành dữ liệu số MIDI và bản phổ MusicXML phục vụ giảng dạy và lưu trữ. | Automatic Music Transcription (Basic Pitch), Post-quantization |
+| **Học và nghe** | **Giới thiệu** | 3 chủ đề song ngữ VI/EN: 6 loại hình âm nhạc truyền thống, 6 nhạc cụ và 3 nghệ nhân tiêu biểu. |
+| **Học và nghe** | **Kho di sản** | Tìm kiếm tiếng Việt không dấu & lời hát phía server, lọc thể loại/sắp xếp/phân trang, yêu thích, liên kết nhanh học hát/cover, xóa bản tự tải lên và xem **YouTube ngay trong ứng dụng** (lưu vị trí xem tiếp). |
+| **Học và nghe** | **Học hát Ca Huế** | Đồng bộ đầy đủ câu mẫu đã duyệt trên iOS/Android/Desktop/Web, tải WAV ngoại tuyến (`practice.wav`), chấm điểm cao độ DTW & luyện thang âm Ngũ cung Bắc/Nam. |
+| **Học và nghe** | **Phân tích F0 & Ký âm** | Phân tích song song F0 & nhạc cụ Huế (kèm `LocalPitch` ngoại tuyến), nhận diện có cache SHA-256, `WaveformView` đa định dạng WAV, ký âm MIDI/MusicXML chuẩn và `SheetMusicView` (Khuông nhạc / Cuộn nốt, ký âm Tây / Huế). |
+| **Sáng tạo** | **Sáng tạo & Cover** | Sáng tác lời mới và Cover mang âm hưởng Huế từ bài di sản hoặc tệp âm thanh qua Server API hoặc **Local AI đa mô hình GGUF trực tiếp trên thiết bị**. |
+| **Sáng tạo** | **Phục dựng (Beta)** | Phục dựng stereo tối đa 180s với 3 preset (*Nhẹ*, *Cân bằng*, *Lưu trữ cổ*), khử click/pop & nhiễu Wiener mềm, tải/chia sẻ WAV và so sánh *Chuẩn/Tự do*. |
+| **Hệ thống** | **Điều phối âm thanh, Tài khoản & Song ngữ** | `AudioFocusCoordinator` + Mini-player toàn app, kiểm tra email thật không OTP (RFC 7505), song ngữ Việt/Anh 100%, khởi động Web nhanh và ký phát hành Android Release. |
 
----
+### 4. Kiến trúc hệ thống & Hỗ trợ 6 nền tảng
+- **Ứng dụng đa nền tảng (Flutter):** Android 10+ (`arm64-v8a`, hỗ trợ căn trang 16 KB ELF), iOS 13+ (iPhone 11 trở lên), Windows x64, Linux x64, macOS Apple Silicon và Web.
+- **Local AI trên thiết bị (`acestep.cpp` + `ggml` + GGUF):** Tích hợp native trên macOS/iOS (`Metal` + Accelerate), Windows/Linux/Android (`Vulkan`/`CPU` SIMD), hỗ trợ quản lý tải gói GGUF đa mô hình kèm kiểm tra SHA-256 và `releaseCache` giải phóng bộ nhớ. *(Web chạy qua Server API.)*
+- **Máy chủ FastAPI + SQLite + AI Engine:** Xử lý xác thực, phân quyền, kho di sản (SQLite `vi_fold`), tách giọng Demucs, phân tích F0/DTW, ký âm MusicXML chuẩn và suy luận `ACE-Step 1.5` + `GHM V1 Preview`.
 
-### 4. Kiến trúc hệ thống
-Hệ thống hoạt động theo mô hình **Client - Server tập trung**:
-- **Ứng dụng đa nền tảng (Flutter):** Chạy trên Android, iOS, Windows, macOS, Linux, Web. Giao diện mượt mà, tối ưu thu âm, trực quan hóa biểu đồ cao độ và nốt nhạc. Không nhúng các mô hình AI lớn vào máy người dùng.
-- **Máy chủ AI tập trung (FastAPI / Mac mini M4 24GB):** Xử lý toàn bộ logic tính toán nặng: phân tích âm thanh, phiên âm ký âm, suy luận mô hình sinh nhạc và lưu trữ cơ sở dữ liệu.
+### 5. Tải về & Lưu ý mở lần đầu
+- Bộ cài **5 nền tảng** (`android.apk`, `windows.zip`, `macos.zip`, `linux.zip`, `web.zip`) kèm `SHA256SUMS.txt` phát hành tại:
+  - [`ghitatruongle/hue-heritage-music-app`](https://github.com/ghitatruongle/hue-heritage-music-app/releases/latest)
+  - [`ghitatruongle/HUE-HERITAGE-MUSIC`](https://github.com/ghitatruongle/HUE-HERITAGE-MUSIC/releases/latest)
+- Trọng số mở trên Hugging Face: [`GHM_V1_Preview`](https://huggingface.co/ghitatruongle/GHM_V1_Preview) (LoKr) · [`GHM_V1_Preview-GGUF`](https://huggingface.co/ghitatruongle/GHM_V1_Preview-GGUF) (GGUF Local AI).
+- Các bản desktop chưa ký chứng chỉ số: **macOS** chuột phải vào `hue_heritage_music.app` → **Open**; **Windows** SmartScreen chọn **More info** → **Run anyway**.
 
----
-
-### 5. Triển khai an toàn (bản 0.0.1-alpha)
-
-- Đặt `AUTH_REQUIRED=true` trong `server/.env` khi có người dùng thật; sinh `SECRET_KEY` bằng `python -c "import secrets; print(secrets.token_hex(32))"` (tối thiểu 32 ký tự — server từ chối khởi động với khóa yếu).
-- Khi bật auth: mọi API ghi cần Bearer token; các route tải audio cần token hoặc liên kết có chữ ký do server phát; nhật ký sự kiện đăng nhập ghi tại `server/logs/security.log`.
-- Triển khai qua mạng LAN/WAN nên đặt HTTPS ở tầng reverse proxy (caddy/nginx) và khai báo `ALLOWED_ORIGINS` tường minh.
-- Chi tiết cài đặt từng hệ điều hành (macOS/Windows/Linux): xem `server/SETUP.md`.
+### 6. Triển khai máy chủ an toàn
+- Đặt `AUTH_REQUIRED=true` trong `server/.env` và sinh `SECRET_KEY` tối thiểu 32 ký tự (`python -c "import secrets; print(secrets.token_hex(32))"`).
+- Mọi API ghi và thao tác quản trị đều xác thực Bearer token; route phát âm thanh dùng token hoặc URL có chữ ký HMAC kèm TTL; khai báo `ALLOWED_ORIGINS` tường minh và đặt HTTPS ở tầng reverse proxy / tunnel.
+- Chi tiết cài đặt từng hệ điều hành: xem [`server/SETUP.md`](server/SETUP.md) và lịch sử thay đổi tại [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
 ## 🇬🇧 ENGLISH
 
 ### 1. Overview
-**HUE HERITAGE MUSIC** is a comprehensive technology system integrating Artificial Intelligence (AI), Digital Signal Processing (DSP), Automatic Music Transcription (AMT), and structured digital archiving to preserve, digitize, teach, and promote the rich musical traditions of Hue, Vietnam.
+**HUE HERITAGE MUSIC** combines AI, Digital Signal Processing (DSP), Automatic Music Transcription (AMT), and structured archiving to preserve, teach, and create traditional Hue music: Royal Court Music (*Nha Nhac*), chamber singing (*Ca Hue*), folk, ritual, Buddhist, traditional stage music, and heritage instruments (*dan tranh*, *dan nguyet*, *dan nhi*, *ty ba*, *dan bau*, bamboo flute, etc.).
 
-Core focus areas:
-- **Ca Hue** (National Intangible Cultural Heritage of Vietnam)
-- **Nha Nhac - Hue Court Music** (UNESCO Masterpiece of the Oral and Intangible Heritage of Humanity)
-- **Ritual music and traditional musical instruments** (Dan Tranh, Dan Nguyet, Dan Bau, Ty Ba, Bamboo Flute, etc.)
+### 2. Core Principles
+1. **Preservation of Originals:** Master recordings (`ORIGINAL`) are protected by SHA-256 hashes and never overwritten.
+2. **Transparent Provenance:** AI-generated or AI-assisted outputs are clearly labeled (`AI_GENERATED` / `AI_ASSISTED`).
+3. **Quantitative Measurement:** Singing practice and transcription rely on DSP (Demucs vocal separation, F0 pitch tracking, speed-aware DTW alignment).
+4. **Human in the Loop:** Artisans and researchers remain the final authority on cultural authenticity.
 
----
+### 3. Architecture & Features (`0.0.8`)
+- **6 Platforms (Flutter):** Android 10+ (`arm64-v8a`, 16 KB ELF aligned), iOS 13+ (iPhone 11+), Windows x64, Linux x64, macOS Apple Silicon, and Web.
+- **On-Device Local AI (`acestep.cpp` + `ggml` + GGUF):** Multi-model GGUF catalog with SHA-256 verification and native Metal / Vulkan / CPU inference *(Web uses the Server API)*.
+- **FastAPI + SQLite + AI Server:** Role-based access control, DNS MX real-email validation without OTP, SQLite `vi_fold` accent-insensitive + lyrics search, server-side category/sort pagination, owner upload deletion, stereo 180s restoration presets, standard MusicXML export (ties, tempo, auto clef, polyphonic voices), cached Hue instrument detection, and `ACE-Step 1.5` + `GHM V1 Preview` synthesis.
+- **Unified UX & Localization:** Global `AudioFocusCoordinator` + Mini-player, persistent YouTube resume, full 100% VI/EN localization, faster Web startup, hardened CI/CD with PKCS#12 Android release signing, and `SHA256SUMS.txt`.
 
-### 2. Core Philosophy & Principles
-The platform is not merely designed for "AI music generation", but fundamentally dedicated to **heritage preservation, academic research, and pedagogical transmission**:
-1. **Preservation of Originals:** Master audio recordings (`ORIGINAL`) are cryptographically hashed (SHA-256), strictly protected, and never overwritten.
-2. **Provenance & Labeling:** Any AI-synthesized or AI-modified assets must be unequivocally labeled (`AI_GENERATED` or `AI_ASSISTED`).
-3. **Quantitative Precision:** Vocal analysis and pitch matching rely on rigorous signal processing algorithms (F0 tracking, Dynamic Time Warping) rather than opaque generative estimations.
-4. **Human in the Loop:** AI acts strictly as an assistant to artisans, researchers, and students. Human masters retain the final authority over heritage validation.
-
----
-
-### 3. Four Core Subsystems
-| Subsystem | Primary Function | Core Technology |
-| :--- | :--- | :--- |
-| **1. Ca Hue Singing Tutor** | Records user performance, warps timeline, compares pitch contours against master recordings, provides feedback in cents and timing deviation. | DSP, F0 Pitch Tracking (YIN/CREPE), DTW Alignment |
-| **2. Structured Digital Archive** | Catalogs audio, artist provenance, historical context, lyrics, and comprehensive metadata across raw and restored formats. | Structured Database, Object Storage, Version Control |
-| **3. AI Creation & Cover** | Synthesizes new compositions infused with Hue modal aesthetics, provides style transfer and traditional orchestration. | ACE-Step 1.5 Base + HueMusic-LoRA Adapters |
-| **4. Automatic Transcription** | Transcribes acoustic recordings into symbolic musical representations (MIDI, MusicXML scores). | Automatic Music Transcription (Basic Pitch), Post-quantization |
-
----
-
-### 4. System Architecture
-The platform is designed around a **Centralized Client - Server** architecture:
-- **Cross-Platform Client (Flutter):** Runs across Android, iOS, Windows, macOS, Linux, and Web. Handles audio input/output, user interaction, pitch contour rendering, and sheet music visualization without hosting heavy AI models on device.
-- **AI Processing Server (FastAPI / Mac mini M4 24GB):** Handles compute-intensive operations, including audio DSP, music transcription, generative AI inference, LoRA training, and repository management.
+### 4. Downloads & Model Weights
+- Installers (`android.apk`, `windows.zip`, `macos.zip`, `linux.zip`, `web.zip`): [`hue-heritage-music-app/releases/latest`](https://github.com/ghitatruongle/hue-heritage-music-app/releases/latest)
+- Open weights: [`GHM_V1_Preview`](https://huggingface.co/ghitatruongle/GHM_V1_Preview) · [`GHM_V1_Preview-GGUF`](https://huggingface.co/ghitatruongle/GHM_V1_Preview-GGUF)
 
 ---
 

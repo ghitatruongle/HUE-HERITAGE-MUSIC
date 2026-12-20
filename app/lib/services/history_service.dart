@@ -113,6 +113,15 @@ class HistoryService extends ChangeNotifier {
     }
   }
 
+  Future<void> remove(String id) async {
+    final before = _entries.length;
+    _entries.removeWhere((e) => e.id == id);
+    if (_entries.length != before) {
+      notifyListeners();
+      await _persist();
+    }
+  }
+
   Future<void> clear() async {
     _entries = [];
     notifyListeners();

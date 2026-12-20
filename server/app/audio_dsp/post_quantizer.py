@@ -16,10 +16,13 @@ def quantize(notes, bpm):
         })
     out.sort(key=lambda x: (x["start"], x["midi"]))
     merged = []
+    last_by_midi = {}
     for nt in out:
-        if merged and nt["midi"] == merged[-1]["midi"] and nt["start"] <= merged[-1]["end"] + 0.001:
-            if nt["end"] > merged[-1]["end"]:
-                merged[-1]["end"] = nt["end"]
+        prev = last_by_midi.get(nt["midi"])
+        if prev is not None and nt["start"] <= prev["end"] + 0.001:
+            if nt["end"] > prev["end"]:
+                prev["end"] = nt["end"]
         else:
             merged.append(nt)
+            last_by_midi[nt["midi"]] = nt
     return merged

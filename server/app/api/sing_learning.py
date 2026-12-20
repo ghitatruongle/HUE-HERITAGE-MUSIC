@@ -20,6 +20,8 @@ async def analyze_pitch(request: Request, file: UploadFile = File(...), user_id:
     if manager.content_length_exceeds(request, MAX_BYTES):
         raise HTTPException(status_code=413, detail="file too large")
     data = await manager.read_upload_limited(file, MAX_BYTES)
+    if not manager.is_valid_audio_magic(data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
     if not user_inflight.try_acquire(user_inflight.user_key("pitch", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     try:
@@ -64,16 +66,27 @@ def _wav_header_duration(data: bytes) -> Optional[float]:
 
 
 @router.post("/music/compare")
-async def compare_sing(request: Request, sample: UploadFile = File(...), user: UploadFile = File(...), user_id: Optional[str] = Depends(require_user)):
+async def compare_sing(
+    request: Request,
+    sample: UploadFile = File(...),
+    user: UploadFile = File(...),
+    mode: str = Form("standard"),
+    user_id: Optional[str] = Depends(require_user),
+):
+    clean_mode = (mode or "standard").strip().lower()
+    if clean_mode not in ("standard", "freestyle"):
+        raise HTTPException(status_code=400, detail="bad mode")
     if manager.content_length_exceeds(request, manager.COMPARE_BODY_LIMIT):
         raise HTTPException(status_code=413, detail="file too large")
     s_data = await manager.read_upload_limited(sample, MAX_BYTES)
     u_data = await manager.read_upload_limited(user, MAX_BYTES)
+    if not manager.is_valid_audio_magic(s_data) or not manager.is_valid_audio_magic(u_data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
     if not user_inflight.try_acquire(user_inflight.user_key("compare", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     try:
         try:
-            return await user_inflight.run_dsp(compare_service.compare, s_data, u_data)
+            return await user_inflight.run_dsp(compare_service.compare, s_data, u_data, mode=clean_mode)
         except compare_service.CompareEmptyError as e:
             raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message})
         except ValueError as e:
@@ -115,14 +128,19 @@ async def compare_items(
     user_sha: str = Form(""),
     sample: Optional[UploadFile] = File(None),
     user: Optional[UploadFile] = File(None),
+    mode: str = Form("standard"),
     user_id: Optional[str] = Depends(require_user),
 ):
     s_bytes = None
     u_bytes = None
     if sample is not None:
         s_bytes = await manager.read_upload_limited(sample, MAX_BYTES)
+        if not manager.is_valid_audio_magic(s_bytes):
+            raise HTTPException(status_code=400, detail="invalid audio format")
     if user is not None:
         u_bytes = await manager.read_upload_limited(user, MAX_BYTES)
+        if not manager.is_valid_audio_magic(u_bytes):
+            raise HTTPException(status_code=400, detail="invalid audio format")
 
     def _resolve_sources():
         db = SessionLocal()
@@ -147,7 +165,7 @@ async def compare_items(
                 raw_u = u_bytes if u_bytes is not None else u_path.read_bytes()
             except OSError:
                 return None
-            return compare_service.compare(raw_s, raw_u, sample_key=s_key)
+            return compare_service.compare(raw_s, raw_u, sample_key=s_key, mode=mode or "standard")
 
         try:
             res = await user_inflight.run_dsp(_run)

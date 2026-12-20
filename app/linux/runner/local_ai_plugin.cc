@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -38,6 +39,12 @@ struct PluginState {
   LocalRunFn run_fn = nullptr;
   ReleaseCacheFn release_cache_fn = nullptr;
   std::string lib_dir;
+  std::string so_load_error;
+  GtkApplication* gtk_app = nullptr;
+  GtkWindow* gtk_window = nullptr;
+  guint inhibit_cookie = 0;
+  int idle_refcount = 0;
+  std::thread probe_thread;
 
   std::mutex sink_mutex;
   bool listening = false;
@@ -99,22 +106,80 @@ void EnsureDirectoriesForFile(const std::string& file_path) {
   }
 }
 
+struct ProbeReplyPayload {
+  std::shared_ptr<PluginState> state;
+  FlMethodCall* method_call = nullptr;
+  FlValue* value = nullptr;
+};
+
+bool IsDirectAudioExt(const std::string& path) {
+  size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos) {
+    return false;
+  }
+  std::string ext = path.substr(dot);
+  for (char& c : ext) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return ext == ".wav" || ext == ".mp3";
+}
+
+std::string TryTranscodeToWav48kLinux(const std::string& src_path,
+                                      const std::string& task_id) {
+  if (src_path.empty() || IsDirectAudioExt(src_path)) {
+    return "";
+  }
+  const char* tmp_env = getenv("TMPDIR");
+  std::string tmp_dir = (tmp_env && tmp_env[0] != '\0') ? tmp_env : "/tmp";
+  std::string out_path = tmp_dir + "/hhm_cov_" + task_id + ".wav";
+  pid_t pid = fork();
+  if (pid < 0) {
+    return "";
+  }
+  if (pid == 0) {
+    execlp("ffmpeg", "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i",
+           src_path.c_str(), "-t", "78", "-ar", "48000", "-ac", "2", "-c:a",
+           "pcm_s16le", out_path.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) {
+      unlink(out_path.c_str());
+      return "";
+    }
+  }
+  if (WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+      access(out_path.c_str(), R_OK) == 0) {
+    return out_path;
+  }
+  unlink(out_path.c_str());
+  return "";
+}
+
 void EnsureSoLoaded(PluginState* state) {
   if (!state || state->so_handle != nullptr || state->lib_dir.empty()) {
     return;
   }
   std::string so_path = state->lib_dir + "/libacestep_local.so";
   if (access(so_path.c_str(), R_OK) != 0) {
+    state->so_load_error = "libacestep_local.so not found";
     return;
   }
+  dlerror();
   void* handle = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!handle) {
+    const char* err = dlerror();
+    state->so_load_error = err ? std::string(err) : "dlopen failed";
     return;
   }
   void* run_sym = dlsym(handle, "acestep_local_run");
   void* probe_sym = dlsym(handle, "acestep_probe_backend");
   void* release_sym = dlsym(handle, "acestep_local_release_cache");
   if (!run_sym || !probe_sym) {
+    state->so_load_error = "Missing required exports in libacestep_local.so";
     dlclose(handle);
     return;
   }
@@ -126,6 +191,7 @@ void EnsureSoLoaded(PluginState* state) {
   if (release_sym) {
     memcpy(&relfn, &release_sym, sizeof(relfn));
   }
+  state->so_load_error.clear();
   state->so_handle = handle;
   state->probe_fn = pfn;
   state->run_fn = rfn;
@@ -439,17 +505,39 @@ FlValue* ProbeHardwareValue(PluginState* state) {
   fl_value_set_string_take(
       map, "nativeEngineAvailable",
       fl_value_new_bool(state->run_fn != nullptr));
+  if (!state->so_load_error.empty() && state->run_fn == nullptr) {
+    fl_value_set_string_take(
+        map, "engineLoadError",
+        fl_value_new_string(state->so_load_error.c_str()));
+  }
   return map;
+}
+
+gboolean DeliverProbeReply(gpointer user_data) {
+  std::unique_ptr<ProbeReplyPayload> p(
+      static_cast<ProbeReplyPayload*>(user_data));
+  if (p && p->method_call) {
+    if (p->state && p->state->alive.load() && p->value) {
+      fl_method_call_respond_success(p->method_call, p->value, nullptr);
+    }
+    if (p->value) {
+      fl_value_unref(p->value);
+    }
+    g_object_unref(p->method_call);
+  }
+  return G_SOURCE_REMOVE;
 }
 
 void HandleStartGeneration(const std::shared_ptr<PluginState>& state,
                            FlMethodCall* method_call) {
   EnsureSoLoaded(state.get());
   if (state->run_fn == nullptr) {
+    std::string msg = "AceStep Linux native shared library is not installed";
+    if (!state->so_load_error.empty()) {
+      msg += " (" + state->so_load_error + ")";
+    }
     fl_method_call_respond_error(
-        method_call, "ENGINE_UNAVAILABLE",
-        "AceStep Linux native shared library is not installed", nullptr,
-        nullptr);
+        method_call, "ENGINE_UNAVAILABLE", msg.c_str(), nullptr, nullptr);
     return;
   }
 
@@ -505,6 +593,15 @@ void HandleStartGeneration(const std::shared_ptr<PluginState>& state,
       static_cast<int32_t>(GetInt64Arg(args, "streamGroupSize", 1));
   double cfg_end_ratio = GetDoubleArg(args, "cfgEndRatio", 1.0);
   bool keep_warm = GetBoolArg(args, "keepWarm", false);
+  int32_t bpm = static_cast<int32_t>(GetInt64Arg(args, "bpm", 0));
+  std::string keyscale = GetStringArg(args, "keyscale");
+  std::string timesignature = GetStringArg(args, "timesignature");
+  bool allow_fb_found = false;
+  bool allow_cpu_fallback =
+      GetBoolArg(args, "allowCpuFallback", true, &allow_fb_found);
+  if (!allow_fb_found) {
+    allow_cpu_fallback = true;
+  }
   bool fa_found = false;
   bool use_fa = GetBoolArg(args, "useFlashAttention", true, &fa_found);
   if (!fa_found) {
@@ -550,12 +647,20 @@ void HandleStartGeneration(const std::shared_ptr<PluginState>& state,
                                stream_group_size,
                                cfg_end_ratio,
                                keep_warm,
-                               use_fa]() {
+                               use_fa,
+                               bpm,
+                               keyscale,
+                               timesignature,
+                               allow_cpu_fallback]() {
+    std::string transcoded_src = TryTranscodeToWav48kLinux(src_path, task_id);
+    const std::string& effective_src =
+        transcoded_src.empty() ? src_path : transcoded_src;
     AceStepLocalRequest req = {};
     req.dit_path = dit_path.c_str();
     req.text_encoder_path = te_path.c_str();
     req.vae_path = vae_path.c_str();
-    req.src_audio_path = src_path.empty() ? nullptr : src_path.c_str();
+    req.src_audio_path =
+        effective_src.empty() ? nullptr : effective_src.c_str();
     req.out_wav_path = out_wav_path.c_str();
     req.caption = caption.c_str();
     req.lyrics = lyrics.c_str();
@@ -580,11 +685,18 @@ void HandleStartGeneration(const std::shared_ptr<PluginState>& state,
     req.stream_group_size = stream_group_size;
     req.cfg_end_ratio = cfg_end_ratio;
     req.keep_warm = keep_warm;
+    req.bpm = bpm;
+    req.keyscale = keyscale.empty() ? nullptr : keyscale.c_str();
+    req.timesignature = timesignature.empty() ? nullptr : timesignature.c_str();
+    req.allow_cpu_fallback = allow_cpu_fallback;
 
     WorkerRunContext ctx{state, task_id};
     char err_buf[512] = {0};
     int rc = run_fn(&req, OnBridgeProgress, OnBridgeCancel, &ctx, err_buf,
                     static_cast<int>(sizeof(err_buf)));
+    if (!transcoded_src.empty()) {
+      unlink(transcoded_src.c_str());
+    }
 
     {
       std::lock_guard<std::mutex> lock(state->state_mutex);
@@ -618,8 +730,18 @@ void OnMethodCall(FlMethodChannel* channel,
   }
   const gchar* method = fl_method_call_get_name(method_call);
   if (g_strcmp0(method, "probeHardware") == 0) {
-    g_autoptr(FlValue) res = ProbeHardwareValue(state.get());
-    fl_method_call_respond_success(method_call, res, nullptr);
+    FlMethodCall* call_ref = FL_METHOD_CALL(g_object_ref(method_call));
+    if (state->probe_thread.joinable()) {
+      state->probe_thread.join();
+    }
+    state->probe_thread = std::thread([state, call_ref]() {
+      FlValue* val = ProbeHardwareValue(state.get());
+      auto* payload = new ProbeReplyPayload();
+      payload->state = state;
+      payload->method_call = call_ref;
+      payload->value = val;
+      g_idle_add(DeliverProbeReply, payload);
+    });
     return;
   }
   if (g_strcmp0(method, "isEngineAvailable") == 0) {
@@ -628,8 +750,29 @@ void OnMethodCall(FlMethodChannel* channel,
     fl_method_call_respond_success(method_call, res, nullptr);
     return;
   }
-  if (g_strcmp0(method, "excludeFromBackup") == 0 ||
-      g_strcmp0(method, "setIdleTimerDisabled") == 0) {
+  if (g_strcmp0(method, "excludeFromBackup") == 0) {
+    g_autoptr(FlValue) res = fl_value_new_bool(TRUE);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "setIdleTimerDisabled") == 0) {
+    bool disabled =
+        GetBoolArg(fl_method_call_get_args(method_call), "disabled", false);
+    if (disabled) {
+      state->idle_refcount++;
+    } else if (state->idle_refcount > 0) {
+      state->idle_refcount--;
+    }
+    if (state->gtk_app) {
+      if (state->idle_refcount > 0 && state->inhibit_cookie == 0) {
+        state->inhibit_cookie = gtk_application_inhibit(
+            state->gtk_app, state->gtk_window, GTK_APPLICATION_INHIBIT_SUSPEND,
+            "On-device music synthesis or model download");
+      } else if (state->idle_refcount == 0 && state->inhibit_cookie != 0) {
+        gtk_application_uninhibit(state->gtk_app, state->inhibit_cookie);
+        state->inhibit_cookie = 0;
+      }
+    }
     g_autoptr(FlValue) res = fl_value_new_bool(TRUE);
     fl_method_call_respond_success(method_call, res, nullptr);
     return;
@@ -700,6 +843,11 @@ void local_ai_plugin_register(FlView* view) {
   }
 
   auto state = std::make_shared<PluginState>();
+  GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  if (GTK_IS_WINDOW(toplevel)) {
+    state->gtk_window = GTK_WINDOW(toplevel);
+    state->gtk_app = gtk_window_get_application(state->gtk_window);
+  }
   std::string exe_dir = ReadExeDir();
   if (!exe_dir.empty()) {
     state->lib_dir = exe_dir + "/lib";
@@ -733,9 +881,17 @@ void local_ai_plugin_cleanup() {
     std::lock_guard<std::mutex> lock(state->sink_mutex);
     state->listening = false;
   }
+  if (state->probe_thread.joinable()) {
+    state->probe_thread.join();
+  }
   if (state->worker.joinable()) {
     state->worker.join();
   }
+  if (state->gtk_app && state->inhibit_cookie != 0) {
+    gtk_application_uninhibit(state->gtk_app, state->inhibit_cookie);
+    state->inhibit_cookie = 0;
+  }
+  state->idle_refcount = 0;
   if (state->method_channel) {
     fl_method_channel_set_method_call_handler(
         state->method_channel, nullptr, nullptr, nullptr);

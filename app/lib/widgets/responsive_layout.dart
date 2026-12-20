@@ -8,6 +8,7 @@ import '../services/locale_provider.dart';
 import '../services/server_config.dart';
 import 'app_logo.dart';
 import 'media_visibility.dart';
+import 'mini_player_bar.dart';
 import 'content_max_width.dart';
 import '../core/constants/app_constants.dart';
 
@@ -112,6 +113,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                       ? _compactLayout(context, locale, contentArea, low)
                       : _buildMobileLayout(contentArea),
             ),
+            const MiniPlayerBar(),
           ],
         ),
         bottomNavigationBar: isDesktop || useRail ? null : _buildMobileBottomBar(context, locale),

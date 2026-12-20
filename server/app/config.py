@@ -62,8 +62,8 @@ class Settings(BaseSettings):
     web_dir: Path = BASE_DIR / "app" / "build" / "web"
     uvicorn_limit_concurrency: int = 1024
     uvicorn_backlog: int = 2048
-    db_pool_size: int = 64
-    db_max_overflow: int = 160
+    db_pool_size: int = 16
+    db_max_overflow: int = 16
     db_write_slots: int = 8
     restored_retention_days: int = 30
     musicxml_retention_days: int = 30
@@ -78,7 +78,14 @@ class Settings(BaseSettings):
     email_verify_strict: bool = True
     email_verify_dns: bool = True
     email_dns_timeout: float = 2.5
+    email_dns_fail_open: bool = False
+    email_dns_error_cache_ttl: float = 20.0
     feature_flags_cache_ttl: float = 15.0
+    trusted_proxy_ips: str = ""
+    client_ip_header: str = "CF-Connecting-IP"
+    admin_login_fail_ip_limit: int = 10
+    acestep_cover_max_src_seconds: float = 78.0
+    demucs_idle_unload_seconds: float = 600.0
 
 
 settings = Settings()

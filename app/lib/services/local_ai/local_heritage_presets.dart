@@ -18,6 +18,11 @@ class LocalPromptPayload {
   final int streamGroupSize;
   final double cfgEndRatio;
   final bool keepWarm;
+  final String styleMode;
+  final int bpm;
+  final String keyscale;
+  final String timesignature;
+  final bool allowCpuFallback;
 
   const LocalPromptPayload({
     required this.caption,
@@ -37,6 +42,11 @@ class LocalPromptPayload {
     this.streamGroupSize = 1,
     this.cfgEndRatio = 1.0,
     this.keepWarm = false,
+    this.styleMode = 'hue',
+    this.bpm = 0,
+    this.keyscale = '',
+    this.timesignature = '',
+    this.allowCpuFallback = true,
   });
 }
 
@@ -224,46 +234,85 @@ class LocalHeritagePresets {
     int streamGroupSize = 1,
     double cfgEndRatio = 1.0,
     bool keepWarm = false,
+    String styleMode = 'hue',
+    String vocalLanguage = '',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
+    bool allowCpuFallback = true,
   }) {
-    final instrumental = isInstrumentalRequest(
+    final reqInst = isInstrumentalRequest(
       tune,
       vocal,
       customLyrics: customLyrics,
     );
+    var lyricsText = '[Instrumental]';
+    if (!reqInst) {
+      if (customLyrics.trim().isNotEmpty) {
+        lyricsText = customLyrics.trim();
+      } else if (tune != null) {
+        final rawLyrics = tune.lyricsWithOrnaments.trim().isNotEmpty
+            ? tune.lyricsWithOrnaments.trim()
+            : tune.lyrics.trim();
+        if (rawLyrics.isNotEmpty) {
+          lyricsText = rawLyrics;
+        }
+      }
+    }
+    final effectiveInst = reqInst || lyricsText == '[Instrumental]';
+    final cleanStyleMode = styleMode.trim().toLowerCase() == 'neutral' ? 'neutral' : 'hue';
     final hasSource = srcAudioPath.trim().isNotEmpty;
     final title = tune?.title.trim() ?? '';
     final genre = tune?.genre.trim() ?? tune?.type.trim() ?? '';
     final mode = tune?.modeSystem.trim() ?? '';
     final instruments = tune?.instruments.trim() ?? '';
 
-    String trigger;
-    if (!instrumental) {
-      trigger = triggerVocal;
+    final parts = <String>[];
+    if (cleanStyleMode == 'hue') {
+      String trigger;
+      if (!effectiveInst) {
+        trigger = triggerVocal;
+      } else {
+        final hay = '$title $genre ${tune?.type ?? ''} $instruments'.toLowerCase();
+        final isNhaNhac = hay.contains('nhã nhạc') ||
+            hay.contains('nha nhac') ||
+            hay.contains('cung đình') ||
+            hay.contains('cung dinh') ||
+            hay.contains('hòa tấu') ||
+            hay.contains('hoa tau') ||
+            hay.contains('ngũ tuyệt') ||
+            hay.contains('ngu tuyet') ||
+            hay.contains('đại nhạc') ||
+            hay.contains('dai nhac') ||
+            hay.contains('tiểu nhạc') ||
+            hay.contains('tieu nhac') ||
+            hay.contains('bát âm') ||
+            hay.contains('bat am');
+        trigger = isNhaNhac ? triggerNhaNhac : triggerSolo;
+      }
+      parts.add(trigger);
+      if (effectiveInst) {
+        parts.add('traditional Vietnamese Hue music');
+      } else {
+        final vocalHint = vocal.trim() == 'Nam' ? 'male Hue vocal' : 'female Hue vocal';
+        parts.add('traditional Vietnamese Ca Hue chamber music, $vocalHint with expressive melismatic ornaments');
+      }
+      if (title.isNotEmpty) {
+        parts.add(title);
+      }
+      if (mode.isNotEmpty) {
+        parts.add(mode);
+      }
     } else {
-      final hay = '$title $genre ${tune?.type ?? ''} $instruments'.toLowerCase();
-      final isNhaNhac = hay.contains('nhã nhạc') ||
-          hay.contains('nha nhac') ||
-          hay.contains('cung đình') ||
-          hay.contains('cung dinh') ||
-          hay.contains('hòa tấu') ||
-          hay.contains('hoa tau');
-      trigger = isNhaNhac ? triggerNhaNhac : triggerSolo;
+      if (effectiveInst) {
+        parts.add('instrumental arrangement');
+      } else {
+        final vocalHint = vocal.trim() == 'Nam' ? 'male vocal' : 'female vocal';
+        parts.add(vocalHint);
+      }
     }
 
-    final parts = <String>[trigger];
-    if (instrumental) {
-      parts.add('traditional Vietnamese Hue music');
-    } else {
-      final vocalHint = vocal.trim() == 'Nam' ? 'male Hue vocal' : 'female Hue vocal';
-      parts.add('traditional Vietnamese Ca Hue chamber music, $vocalHint with expressive melismatic ornaments');
-    }
-    if (title.isNotEmpty) {
-      parts.add(title);
-    }
-    if (mode.isNotEmpty) {
-      parts.add(mode);
-    }
-    if (instruments.isNotEmpty) {
+    if (instruments.isNotEmpty && cleanStyleMode == 'hue') {
       parts.add('accompanied by $instruments');
     }
     if (mood.trim().isNotEmpty) {
@@ -281,28 +330,21 @@ class LocalHeritagePresets {
       parts.add(tempoEn);
     }
 
-    var lyricsText = '[Instrumental]';
-    if (!instrumental) {
-      if (customLyrics.trim().isNotEmpty) {
-        lyricsText = customLyrics.trim();
-      } else if (tune != null) {
-        final rawLyrics = tune.lyricsWithOrnaments.trim().isNotEmpty
-            ? tune.lyricsWithOrnaments.trim()
-            : tune.lyrics.trim();
-        if (rawLyrics.isNotEmpty) {
-          lyricsText = rawLyrics;
-        }
-      }
-    }
-    final effectiveInst = instrumental || lyricsText == '[Instrumental]';
+    final rawLang = vocalLanguage.trim().toLowerCase();
+    final effectiveLang = effectiveInst
+        ? 'unknown'
+        : ((rawLang.isNotEmpty && rawLang != 'auto') ? rawLang : 'vi');
+    final effBpm = (bpm != null && bpm > 0) ? bpm : (tune?.bpm != null ? tune!.bpm!.round() : 0);
+    final effKeyscale = keyscale.trim().isNotEmpty ? keyscale.trim() : (tune?.tonal.trim() ?? '');
+    final maxDur = hasSource ? 78 : 120;
 
     return LocalPromptPayload(
       caption: parts.join(', '),
       lyrics: lyricsText,
-      vocalLanguage: effectiveInst ? 'unknown' : 'vi',
+      vocalLanguage: effectiveLang,
       taskType: hasSource ? 'cover' : 'text2music',
       solver: 'euler',
-      durationSec: durationSeconds.clamp(10, 120).toDouble(),
+      durationSec: durationSeconds.clamp(10, maxDur).toDouble(),
       inferenceSteps: inferenceSteps,
       guidanceScale: 4.0,
       shift: 3.0,
@@ -314,6 +356,11 @@ class LocalHeritagePresets {
       streamGroupSize: streamGroupSize,
       cfgEndRatio: cfgEndRatio,
       keepWarm: keepWarm,
+      styleMode: cleanStyleMode,
+      bpm: effBpm,
+      keyscale: effKeyscale,
+      timesignature: timesignature.trim(),
+      allowCpuFallback: allowCpuFallback,
     );
   }
 }

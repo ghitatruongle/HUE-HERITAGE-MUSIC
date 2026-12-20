@@ -29,13 +29,32 @@ class ServerConfig extends ChangeNotifier {
     if (cleaned.isEmpty) {
       return '';
     }
+    if (RegExp(r'^[A-Za-z][A-Za-z0-9+.\-]*:').hasMatch(cleaned) &&
+        !cleaned.startsWith('http://') &&
+        !cleaned.startsWith('https://')) {
+      return '';
+    }
     if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
       cleaned = 'http://$cleaned';
     }
     while (cleaned.endsWith('/api')) {
       cleaned = cleaned.substring(0, cleaned.length - 4);
     }
+    final parsed = Uri.tryParse(cleaned);
+    if (parsed == null || (parsed.scheme != 'http' && parsed.scheme != 'https') || parsed.host.isEmpty) {
+      return '';
+    }
     return cleaned;
+  }
+
+  Future<void> clearServerUrl() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('hue_server_url');
+    } catch (_) {}
+    _baseUrl = kIsWeb ? normalize(Uri.base.origin) : '';
+    _api = ApiClient(baseUrl: _baseUrl);
+    notifyListeners();
   }
 
   Future<void> saveServerUrl(String rawUrl) async {
@@ -62,15 +81,14 @@ class ServerConfig extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final url = await _readConfigUrl();
-    var normalized = normalize(url ?? '');
     if (kIsWeb) {
-      if (normalized.isEmpty ||
-          normalized.contains('127.0.0.1') ||
-          normalized.contains('localhost')) {
-        normalized = normalize(Uri.base.origin);
-      }
+      _baseUrl = normalize(Uri.base.origin);
+      _api = ApiClient(baseUrl: _baseUrl);
+      notifyListeners();
+      return;
     }
+    final url = await _readConfigUrl();
+    final normalized = normalize(url ?? '');
     _baseUrl = normalized;
     _api = ApiClient(baseUrl: _baseUrl);
     notifyListeners();

@@ -51,6 +51,11 @@ class MusicApi {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) async {
     final res = await dio.post('/api/music/sing-original', queryParameters: {
       'heritage_id': heritageId,
@@ -60,6 +65,11 @@ class MusicApi {
       'strength': strength,
       'duration': duration,
       'seed': seed,
+      'style_mode': styleMode,
+      'vocal_language': vocalLanguage,
+      if (bpm != null && bpm > 0) 'bpm': bpm,
+      if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
+      if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
     }, options: ApiClient.dspOptions);
     final data = res.data;
     if (data is Map) {
@@ -78,6 +88,11 @@ class MusicApi {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) async {
     final res = await dio.post(
       '/api/music/sing-new-lyrics',
@@ -90,6 +105,11 @@ class MusicApi {
         'strength': strength,
         'duration': duration,
         'seed': seed,
+        'style_mode': styleMode,
+        'vocal_language': vocalLanguage,
+        if (bpm != null && bpm > 0) 'bpm': bpm,
+        if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
+        if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
       },
       data: {'new_lyrics': newLyrics},
       options: ApiClient.dspOptions,
@@ -111,6 +131,12 @@ class MusicApi {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) async {
     final res = await dio.post(
       '/api/music/cover',
@@ -124,6 +150,12 @@ class MusicApi {
         'lora': lora,
         'strength': strength,
         'duration': duration,
+        'seed': seed,
+        'style_mode': styleMode,
+        'vocal_language': vocalLanguage,
+        if (bpm != null && bpm > 0) 'bpm': bpm,
+        if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
+        if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
       },
       options: ApiClient.dspOptions,
     );
@@ -147,6 +179,12 @@ class MusicApi {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) async {
     MultipartFile multipart;
     if (bytes != null) {
@@ -168,6 +206,12 @@ class MusicApi {
       'lora': lora,
       'strength': strength,
       'duration': duration,
+      'seed': seed,
+      'style_mode': styleMode,
+      'vocal_language': vocalLanguage,
+      if (bpm != null && bpm > 0) 'bpm': bpm,
+      if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
+      if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
     });
     final res = await dio.post(
       '/api/music/cover-upload',

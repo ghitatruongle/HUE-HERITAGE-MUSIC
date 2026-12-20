@@ -3,18 +3,16 @@ from __future__ import annotations
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from ..config import settings
-from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
-from ..database.session import SessionLocal, get_db
-from ..database import crud
-from ..database.models import HeritageItem
-from ..services import media_pipeline, user_inflight
-from ..storage import manager
 from ..audio_access import require_sha_audio_access, sha_access_scope, sha_viewable, sign_path
+from ..database import crud
+from ..database.session import SessionLocal, get_db
+from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
+from ..services import media_pipeline, restoration_service, user_inflight
+from ..storage import manager
 from .auth import require_user, resolve_bearer_user
 
 router = APIRouter(tags=["restoration"])
@@ -25,22 +23,19 @@ def restored_dir():
     return manager.restored_dir()
 
 
-def _sha_item(db: Session, sha: str):
-    return db.query(HeritageItem).filter(HeritageItem.sha256 == sha).first()
+def _validate_preset(preset: str) -> str:
+    p = (preset or "balanced").strip().lower()
+    if p not in restoration_service.VALID_PRESETS:
+        raise HTTPException(status_code=400, detail="bad preset")
+    return p
 
 
-def _sha_viewable(db: Session, request: Request, sha: str) -> bool:
-    item = _sha_item(db, sha)
-    if item is None:
-        return True
-    viewer = resolve_bearer_user(request, db)
-    return crud.can_view_item(item, viewer)
-
-
-def run_restore(data, heritage_id):
+def run_restore(data, heritage_id, preset="balanced"):
     try:
-        report, dest = media_pipeline.restore_audio(data)
-    except ValueError:
+        report, dest = media_pipeline.restore_audio(data, preset=preset)
+    except ValueError as e:
+        if str(e) == "bad preset":
+            raise HTTPException(status_code=400, detail="bad preset")
         raise HTTPException(status_code=400, detail="wav decode failed")
     digest = report["sha"]
     if heritage_id:
@@ -85,14 +80,22 @@ def _resolve_restore_item(item_id: str, user_id: Optional[str], request: Request
 
 
 @router.post("/music/restore")
-async def restore_upload(request: Request, file: UploadFile = File(...), user_id: Optional[str] = Depends(require_user)):
+async def restore_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    preset: str = Form("balanced"),
+    user_id: Optional[str] = Depends(require_user),
+):
+    eff_preset = _validate_preset(preset)
     if manager.content_length_exceeds(request, MAX_BYTES):
         raise HTTPException(status_code=413, detail="file too large")
     data = await manager.read_upload_limited(file, MAX_BYTES)
+    if not manager.is_valid_audio_magic(data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
     if not user_inflight.try_acquire(user_inflight.user_key("restore", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     try:
-        report = await user_inflight.run_dsp(run_restore, data, "")
+        report = await user_inflight.run_dsp(run_restore, data, "", eff_preset)
         await asyncio.to_thread(_record_restore_owner, report.get("sha", ""), user_id)
         return report
     finally:
@@ -100,7 +103,13 @@ async def restore_upload(request: Request, file: UploadFile = File(...), user_id
 
 
 @router.post("/music/restore-item/{item_id}")
-async def restore_item(item_id: str, request: Request, user_id: Optional[str] = Depends(require_user)):
+async def restore_item(
+    item_id: str,
+    request: Request,
+    preset: str = "balanced",
+    user_id: Optional[str] = Depends(require_user),
+):
+    eff_preset = _validate_preset(preset)
     resolved = await asyncio.to_thread(_resolve_restore_item, item_id, user_id, request)
     if resolved is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -111,6 +120,11 @@ async def restore_item(item_id: str, request: Request, user_id: Optional[str] = 
     path = manager.original_dir() / target_name
     if not path.exists():
         raise HTTPException(status_code=404, detail="file missing")
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            raise HTTPException(status_code=413, detail="file too large")
+    except OSError:
+        raise HTTPException(status_code=404, detail="file missing")
     if not user_inflight.try_acquire(user_inflight.user_key("restore", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     try:
@@ -119,7 +133,7 @@ async def restore_item(item_id: str, request: Request, user_id: Optional[str] = 
                 data = path.read_bytes()
             except OSError:
                 return None
-            return run_restore(data, target_id)
+            return run_restore(data, target_id, preset=eff_preset)
 
         report = await user_inflight.run_dsp(_run)
         if report is None:
@@ -131,18 +145,29 @@ async def restore_item(item_id: str, request: Request, user_id: Optional[str] = 
 
 
 @router.get("/music/restored/{sha}")
-def download_restored(sha: str, request: Request, db: Session = Depends(get_db)):
+def download_restored(
+    sha: str,
+    request: Request,
+    preset: str = "balanced",
+    db: Session = Depends(get_db),
+):
+    eff_preset = _validate_preset(preset)
     require_sha_audio_access(request, db, sha)
-    path = restored_dir() / (sha + "_restored.wav")
+    path = restored_dir() / media_pipeline.restored_filename(sha, eff_preset)
     if not path.exists():
         raise HTTPException(status_code=404, detail="not found")
-    return FileResponse(path, media_type="audio/wav")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/music/restored-url/{sha}")
 def issue_restored_url(
-    sha: str, request: Request, db: Session = Depends(get_db), user_id=Depends(require_user)
+    sha: str,
+    request: Request,
+    preset: str = "balanced",
+    db: Session = Depends(get_db),
+    user_id=Depends(require_user),
 ):
+    eff_preset = _validate_preset(preset)
     if not manager.is_sha256(sha):
         raise HTTPException(status_code=404, detail="not found")
     viewer = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
@@ -150,4 +175,8 @@ def issue_restored_url(
         raise HTTPException(status_code=404, detail="not found")
     scope = sha_access_scope(db, sha)
     token = sign_path(f"/api/music/restored/{sha}", scope=scope)
-    return {"url": token["url"], "expires": token["expires"]}
+    url = token["url"]
+    if eff_preset != "balanced":
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}preset={eff_preset}"
+    return {"url": url, "expires": token["expires"]}

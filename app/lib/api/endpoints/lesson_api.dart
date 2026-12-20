@@ -2,7 +2,6 @@ import 'dart:typed_data';
 
 import 'package:cross_file/cross_file.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../../api/api_client.dart';
 
@@ -16,7 +15,7 @@ class LessonApi {
   Future<List<Lesson>> list() async {
     final res = await dio.get(
       '/api/lessons',
-      queryParameters: kIsWeb ? const {'include_practice_clips': true} : null,
+      queryParameters: const {'include_practice_clips': true},
     );
     final raw = res.data;
     final lessons = <Lesson>[];
@@ -44,6 +43,7 @@ class LessonApi {
     int section,
     Uint8List bytes, {
     double speed = 1.0,
+    String mode = 'standard',
     void Function(int, int)? onProgress,
   }) async {
     final form = FormData.fromMap({
@@ -52,6 +52,9 @@ class LessonApi {
     final params = <String, dynamic>{'section': section};
     if ((speed - 1.0).abs() > 0.01) {
       params['speed'] = speed;
+    }
+    if (mode != 'standard') {
+      params['mode'] = mode;
     }
     final res = await dio.post(
       '/api/lessons/$lessonId/practice',
@@ -72,6 +75,7 @@ class LessonApi {
     int section,
     String path, {
     double speed = 1.0,
+    String mode = 'standard',
     void Function(int, int)? onProgress,
   }) async {
     return practiceBytes(
@@ -79,6 +83,7 @@ class LessonApi {
       section,
       await XFile(path).readAsBytes(),
       speed: speed,
+      mode: mode,
       onProgress: onProgress,
     );
   }
@@ -103,13 +108,21 @@ class LessonApi {
     return '$base?transpose=$transpose';
   }
 
-  Future<ScalePractice> scalePracticeBytes(String scaleId, Uint8List bytes, {int transpose = 0}) async {
+  Future<ScalePractice> scalePracticeBytes(
+    String scaleId,
+    Uint8List bytes, {
+    int transpose = 0,
+    bool octaveNormalize = true,
+  }) async {
     final form = FormData.fromMap({
       'file': MultipartFile.fromBytes(bytes, filename: 'scale.wav'),
     });
     final res = await dio.post(
       '/api/lessons/scales/$scaleId/practice',
-      queryParameters: {'transpose': transpose},
+      queryParameters: {
+        'transpose': transpose,
+        if (!octaveNormalize) 'octave_normalize': false,
+      },
       data: form,
       options: ApiClient.dspOptions,
     );

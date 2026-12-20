@@ -30,6 +30,8 @@ class OfflineLessonStore {
   Map<String, dynamic> _detailToJson(LessonDetail d) => {
         'id': d.id,
         'title': d.title,
+        'practice_video_id': d.practiceVideoId,
+        'reference_video_id': d.referenceVideoId,
         'lyrics': d.lyrics,
         'lyrics_plain': d.plainLyrics,
         'lyrics_with_ornaments': d.ornamentedLyrics,
@@ -51,6 +53,7 @@ class OfflineLessonStore {
               'has_sample': s.hasSample,
               'sample_rev': s.sampleRev,
               'sample_url': s.sampleUrl,
+              'practice_url': s.practiceUrl,
               'audio_url': s.audioUrl,
               'line_times': [
                 for (final lt in s.lineTimes) {'start': lt.start, 'end': lt.end}
@@ -104,6 +107,7 @@ class OfflineLessonStore {
               (nextSec.end - oldSec.end).abs() > 0.05 ||
               nextSec.hasSample != oldSec.hasSample ||
               nextSec.sampleUrl != oldSec.sampleUrl ||
+              nextSec.practiceUrl != oldSec.practiceUrl ||
               nextSec.sampleRev != oldSec.sampleRev ||
               nextSec.audioUrl != oldSec.audioUrl;
           if (changed) {

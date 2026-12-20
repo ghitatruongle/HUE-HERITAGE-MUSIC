@@ -27,17 +27,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
   static const Map<String, List<String>> _chipKinds = {
     'all': [],
     'analyze-pitch': ['analyze-pitch'],
-    'practice': ['practice'],
+    'instruments': ['instruments'],
+    'practice': ['practice', 'compare'],
     'compare-tune': ['compare-tune'],
     'transcribe': ['transcribe'],
     'restore': ['restore', 'restore-upload'],
-    'sing': ['sing_original', 'sing_new_lyrics'],
+    'sing': ['sing_original', 'sing_new_lyrics', 'generate', 'cover'],
   };
 
   @override
   Widget build(BuildContext context) {
     final locale = context.watch<LocaleProvider>();
     final strings = locale.strings;
+    final scheme = Theme.of(context).colorScheme;
     final allEntries = context.watch<HistoryService>().entries;
 
     final selectedKinds = _chipKinds[_selectedFilter] ?? const <String>[];
@@ -61,11 +63,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       if (allEntries.isNotEmpty)
                         OutlinedButton.icon(
                           onPressed: () => _confirmClear(context, strings),
-                          icon: const HueIcon(HueIcons.deleteSweep, size: 18),
+                          icon: const HueIcon(HueIcons.deleteSweep, size: 18, decorative: true),
                           label: Text(strings.clearHistory),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: BorderSide(color: Colors.white.withValues(alpha: 0.5)),
+                            foregroundColor: scheme.error,
+                            side: BorderSide(color: scheme.error.withValues(alpha: 0.5)),
                           ),
                         ),
                     ],
@@ -116,6 +118,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         _filterChip('restore', strings.navRestoration, allEntries.where((e) => _chipKinds['restore']!.contains(e.kind)).length),
                         const SizedBox(width: 8),
                         _filterChip('sing', strings.navCreation, allEntries.where((e) => _chipKinds['sing']!.contains(e.kind)).length),
+                        const SizedBox(width: 8),
+                        _filterChip('instruments', strings.historyKindInstruments, allEntries.where((e) => _chipKinds['instruments']!.contains(e.kind)).length),
                       ],
                     ),
                   ),
@@ -155,7 +159,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
       visualDensity: VisualDensity.standard,
       selected: isSelected,
       label: Text('$label ($count)'),
-      onSelected: (_) => setState(() => _selectedFilter = key),
+      onSelected: (_) => setState(() {
+        _selectedFilter = key;
+        _playingEntryId = null;
+      }),
       selectedColor: primary.withValues(alpha: 0.2),
       checkmarkColor: primary,
       labelStyle: TextStyle(
@@ -224,7 +231,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ],
         ),
       ),
-      trailing: _statusChip(e.status, locale),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _statusChip(e.status, locale),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            tooltip: locale.strings.historyDeleteEntry,
+            icon: const HueIcon(HueIcons.delete, size: 18, decorative: true),
+            onPressed: () {
+              if (_playingEntryId == e.id) {
+                setState(() => _playingEntryId = null);
+              }
+              context.read<HistoryService>().remove(e.id);
+            },
+          ),
+        ],
+      ),
     );
     return Card(
       margin: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -315,6 +338,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () {
+              setState(() => _playingEntryId = null);
               context.read<HistoryService>().clear();
               Navigator.pop(ctx);
             },

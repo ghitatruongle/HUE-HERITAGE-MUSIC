@@ -9,10 +9,14 @@ import '../../core/localization/app_strings.dart';
 import '../../services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/history_service.dart';
+import '../../services/local_ai/local_ai_controller.dart';
 import '../../services/locale_provider.dart';
+import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/practice_resume.dart';
 import '../../services/server_config.dart';
 import '../../services/session_media.dart';
+import '../../services/video_resume.dart';
+import '../heritage/heritage_list_screen.dart';
 import '../../widgets/app_logo.dart';
 import '../../widgets/avatar_view.dart';
 import '../../widgets/common_button.dart';
@@ -56,14 +60,34 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (widget.entryGate && !_onboardingShown) {
+      AuthService? auth;
+      try {
+        auth = context.read<AuthService>();
+      } on ProviderNotFoundException {
+        auth = null;
+      }
+      if (auth != null && auth.sessionExpiredNotice) {
+        auth.consumeSessionExpiredNotice();
+        final msg = context.read<LocaleProvider>().strings.sessionExpired;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        });
+      }
+    }
     if (widget.entryGate && !kIsWeb && !_onboardingShown) {
+      final localAi = LocalAiController.maybeOf(context, listen: false);
       ServerConfig? server;
       try {
         server = context.read<ServerConfig>();
       } on ProviderNotFoundException {
         server = null;
       }
-      if (server != null && !server.hasServer) {
+      if (server != null &&
+          !server.hasServer &&
+          !ServerOnboardingDialog.dismissedThisSession &&
+          localAi?.mode != MusicBackendKind.localOnDevice) {
         _onboardingShown = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -143,6 +167,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   void _clearSessionCaches() {
     AvatarView.clearCache();
     PracticeResume.clear();
+    VideoResume.clear();
+    HeritageListScreen.pendingItemId.value = null;
     if (!mounted) return;
     try {
       context.read<SessionMedia>().clearRecording();
@@ -219,8 +245,12 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   void _chooseGuestMode() {
-    final strings = context.read<LocaleProvider>().strings;
-    context.read<AuthService>().continueAsGuest(displayName: strings.authGuestUsername);
+    final locale = context.read<LocaleProvider>();
+    _clearSessionCaches();
+    context.read<AuthService>().continueAsGuest(
+          displayName: locale.strings.authGuestUsername,
+          languageCode: locale.languageCode,
+        );
     Navigator.of(context).maybePop();
   }
 
@@ -642,75 +672,81 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   Widget _buildLoginTab(AppStrings strings) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          label: strings.authLoginIdLabel,
-          child: TextField(
-            controller: _loginIdCtrl,
-            decoration: InputDecoration(
-              labelText: strings.authLoginIdLabel,
-              hintText: strings.authLoginIdHint,
-              border: const OutlineInputBorder(),
-              prefixIcon: const HueIcon(HueIcons.accountCircle),
-            ),
-            enabled: !_busy,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Semantics(
-          label: strings.authPasswordLabel,
-          child: TextField(
-            controller: _loginPasswordCtrl,
-            obscureText: _obscureLogin,
-            decoration: InputDecoration(
-              labelText: strings.authPasswordLabel,
-              border: const OutlineInputBorder(),
-              prefixIcon: const HueIcon(HueIcons.lock),
-              suffixIcon: IconButton(
-                icon: HueIcon(_obscureLogin ? HueIcons.visibility : HueIcons.visibilityOff, size: 20, decorative: true),
-                tooltip: strings.authTogglePassword,
-                onPressed: () => setState(() => _obscureLogin = !_obscureLogin),
+    return AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            label: strings.authLoginIdLabel,
+            child: TextField(
+              controller: _loginIdCtrl,
+              autofillHints: const [AutofillHints.username, AutofillHints.email],
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                labelText: strings.authLoginIdLabel,
+                hintText: strings.authLoginIdHint,
+                border: const OutlineInputBorder(),
+                prefixIcon: const HueIcon(HueIcons.accountCircle),
               ),
+              enabled: !_busy,
             ),
-            enabled: !_busy,
-            onSubmitted: (_) => _submitLogin(),
           ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-          decoration: BoxDecoration(
-            color: AppTheme.statusWarning.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(AppRadius.sm),
-            border: Border.all(color: AppTheme.statusReadable(context, AppStatusKind.warning).withValues(alpha: 0.35)),
-          ),
-          child: Row(
-            children: [
-              HueIcon(HueIcons.info, size: 16, color: AppTheme.statusReadable(context, AppStatusKind.warning)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  strings.authNoResetNote,
-                  style: TextStyle(
-                    fontSize: AppFontSize.xs,
-                    color: Theme.of(context).colorScheme.onSurface,
-                    height: 1.4,
-                  ),
+          const SizedBox(height: 16),
+          Semantics(
+            label: strings.authPasswordLabel,
+            child: TextField(
+              controller: _loginPasswordCtrl,
+              obscureText: _obscureLogin,
+              autofillHints: const [AutofillHints.password],
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                labelText: strings.authPasswordLabel,
+                border: const OutlineInputBorder(),
+                prefixIcon: const HueIcon(HueIcons.lock),
+                suffixIcon: IconButton(
+                  icon: HueIcon(_obscureLogin ? HueIcons.visibility : HueIcons.visibilityOff, size: 20, decorative: true),
+                  tooltip: strings.authTogglePassword,
+                  onPressed: () => setState(() => _obscureLogin = !_obscureLogin),
                 ),
               ),
-            ],
+              enabled: !_busy,
+              onSubmitted: (_) => _submitLogin(),
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
-        CommonButton(
-          label: strings.authLoginBtn,
-          loading: _busy,
-          onPressed: _submitLogin,
-        ),
-        _buildGuestChoiceSection(strings),
-      ],
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+            decoration: BoxDecoration(
+              color: AppTheme.statusWarning.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              border: Border.all(color: AppTheme.statusReadable(context, AppStatusKind.warning).withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              children: [
+                HueIcon(HueIcons.info, size: 16, color: AppTheme.statusReadable(context, AppStatusKind.warning)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    strings.authNoResetNote,
+                    style: TextStyle(
+                      fontSize: AppFontSize.xs,
+                      color: Theme.of(context).colorScheme.onSurface,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          CommonButton(
+            label: strings.authLoginBtn,
+            loading: _busy,
+            onPressed: _submitLogin,
+          ),
+          _buildGuestChoiceSection(strings),
+        ],
+      ),
     );
   }
 

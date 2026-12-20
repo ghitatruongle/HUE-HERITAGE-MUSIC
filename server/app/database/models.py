@@ -86,6 +86,8 @@ class Task(Base):
     result_json: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
     user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    saved: Mapped[int] = mapped_column(Integer, default=0)
+    saved_title: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     finished_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
 

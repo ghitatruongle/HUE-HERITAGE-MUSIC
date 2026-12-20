@@ -41,12 +41,18 @@ class LocalAiPlugin {
   void QueueEvent(PendingEvent ev);
 
  private:
+  struct PendingProbeResult {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+    flutter::EncodableMap payload;
+  };
+
   void EnsureDllLoaded();
   flutter::EncodableMap ProbeHardware();
   void HandleStartGeneration(
       const flutter::EncodableMap& args,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   void JoinWorker();
+  void JoinProbeThread();
 
   flutter::BinaryMessenger* messenger_;
   HWND hwnd_;
@@ -57,6 +63,7 @@ class LocalAiPlugin {
   void* probe_fn_raw_ = nullptr;
   void* run_fn_raw_ = nullptr;
   void* release_cache_fn_raw_ = nullptr;
+  std::string dll_load_error_;
   std::string exe_dir_;
   std::wstring exe_dir_w_;
 
@@ -65,11 +72,16 @@ class LocalAiPlugin {
 
   std::mutex event_mutex_;
   std::vector<PendingEvent> pending_events_;
+  std::vector<PendingProbeResult> pending_probes_;
+
+  std::mutex probe_mutex_;
+  std::thread probe_thread_;
 
   std::mutex state_mutex_;
   std::string active_task_id_;
   std::atomic<bool> cancelled_{false};
   std::thread worker_;
+  int idle_refcount_ = 0;
   bool sleep_disabled_ = false;
 };
 

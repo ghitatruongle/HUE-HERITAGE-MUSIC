@@ -18,4 +18,19 @@ class ConnectivityGuard {
       return true;
     }
   }
+
+  Future<bool> get isCellular async {
+    try {
+      final results = await _connectivity.checkConnectivity().timeout(const Duration(seconds: 2));
+      if (results.isEmpty) {
+        return false;
+      }
+      final hasMobile = results.contains(ConnectivityResult.mobile);
+      final hasUnmetered = results.contains(ConnectivityResult.wifi) ||
+          results.contains(ConnectivityResult.ethernet);
+      return hasMobile && !hasUnmetered;
+    } catch (_) {
+      return false;
+    }
+  }
 }

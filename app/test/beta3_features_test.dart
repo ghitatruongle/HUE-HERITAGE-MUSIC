@@ -79,7 +79,7 @@ void main() {
   });
 
   test('Beta3 version bump and YouTube URL extraction', () {
-    expect(AppConstants.appVersion, '0.0.7');
+    expect(AppConstants.appVersion, '0.0.8');
     expect(
       YoutubeEmbedPlayer.extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s'),
       'dQw4w9WgXcQ',

@@ -3,12 +3,16 @@ class TransNote {
   final String name;
   final double start;
   final double end;
+  final double freq;
+  final int velocity;
 
   TransNote({
     required this.midi,
     required this.name,
     required this.start,
     required this.end,
+    this.freq = 0,
+    this.velocity = 80,
   });
 
   static const _names = [
@@ -27,6 +31,8 @@ class TransNote {
       name: noteName(m),
       start: (json['start'] as num?)?.toDouble() ?? 0,
       end: (json['end'] as num?)?.toDouble() ?? 0,
+      freq: (json['freq'] as num?)?.toDouble() ?? 0,
+      velocity: (json['velocity'] as num?)?.toInt() ?? 80,
     );
   }
 }
@@ -36,12 +42,20 @@ class TranscribeResult {
   final double bpm;
   final String sha;
   final List<TransNote> notes;
+  final String engine;
+  final bool cached;
+  final String? engineError;
+  final double? detectedBpm;
 
   TranscribeResult({
     required this.label,
     required this.bpm,
     required this.sha,
     required this.notes,
+    this.engine = '',
+    this.cached = false,
+    this.engineError,
+    this.detectedBpm,
   });
 
   factory TranscribeResult.fromJson(Map<String, dynamic> json) {
@@ -59,6 +73,10 @@ class TranscribeResult {
       bpm: (json['bpm'] as num?)?.toDouble() ?? 60,
       sha: json['sha']?.toString() ?? '',
       notes: list,
+      engine: json['engine']?.toString() ?? '',
+      cached: json['cached'] == true,
+      engineError: json['engine_error']?.toString(),
+      detectedBpm: (json['detected_bpm'] as num?)?.toDouble(),
     );
   }
 }

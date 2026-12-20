@@ -40,7 +40,41 @@ class TaskResultCard extends StatefulWidget {
 class _TaskResultCardState extends State<TaskResultCard> {
   bool _saving = false;
   late DateTime _taskStartedAt;
+  late DateTime _phaseStartedAt;
+  double _phaseStartProgress = 0.0;
+  String _activePhase = '';
   Timer? _ticker;
+
+  String _phaseBucket(MusicTask t) {
+    final raw = '${t.info} ${t.reason}'.toLowerCase();
+    if (raw.contains('cancelling')) return 'cancelling';
+    if (raw.contains('saving_wav')) return 'saving';
+    if (raw.contains('vae_decoding') || raw.contains('vae_tile')) return 'vae_decode';
+    if (raw.contains('text_encoding') || raw.contains('vae_encoding')) return 'encoding';
+    if (raw.contains('dit_step') || raw.contains('encoding_and_dit')) return 'dit';
+    return 'loading';
+  }
+
+  String _computePhaseEta(MusicTask t, double p) {
+    if (p >= 0.99) return '';
+    final phase = _phaseBucket(t);
+    if (phase == 'loading' || phase == 'encoding' || phase == 'cancelling' || phase == 'saving') {
+      return '';
+    }
+    final dt = DateTime.now().difference(_phaseStartedAt).inSeconds;
+    final dp = p - _phaseStartProgress;
+    if (phase == 'dit') {
+      if (dt < 2 || dp < 0.03) return '';
+      final rem = (dt * (1.0 - p) / dp).round();
+      return _formatMmSs(rem.clamp(1, 3600));
+    }
+    if (phase == 'vae_decode') {
+      if (dt < 1 || dp < 0.01) return '';
+      final rem = (dt * (0.99 - p) / dp).round();
+      return _formatMmSs(rem.clamp(1, 600));
+    }
+    return '';
+  }
 
   bool get _shouldTick {
     final st = widget.task.status;
@@ -65,15 +99,28 @@ class _TaskResultCardState extends State<TaskResultCard> {
   @override
   void initState() {
     super.initState();
-    _taskStartedAt = DateTime.now();
+    final now = DateTime.now();
+    _taskStartedAt = now;
+    _phaseStartedAt = now;
+    _activePhase = _phaseBucket(widget.task);
+    _phaseStartProgress = (widget.task.progress ?? 0.0).clamp(0.0, 1.0);
     _syncTicker();
   }
 
   @override
   void didUpdateWidget(covariant TaskResultCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final now = DateTime.now();
+    final nextPhase = _phaseBucket(widget.task);
     if (oldWidget.task.id != widget.task.id) {
-      _taskStartedAt = DateTime.now();
+      _taskStartedAt = now;
+      _activePhase = nextPhase;
+      _phaseStartedAt = now;
+      _phaseStartProgress = (widget.task.progress ?? 0.0).clamp(0.0, 1.0);
+    } else if (nextPhase != _activePhase) {
+      _activePhase = nextPhase;
+      _phaseStartedAt = now;
+      _phaseStartProgress = (widget.task.progress ?? 0.0).clamp(0.0, 1.0);
     }
     _syncTicker();
   }
@@ -299,9 +346,7 @@ class _TaskResultCardState extends State<TaskResultCard> {
                 final p = task.progress!.clamp(0.0, 1.0);
                 final elapsedSec = DateTime.now().difference(_taskStartedAt).inSeconds;
                 final elapsed = _formatMmSs(elapsedSec);
-                final eta = (p >= 0.16 && p < 0.99 && elapsedSec >= 3)
-                    ? _formatMmSs(((elapsedSec * (1.0 - p)) / p).round())
-                    : '';
+                final eta = _computePhaseEta(task, p);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

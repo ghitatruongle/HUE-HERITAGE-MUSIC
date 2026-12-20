@@ -41,10 +41,15 @@ class SingApi {
     return PitchData(meanF0: 0, frames: 0, times: [], f0: []);
   }
 
-  Future<CompareResult> compareBytes(Uint8List sampleBytes, Uint8List userBytes) async {
+  Future<CompareResult> compareBytes(
+    Uint8List sampleBytes,
+    Uint8List userBytes, {
+    String mode = 'standard',
+  }) async {
     final form = FormData.fromMap({
       'sample': MultipartFile.fromBytes(sampleBytes, filename: 'sample.wav'),
       'user': MultipartFile.fromBytes(userBytes, filename: 'user.wav'),
+      if (mode != 'standard') 'mode': mode,
     });
     final res = await dio.post('/api/music/compare', data: form, options: ApiClient.dspOptions);
     final data = res.data;
@@ -61,6 +66,7 @@ class SingApi {
     String userSha = '',
     Uint8List? sampleBytes,
     Uint8List? userBytes,
+    String mode = 'standard',
   }) async {
     final map = <String, dynamic>{
       if (sampleItemId.isNotEmpty) 'sample_item_id': sampleItemId,
@@ -69,6 +75,7 @@ class SingApi {
       if (userSha.isNotEmpty) 'user_sha': userSha,
       if (sampleBytes != null) 'sample': MultipartFile.fromBytes(sampleBytes, filename: 'sample.wav'),
       if (userBytes != null) 'user': MultipartFile.fromBytes(userBytes, filename: 'user.wav'),
+      if (mode != 'standard') 'mode': mode,
     };
     final res = await dio.post(
       '/api/music/compare-items',

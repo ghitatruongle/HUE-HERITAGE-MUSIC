@@ -1,3 +1,5 @@
+import threading
+from ..config import settings
 from ..database.session import SessionLocal
 from ..database import crud
 from ..services import instrument_service, media_pipeline
@@ -5,6 +7,7 @@ from ..storage import manager
 from pathlib import Path
 
 MAX_BYTES = manager.MAX_ANALYSIS_BYTES
+_DSP_LOCK = threading.BoundedSemaphore(max(1, int(settings.worker_threads)))
 
 
 def _safe_audio_path(params: dict) -> Path:
@@ -34,24 +37,41 @@ def _safe_audio_path(params: dict) -> Path:
 
 
 def _transcribe(params):
+    import math
+
     path = _safe_audio_path(params)
-    data = path.read_bytes()
-    if len(data) > MAX_BYTES:
+    if path.stat().st_size > MAX_BYTES:
         raise ValueError("file too large")
     bpm = float(params.get("bpm", 60.0))
-    notes, used, _ = media_pipeline.extract_notes(data, bpm, params.get("engine", "basic_pitch"))
-    digest, stem, _, _ = media_pipeline.write_artifacts(data, notes, bpm, path.stem)
+    if not math.isfinite(bpm) or bpm < 1.0 or bpm > 300.0:
+        raise ValueError("bad bpm")
+    engine = str(params.get("engine", "basic_pitch"))
+    if engine not in media_pipeline.VALID_ENGINES:
+        raise ValueError("bad engine")
+    data = path.read_bytes()
+    digest = manager.sha256_bytes(data)
+    hit = media_pipeline.load_cached_notes(digest, bpm, engine)
+    if hit is not None:
+        notes, used, _ = hit
+    else:
+        notes, used, err = media_pipeline.extract_notes(data, bpm, engine)
+        media_pipeline.save_cached_notes(digest, bpm, engine, notes, used, err)
+    digest, stem, _, _ = media_pipeline.write_artifacts(data, notes, bpm, path.stem, digest)
     return {"kind": "transcribe", "engine": used, "sha": digest, "artifact": stem, "count": len(notes), "bpm": bpm}
 
 
 def _restore(params):
     path = _safe_audio_path(params)
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError("file too large")
     report, _ = media_pipeline.restore_audio(path.read_bytes())
     return report
 
 
 def _instruments(params):
     path = _safe_audio_path(params)
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError("file too large")
     return instrument_service.detect(path.read_bytes())
 
 
@@ -62,7 +82,8 @@ def run(kind: str, params: dict):
     fn = JOBS.get(kind)
     if fn is None:
         raise ValueError("unknown kind: " + kind)
-    return fn(params)
+    with _DSP_LOCK:
+        return fn(params)
 
 
 def run_job(task_id: str, kind: str, params: dict):

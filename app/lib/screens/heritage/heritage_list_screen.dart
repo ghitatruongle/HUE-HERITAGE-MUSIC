@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../api/api_client.dart';
 import '../../api/endpoints/heritage_api.dart';
@@ -19,8 +20,10 @@ import '../../services/feature_flags_provider.dart';
 import '../../services/file_saver.dart';
 import '../../services/local_ai/local_creations_store.dart';
 import '../../services/locale_provider.dart';
+import '../../services/practice_resume.dart';
 import '../../core/query_epoch.dart';
 import '../../services/server_config.dart';
+import '../creation/creation_screen.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/error_panel.dart';
@@ -36,7 +39,9 @@ import '../../widgets/youtube_thumbnail.dart';
 class HeritageListScreen extends StatefulWidget {
   static final ValueNotifier<String?> pendingItemId = ValueNotifier<String?>(null);
 
-  const HeritageListScreen({super.key});
+  final ValueChanged<String>? onNavigateToTab;
+
+  const HeritageListScreen({super.key, this.onNavigateToTab});
 
   @override
   State<HeritageListScreen> createState() => _HeritageListScreenState();
@@ -61,14 +66,53 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   int _playRequest = 0;
   String? _requestedId;
   bool _showOrnamentedLyrics = true;
+  static const String _favoritesPrefKey = 'hue_heritage_favorites_v1';
   String _categoryFilter = 'all';
+  String _sortOrder = 'newest';
   double _lyricsFontSize = 18.0;
+  Timer? _searchDebounce;
+  final Set<String> _favorites = <String>{};
 
   @override
   void initState() {
     super.initState();
     HeritageListScreen.pendingItemId.addListener(_onPendingItemChanged);
+    unawaited(_loadFavorites());
     _reload();
+  }
+
+  Future<void> _loadFavorites() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_favoritesPrefKey);
+      if (saved != null && mounted) {
+        setState(() {
+          _favorites
+            ..clear()
+            ..addAll(saved);
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleFavorite(String id) async {
+    setState(() {
+      if (!_favorites.remove(id)) {
+        _favorites.add(id);
+      }
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_favoritesPrefKey, _favorites.toList());
+    } catch (_) {}
+  }
+
+  void _onSearchChanged(String _) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) unawaited(_reload());
+    });
+    setState(() {});
   }
 
   void _onPendingItemChanged() {
@@ -110,6 +154,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
 
   bool _matchesCategory(HeritageItem it) {
     if (_categoryFilter == 'all') return true;
+    if (_categoryFilter == 'favorites') return _favorites.contains(it.id);
     return it.categoryBucket == _categoryFilter;
   }
 
@@ -150,7 +195,12 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     });
     try {
       final dio = context.read<ServerConfig>().api.dio;
-      final page = await HeritageApi(dio).list(q: _searchCtrl.text.trim(), limit: 100);
+      final page = await HeritageApi(dio).list(
+        q: _searchCtrl.text.trim(),
+        category: _categoryFilter,
+        sort: _sortOrder,
+        limit: 100,
+      );
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
       setState(() {
         _items
@@ -158,16 +208,21 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           ..addAll(page.items);
         _total = page.total;
         final all = _allVisibleItems(localStore);
+        final filtered = all.where(_matchesCategory).toList();
         if (prevSelectedId != null) {
           final updated = all.where((e) => e.id == prevSelectedId).firstOrNull;
-          if (updated != null) {
+          if (updated != null && _matchesCategory(updated)) {
             _selectedItem = updated;
             _preferYoutube = updated.hasYoutube;
+          } else {
+            _selectedItem = filtered.isNotEmpty ? filtered.first : null;
           }
-        }
-        if (_selectedItem == null && all.isNotEmpty) {
-          _selectedItem = all.first;
+        } else if (_selectedItem == null && filtered.isNotEmpty) {
+          _selectedItem = filtered.first;
           _preferYoutube = _selectedItem!.hasYoutube;
+        }
+        if (_paneItem != null && !all.any((e) => e.id == _paneItem!.id)) {
+          _paneItem = null;
         }
       });
       _consumePendingSelection(openSheetOnNarrow: true);
@@ -202,13 +257,13 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     return FeatureFlagsProvider.maybeOf(context, listen: listen)?.heritageAudioPublic ?? true;
   }
 
-  String _safeLyricsFilename(String title) {
+  String _safeLyricsFilename(String title, dynamic strings) {
     final cleaned = title
         .trim()
         .replaceAll(RegExp(r'[^\w\s-]+', unicode: true), '')
         .replaceAll(RegExp(r'\s+'), '_');
     final stem = cleaned.isEmpty ? 'hue_heritage_lyrics' : cleaned;
-    return '${stem}_loi_bai_hat.txt';
+    return '${stem}_${strings.heritageLyricsFileSuffix}.txt';
   }
 
   Future<void> _copyLyrics(String lyrics, dynamic strings) async {
@@ -220,7 +275,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   }
 
   Future<void> _downloadLyrics(HeritageItem item, String lyrics, dynamic strings) async {
-    final fileName = _safeLyricsFilename(item.title);
+    final fileName = _safeLyricsFilename(item.title, strings);
     final payload = '${item.title}\n${item.artist.isNotEmpty ? '${item.artist}\n' : ''}\n$lyrics\n';
     final bytes = utf8.encode(payload);
     if (kIsWeb) {
@@ -316,6 +371,8 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       final dio = context.read<ServerConfig>().api.dio;
       final page = await HeritageApi(dio).list(
         q: _searchCtrl.text.trim(),
+        category: _categoryFilter,
+        sort: _sortOrder,
         limit: 100,
         offset: _items.length,
       );
@@ -347,8 +404,50 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     });
   }
 
+  Future<void> _deleteOwnUpload(HeritageItem item, {VoidCallback? onLocalDeleted}) async {
+    final strings = context.read<LocaleProvider>().strings;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.heritageDeleteOwnTitle),
+        content: Text(strings.heritageDeleteOwnBody),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.cancelBtn)),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(strings.deleteBtn)),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final dio = context.read<ServerConfig>().api.dio;
+      await HeritageApi(dio).delete(item.id);
+      if (!mounted) return;
+      setState(() {
+        _items.removeWhere((e) => e.id == item.id);
+        if (_total > 0) _total--;
+        if (_selectedItem?.id == item.id) {
+          _selectedItem = _items.isNotEmpty ? _items.first : null;
+        }
+        if (_paneItem?.id == item.id) {
+          _paneItem = null;
+        }
+      });
+      onLocalDeleted?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.heritageDeleteOwnDone)),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiClient.describe(e))),
+        );
+      }
+    }
+  }
+
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     HeritageListScreen.pendingItemId.removeListener(_onPendingItemChanged);
     _panePauseSignal.dispose();
     _searchCtrl.dispose();
@@ -564,10 +663,26 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
           Expanded(
             child: TextField(
               controller: _searchCtrl,
-              onSubmitted: (_) => _reload(),
+              onChanged: _onSearchChanged,
+              onSubmitted: (_) {
+                _searchDebounce?.cancel();
+                unawaited(_reload());
+              },
               decoration: InputDecoration(
                 hintText: strings.searchHint,
                 prefixIcon: const HueIcon(HueIcons.search, size: 20),
+                suffixIcon: _searchCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: strings.heritageSearchClear,
+                        icon: const HueIcon(HueIcons.close, size: 18, decorative: true),
+                        onPressed: () {
+                          _searchDebounce?.cancel();
+                          _searchCtrl.clear();
+                          setState(() {});
+                          unawaited(_reload());
+                        },
+                      ),
                 isDense: true,
               ),
             ),
@@ -594,6 +709,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
   Widget _buildCategoryFilterBar(dynamic strings, LocalCreationsStore? localCreations) {
     final options = [
       ('all', strings.heritageFilterAll),
+      ('favorites', strings.heritageFavoritesChip),
       if (!kIsWeb && localCreations != null) ('ai_local', strings.heritageFilterAiCreations),
       ('cahue', strings.heritageFilterCaHue),
       ('nhanhac', strings.heritageFilterNhaNhac),
@@ -623,9 +739,22 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
                         _preferYoutube = visible.first.hasYoutube;
                       }
                     });
+                    if (nextFilter != 'ai_local' && nextFilter != 'favorites') {
+                      unawaited(_reload());
+                    }
                   },
                 ),
               ],
+              const SizedBox(width: AppSpacing.sm),
+              ActionChip(
+                label: Text(_sortOrder == 'title' ? strings.heritageSortTitle : strings.heritageSortNewest),
+                onPressed: () {
+                  setState(() {
+                    _sortOrder = _sortOrder == 'title' ? 'newest' : 'title';
+                  });
+                  unawaited(_reload());
+                },
+              ),
             ],
           ),
         ),
@@ -665,7 +794,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
         onCta: () => setState(() => _categoryFilter = 'all'),
       );
     }
-    final hasMore = _items.length < _total && _categoryFilter == 'all';
+    final hasMore = _items.length < _total && _categoryFilter != 'ai_local' && _categoryFilter != 'favorites';
     final list = ListView.builder(
       itemCount: filtered.length + (hasMore ? 1 : 0),
       itemBuilder: (context, i) {
@@ -1110,7 +1239,7 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
     final all = _allVisibleItems(localCreations);
     final item = all.where((e) => e.id == initialItem.id).firstOrNull ?? initialItem;
     final isAdmin = _isAdminViewer(context);
-    final rows = item.metadataRows();
+    final rows = item.metadataRows(strings);
     final dio = context.read<ServerConfig>().api.dio;
     final audioUrl = HeritageApi(dio).audioUrl(item.id);
     final screenWidth = MediaQuery.of(context).size.width;
@@ -1163,6 +1292,52 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
               style: Theme.of(context).textTheme.bodyLarge,
             ),
           ),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.xs,
+          runSpacing: AppSpacing.xs,
+          children: [
+            ActionChip(
+              avatar: HueIcon(
+                _favorites.contains(item.id) ? HueIcons.favorite : HueIcons.favoriteBorder,
+                size: 16,
+                color: _favorites.contains(item.id) ? Theme.of(context).colorScheme.error : null,
+                decorative: true,
+              ),
+              label: Text(
+                _favorites.contains(item.id) ? strings.heritageFavoriteRemove : strings.heritageFavoriteAdd,
+              ),
+              onPressed: () {
+                unawaited(_toggleFavorite(item.id));
+                onLocalStateChanged?.call();
+              },
+            ),
+            if (!item.isLocalCreation && widget.onNavigateToTab != null) ...[
+              ActionChip(
+                avatar: const HueIcon(HueIcons.mic, size: 16, decorative: true),
+                label: Text(strings.heritageQuickLearn),
+                onPressed: () {
+                  PracticeResume.lessonId.value = item.id;
+                  widget.onNavigateToTab?.call('learning');
+                },
+              ),
+              ActionChip(
+                avatar: const HueIcon(HueIcons.autoAwesome, size: 16, decorative: true),
+                label: Text(strings.heritageQuickCover),
+                onPressed: () {
+                  CreationScreen.pendingTuneId.value = item.id;
+                  widget.onNavigateToTab?.call('creation');
+                },
+              ),
+            ],
+            if (item.canDelete && !item.isLocalCreation)
+              ActionChip(
+                avatar: HueIcon(HueIcons.delete, size: 16, color: Theme.of(context).colorScheme.error, decorative: true),
+                label: Text(strings.heritageDeleteOwnBtn),
+                onPressed: () => unawaited(_deleteOwnUpload(item, onLocalDeleted: onLocalDeleted)),
+              ),
+          ],
+        ),
         const SizedBox(height: AppSpacing.md),
         LayoutBuilder(
           builder: (context, constraints) {

@@ -16,11 +16,23 @@ class HeritageApi {
 
   HeritageApi(this.dio);
 
-  Future<HeritagePage> list({String q = '', int limit = 50, int offset = 0}) async {
-    final res = await dio.get(
-      '/api/heritage',
-      queryParameters: {'q': q, 'limit': limit, 'offset': offset},
-    );
+  Future<HeritagePage> list({
+    String q = '',
+    String category = '',
+    String sort = 'newest',
+    int limit = 50,
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
+    final params = <String, dynamic>{
+      'q': q,
+      'limit': limit,
+      'offset': offset,
+      if (category.isNotEmpty && category != 'all' && category != 'ai_local' && category != 'favorites')
+        'category': category,
+      if (sort.isNotEmpty && sort != 'newest') 'sort': sort,
+    };
+    final res = await dio.get('/api/heritage', queryParameters: params, cancelToken: cancelToken);
     final data = res.data;
     if (data is! Map) return HeritagePage(items: [], total: 0);
     final rawItems = data['items'];
@@ -87,5 +99,9 @@ class HeritageApi {
   Future<HeritageItem> update(String id, Map<String, dynamic> fields) async {
     final res = await dio.patch('/api/heritage/$id', data: fields);
     return HeritageItem.fromJson(Map<String, dynamic>.from(res.data as Map));
+  }
+
+  Future<void> delete(String id) async {
+    await dio.delete('/api/heritage/$id');
   }
 }

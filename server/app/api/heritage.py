@@ -35,16 +35,22 @@ def _collect_metadata(**kwargs):
 def list_heritage(
     request: Request,
     q: str = "",
+    category: str = "",
+    sort: str = "newest",
     limit: int = 50,
     offset: int = 0,
     db: Session = Depends(get_db),
 ):
     viewer = resolve_bearer_user(request, db)
     lim = max(1, min(limit, 200))
-    items = crud.list_items(db, q, lim, offset=offset, viewer=viewer)
-    total = crud.count_items(db, q, viewer=viewer)
+    cat = (category or "").strip().lower()
+    items = crud.list_items(db, q, lim, offset=offset, viewer=viewer, category=cat, sort=sort)
+    total = crud.count_items(db, q, viewer=viewer, category=cat)
     expose_audio = feature_flags.is_heritage_audio_public(db)
-    return {"items": [heritage_service.item_to_dict(i, expose_audio=expose_audio) for i in items], "total": total}
+    return {
+        "items": [heritage_service.item_to_dict(i, expose_audio=expose_audio, viewer=viewer) for i in items],
+        "total": total,
+    }
 
 
 def _check_upload_permission_and_quota(user_id: Optional[str], request: Request, data_len: int):
@@ -339,7 +345,30 @@ def get_heritage(request: Request, item_id: str, db: Session = Depends(get_db)):
     item = crud.get_item(db, item_id)
     if not item or not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="not found")
-    return heritage_service.item_to_dict(item, expose_audio=feature_flags.is_heritage_audio_public(db))
+    return heritage_service.item_to_dict(item, expose_audio=feature_flags.is_heritage_audio_public(db), viewer=viewer)
+
+
+@router.delete("/{item_id}")
+def delete_own_heritage(
+    item_id: str,
+    request: Request,
+    user_id: Optional[str] = Depends(require_user),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    caller = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
+    if caller is None or not getattr(caller, "active", True):
+        raise HTTPException(status_code=401, detail="authentication required")
+    item = crud.get_item(db, item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="not found")
+    is_owner = bool(item.owner_user_id and item.owner_user_id == caller.id)
+    is_admin = crud.is_admin_user(caller)
+    if not is_owner and not is_admin:
+        raise HTTPException(status_code=403, detail="forbidden")
+    deleted_id, title, removed = heritage_service.delete_heritage_item_and_files(db, item)
+    security_log.security_event("heritage_item_deleted", actor=caller.username, item_id=deleted_id, title=title)
+    return {"deleted": deleted_id, "title": title, "files_removed": removed}
 
 
 @router.get("/{item_id}/audio")

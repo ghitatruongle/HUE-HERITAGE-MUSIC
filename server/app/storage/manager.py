@@ -56,25 +56,32 @@ def restored_dir() -> Path:
     return d
 
 
+def analysis_dir() -> Path:
+    d = settings.storage_dir / "analysis"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def generated_dir() -> Path:
     d = settings.storage_dir / "generated"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def lesson_samples_dir(item_sha: str) -> Path:
+def lesson_samples_dir(item_sha: str, create: bool = True) -> Path:
     import re
 
     safe = item_sha or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", safe):
         raise ValueError("bad lesson sample key")
     d = settings.storage_dir / "heritage" / "lesson_samples" / safe
-    d.mkdir(parents=True, exist_ok=True)
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def lesson_sample_path(item_sha: str, section: int) -> Path:
-    return lesson_samples_dir(item_sha) / f"{int(section):02d}.wav"
+def lesson_sample_path(item_sha: str, section: int, create: bool = False) -> Path:
+    return lesson_samples_dir(item_sha, create=create) / f"{int(section):02d}.wav"
 
 
 def save_lesson_sample(item_sha: str, section: int, data: bytes) -> Path:
@@ -82,7 +89,7 @@ def save_lesson_sample(item_sha: str, section: int, data: bytes) -> Path:
         raise ValueError("sample too large")
     if not audio_magic_ok(".wav", data[:12]):
         raise ValueError("not a wav file")
-    dest = lesson_sample_path(item_sha, section)
+    dest = lesson_sample_path(item_sha, section, create=True)
     import os
     import tempfile
 
@@ -114,6 +121,25 @@ def sha256_bytes(data: bytes) -> str:
 
 def is_sha256(value: str) -> bool:
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
+
+
+def is_valid_audio_magic(data: bytes) -> bool:
+    if not data or len(data) < 4:
+        return False
+    head = data[:12]
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return head[4:8] != b"\x00\x00\x00\x00"
+    if head[:3] == b"ID3" or (head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return True
+    if head[:4] in (b"fLaC", b"OggS"):
+        return True
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return True
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return True
+    if len(head) >= 12 and head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+        return True
+    return False
 
 
 def audio_magic_ok(ext: str, head: bytes) -> bool:

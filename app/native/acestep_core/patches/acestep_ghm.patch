@@ -1,8 +1,147 @@
+diff --git a/ggml b/ggml
+--- a/ggml
++++ b/ggml
+@@ -1 +1 @@
+-Subproject commit ef4555b7aede4467a5de803b103615e0a5f30dd8
++Subproject commit ef4555b7aede4467a5de803b103615e0a5f30dd8-dirty
+diff --git a/src/audio-io.h b/src/audio-io.h
+index 5f59b76..938867e 100644
+--- a/src/audio-io.h
++++ b/src/audio-io.h
+@@ -98,7 +98,7 @@ static uint8_t * audio_io_load_file(const char * path, size_t * size_out) {
+ }
+ 
+ // Decode MP3 from memory buffer. Returns planar stereo float [L:T][R:T].
+-static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_out, int * sr_out) {
++static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_out, int * sr_out, int max_seconds = 0) {
+     *T_out  = 0;
+     *sr_out = 0;
+ 
+@@ -110,6 +110,7 @@ static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_
+     int     pcm_count = 0;
+     int     out_sr    = 0;
+     int     out_nch   = 0;
++    int     max_frames = 0;
+ 
+     size_t offset = 0;
+     while (offset < size) {
+@@ -125,6 +126,19 @@ static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_
+             if (out_sr == 0) {
+                 out_sr  = info.hz;
+                 out_nch = info.channels;
++                if (max_seconds > 0 && out_sr > 0) {
++                    max_frames = max_seconds * out_sr;
++                }
++            }
++            if (max_frames > 0) {
++                int frames_have = pcm_count / out_nch;
++                int frames_left = max_frames - frames_have;
++                if (frames_left <= 0) {
++                    break;
++                }
++                if (samples > frames_left) {
++                    samples = frames_left;
++                }
+             }
+             int need = pcm_count + samples * out_nch;
+             if (need > pcm_cap) {
+@@ -139,6 +153,9 @@ static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_
+             }
+             memcpy(pcm_buf + pcm_count, pcm, (size_t) samples * (size_t) out_nch * sizeof(short));
+             pcm_count += samples * out_nch;
++            if (max_frames > 0 && pcm_count / out_nch >= max_frames) {
++                break;
++            }
+         }
+     }
+ 
+@@ -170,7 +187,7 @@ static float * audio_io_read_mp3_buf(const uint8_t * data, size_t size, int * T_
+ }
+ 
+ // Decode WAV from memory buffer. Returns planar stereo float [L:T][R:T].
+-static float * audio_io_read_wav_buf(const uint8_t * data, size_t size, int * T_out, int * sr_out) {
++static float * audio_io_read_wav_buf(const uint8_t * data, size_t size, int * T_out, int * sr_out, int max_seconds = 0) {
+     *T_out  = 0;
+     *sr_out = 0;
+ 
+@@ -179,6 +196,9 @@ static float * audio_io_read_wav_buf(const uint8_t * data, size_t size, int * T_
+     if (!interleaved) {
+         return NULL;
+     }
++    if (max_seconds > 0 && sr > 0 && T > max_seconds * sr) {
++        T = max_seconds * sr;
++    }
+ 
+     float * planar = (float *) malloc((size_t) T * 2 * sizeof(float));
+     if (!planar) {
+@@ -240,42 +260,38 @@ static float * audio_read_48k_buf(const uint8_t * data, size_t size, int * T_out
+ // File-based wrappers: load file into memory, delegate to buffer functions.
+ // Used by CLI tools that take file paths as arguments.
+ 
+-static float * audio_io_read_mp3(const char * path, int * T_out, int * sr_out) {
++static float * audio_io_read_mp3(const char * path, int * T_out, int * sr_out, int max_seconds = 0) {
+     size_t    size = 0;
+     uint8_t * buf  = audio_io_load_file(path, &size);
+     if (!buf) {
+         return NULL;
+     }
+-    float * result = audio_io_read_mp3_buf(buf, size, T_out, sr_out);
++    float * result = audio_io_read_mp3_buf(buf, size, T_out, sr_out, max_seconds);
+     free(buf);
+     return result;
+ }
+ 
+-static float * audio_io_read_wav(const char * path, int * T_out, int * sr_out) {
++static float * audio_io_read_wav(const char * path, int * T_out, int * sr_out, int max_seconds = 0) {
+     size_t    size = 0;
+     uint8_t * buf  = audio_io_load_file(path, &size);
+     if (!buf) {
+         return NULL;
+     }
+-    float * result = audio_io_read_wav_buf(buf, size, T_out, sr_out);
++    float * result = audio_io_read_wav_buf(buf, size, T_out, sr_out, max_seconds);
+     free(buf);
+     return result;
+ }
+ 
+-// Read WAV or MP3 (auto-detect from extension).
+-// Returns planar stereo float [L: T][R: T]. Caller frees.
+-static float * audio_read(const char * path, int * T_out, int * sr_out) {
++static float * audio_read(const char * path, int * T_out, int * sr_out, int max_seconds = 0) {
+     if (audio_io_ends_with(path, ".mp3")) {
+-        return audio_io_read_mp3(path, T_out, sr_out);
++        return audio_io_read_mp3(path, T_out, sr_out, max_seconds);
+     }
+-    return audio_io_read_wav(path, T_out, sr_out);
++    return audio_io_read_wav(path, T_out, sr_out, max_seconds);
+ }
+ 
+-// Read WAV or MP3 and resample to 48000 Hz stereo.
+-// Returns planar stereo float [L: T][R: T]. Caller frees.
+-static float * audio_read_48k(const char * path, int * T_out) {
++static float * audio_read_48k_bounded(const char * path, int * T_out, int max_seconds) {
+     int     T = 0, sr = 0;
+-    float * raw = audio_read(path, &T, &sr);
++    float * raw = audio_read(path, &T, &sr, max_seconds);
+     if (!raw) {
+         *T_out = 0;
+         return NULL;
+@@ -303,6 +319,10 @@ static float * audio_read_48k(const char * path, int * T_out) {
+     return resampled;
+ }
+ 
++static float * audio_read_48k(const char * path, int * T_out) {
++    return audio_read_48k_bounded(path, T_out, 0);
++}
++
+ // maximize perceived loudness via percentile normalization.
+ // peak_clip controls the tradeoff between loudness and clipping:
+ //   0   = peak normalization (100.0000th percentile, no clipping)
 diff --git a/src/backend.h b/src/backend.h
-index a68e108..3b6de69 100644
+index a68e108..b7e008e 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -10,7 +10,12 @@
+@@ -10,7 +10,20 @@
  #include <cstdio>
  #include <cstdlib>
  #include <cstring>
@@ -12,10 +151,18 @@ index a68e108..3b6de69 100644
 +#if defined(__APPLE__)
 +#    include <sys/sysctl.h>
 +#endif
++
++static inline ggml_backend_set_abort_callback_t backend_cpu_abort_setter(ggml_backend_t cpu) {
++    auto dev = cpu ? ggml_backend_get_device(cpu) : nullptr;
++    if (!dev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) return nullptr;
++    auto reg = ggml_backend_dev_backend_reg(dev);
++    return reg ? reinterpret_cast<ggml_backend_set_abort_callback_t>(
++        ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback")) : nullptr;
++}
  
  struct BackendPair {
      ggml_backend_t backend;
-@@ -26,6 +31,13 @@ static int         g_backend_refs  = 0;
+@@ -26,6 +39,13 @@ static int         g_backend_refs  = 0;
  // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
  // so one thread per physical core is optimal.
  static int backend_cpu_n_threads(void) {
@@ -29,7 +176,7 @@ index a68e108..3b6de69 100644
      int n = (int) std::thread::hardware_concurrency() / 2;
      return n > 0 ? n : 1;
  }
-@@ -83,18 +95,37 @@ static void acestep_ggml_log(enum ggml_log_level level, const char * text, void
+@@ -83,18 +103,37 @@ static void acestep_ggml_log(enum ggml_log_level level, const char * text, void
      fflush(stderr);
  }
  
@@ -37,7 +184,10 @@ index a68e108..3b6de69 100644
 -// every translation unit of the binary sees the one main sets.
  inline const char * g_backend_device = NULL;
 +inline std::string   g_backend_search_dir;
-+
+ 
+-// Install the log callback and load every backend, once per process.
+-static void backend_load(void) {
+-    static const bool loaded = [] {
 +inline std::mutex & backend_load_mutex(void) {
 +    static std::mutex mtx;
 +    return mtx;
@@ -47,10 +197,7 @@ index a68e108..3b6de69 100644
 +    std::lock_guard<std::mutex> lock(backend_load_mutex());
 +    g_backend_search_dir = dir ? dir : "";
 +}
- 
--// Install the log callback and load every backend, once per process.
--static void backend_load(void) {
--    static const bool loaded = [] {
++
 +inline void backend_load(void) {
 +    std::lock_guard<std::mutex> lock(backend_load_mutex());
 +    static bool        log_set = false;
@@ -410,10 +557,14 @@ index 39c1db9..758b4cb 100644
 +    return gf;
 +}
 diff --git a/src/dit-sampler.h b/src/dit-sampler.h
-index 15f32a2..c7e75c3 100644
+index 15f32a2..8229c1a 100644
 --- a/src/dit-sampler.h
 +++ b/src/dit-sampler.h
-@@ -11,11 +11,33 @@
+@@ -8,14 +8,37 @@
+ #include "dit-graph.h"
+ #include "dit.h"
+ #include "dwt-haar.h"
++#include "backend.h"
  #include "solvers/solver-registry.h"
  #include "static-graph.h"
  
@@ -447,12 +598,27 @@ index 15f32a2..c7e75c3 100644
  // APG (Adaptive Projected Guidance) for DiT CFG
  // Matches Python ACE-Step-1.5 acestep/models/base/apg_guidance.py
  struct APGMomentumBuffer {
-@@ -130,6 +152,744 @@ static void apg_forward(const float *       pred_cond,
+@@ -130,6 +153,775 @@ static void apg_forward(const float *       pred_cond,
  // enc_hidden:       [enc_S * H_enc * N]  per-batch encoder outputs (caller-stacked)
  // schedule:         array of num_steps timestep values
  // output:           [N * T * Oc]  generated latents (caller-allocated)
 +inline thread_local void (*g_dit_stream_progress_fn)(int, int, int, int, void *) = nullptr;
 +inline thread_local void * g_dit_stream_progress_ud = nullptr;
++
++struct CpuAbortCallbackGuard {
++    ggml_backend_t cpu_backend;
++    ggml_backend_set_abort_callback_t setter;
++    CpuAbortCallbackGuard(ggml_backend_t cpu, bool (*cancel)(void *), void * cancel_data) : cpu_backend(cpu), setter(cancel ? backend_cpu_abort_setter(cpu) : nullptr) {
++        if (setter) {
++            setter(cpu_backend, cancel, cancel_data);
++        }
++    }
++    ~CpuAbortCallbackGuard() {
++        if (setter) {
++            setter(cpu_backend, nullptr, nullptr);
++        }
++    }
++};
 +
 +static int dit_ggml_generate_streamed(DiTGGML *           model,
 +                                      const float *       noise,
@@ -747,6 +913,9 @@ index 15f32a2..c7e75c3 100644
 +            cfg_end_ratio);
 +
 +    int active_step = 0;
++    int progress_pass_idx = 0;
++    int progress_pass_count = 1;
++    CpuAbortCallbackGuard cpu_abort_guard(model->cpu_backend, cancel, cancel_data);
 +
 +    auto run_forward = [&](int N_step, const float * in_lat, const float * in_enc, float t_val,
 +                           float * vel_out) -> bool {
@@ -936,7 +1105,10 @@ index 15f32a2..c7e75c3 100644
 +
 +            int done_li = li + g_count;
 +            if (g_dit_stream_progress_fn && (li == 0 || done_li % 4 == 0 || done_li >= c.n_layers)) {
-+                g_dit_stream_progress_fn(active_step + 1, num_steps, done_li, c.n_layers, g_dit_stream_progress_ud);
++                int total_prog_layers = c.n_layers * progress_pass_count;
++                int done_prog_layers = progress_pass_idx * c.n_layers + done_li;
++                g_dit_stream_progress_fn(active_step + 1, num_steps, done_prog_layers, total_prog_layers,
++                                         g_dit_stream_progress_ud);
 +            }
 +
 +            if (next_li < c.n_layers) {
@@ -1013,6 +1185,9 @@ index 15f32a2..c7e75c3 100644
 +    if (!solver_info) {
 +        fprintf(stderr, "[DiT-Stream] WARNING: unknown solver '%s', falling back to euler\n", solver_name);
 +        solver_info = solver_lookup("euler");
++    }
++    if (!solver_info) {
++        return -1;
 +    }
 +    fprintf(stderr, "[DiT-Stream] Solver: %s (%d NFE/step, order %d)\n", solver_info->display_name, solver_info->nfe,
 +            solver_info->order);
@@ -1107,6 +1282,8 @@ index 15f32a2..c7e75c3 100644
 +        }
 +
 +        if (batch_cfg && step_do_cfg) {
++            progress_pass_idx = 0;
++            progress_pass_count = 1;
 +            if (!run_forward(N_graph, input_buf.data(), enc_buf.data(), t_curr, full_output.data())) {
 +                return -1;
 +            }
@@ -1118,9 +1295,12 @@ index 15f32a2..c7e75c3 100644
 +                            vt.data() + (size_t) bi * (size_t) n_per, Oc, T);
 +            }
 +        } else if (step_do_cfg) {
++            progress_pass_idx = 0;
++            progress_pass_count = 2;
 +            if (!run_forward(N, input_buf.data(), enc_buf.data(), t_curr, vt_cond.data())) {
 +                return -1;
 +            }
++            progress_pass_idx = 1;
 +            if (!run_forward(N, input_buf.data(), null_enc_buf.data(), t_curr, vt_uncond.data())) {
 +                return -1;
 +            }
@@ -1130,6 +1310,8 @@ index 15f32a2..c7e75c3 100644
 +                            vt.data() + (size_t) bi * (size_t) n_per, Oc, T);
 +            }
 +        } else {
++            progress_pass_idx = 0;
++            progress_pass_count = 1;
 +            if (!run_forward(N, input_buf.data(), enc_buf.data(), t_curr, vt.data())) {
 +                return -1;
 +            }
@@ -1192,7 +1374,7 @@ index 15f32a2..c7e75c3 100644
  static int dit_ggml_generate(DiTGGML *           model,
                               const float *       noise,
                               const float *       context_latents,
-@@ -181,6 +941,13 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -181,6 +973,13 @@ static int dit_ggml_generate(DiTGGML *           model,
      fprintf(stderr, "[DiT] Batch N=%d, T=%d, S=%d, enc_S=%d%s\n", N, T, S, enc_S,
              batch_cfg ? ", CFG batched 2N" : (do_cfg ? ", CFG 2-pass" : ""));
  
@@ -1206,7 +1388,7 @@ index 15f32a2..c7e75c3 100644
      // Graph context (generous fixed allocation, shapes are constant across steps)
      size_t               ctx_size = ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false);
      std::vector<uint8_t> ctx_buf(ctx_size);
-@@ -191,6 +958,19 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -191,6 +990,19 @@ static int dit_ggml_generate(DiTGGML *           model,
          /*.no_alloc   =*/true,
      };
      struct ggml_context * ctx = ggml_init(gparams);
@@ -1226,7 +1408,7 @@ index 15f32a2..c7e75c3 100644
  
      struct ggml_tensor * t_input  = NULL;
      struct ggml_tensor * t_output = NULL;
-@@ -199,15 +979,8 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -199,15 +1011,8 @@ static int dit_ggml_generate(DiTGGML *           model,
      fprintf(stderr, "[DiT] Graph: %d nodes\n", ggml_graph_n_nodes(gf));
  
      struct ggml_tensor * t_enc = ggml_graph_get_tensor(gf, "enc_hidden");
@@ -1244,7 +1426,7 @@ index 15f32a2..c7e75c3 100644
      ggml_backend_sched_reset(model->sched);
      if (model->backend != model->cpu_backend) {
          const char * input_names[] = {
-@@ -237,7 +1010,6 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -237,7 +1042,6 @@ static int dit_ggml_generate(DiTGGML *           model,
      }
      if (!static_graph_alloc(&dit_graph, model->backend, model->sched, gf)) {
          fprintf(stderr, "[DiT] FATAL: failed to allocate graph\n");
@@ -1252,7 +1434,21 @@ index 15f32a2..c7e75c3 100644
          return -1;
      }
  
-@@ -410,16 +1182,82 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -401,25 +1205,103 @@ static int dit_ggml_generate(DiTGGML *           model,
+         fprintf(stderr, "[DiT] WARNING: unknown solver '%s', falling back to euler\n", solver_name);
+         solver_info = solver_lookup("euler");
+     }
++    if (!solver_info) {
++        return -1;
++    }
+     fprintf(stderr, "[DiT] Solver: %s (%d NFE/step, order %d)\n", solver_info->display_name, solver_info->nfe,
+             solver_info->order);
+ 
++    CpuAbortCallbackGuard cpu_abort_guard(model->cpu_backend, cancel, cancel_data);
++
+     SolverState solver_state;
+     solver_state.seeds          = seeds;
+     solver_state.batch_n        = N;
      solver_state.n_per          = n_per;
      solver_state.stork_substeps = stork_substeps;
  
@@ -1318,15 +1514,22 @@ index 15f32a2..c7e75c3 100644
 +                    return -1;
 +                }
 +                if (dit_graph.direct) {
-+                    ggml_backend_tensor_set(t_pos, pos_data.data(), 0, (size_t) S * (size_t) N_graph * sizeof(int32_t));
++                    if (t_pos) {
++                        ggml_backend_tensor_set(t_pos, pos_data.data(), 0,
++                                                (size_t) S * (size_t) N_graph * sizeof(int32_t));
++                    }
 +                    if (t_sa_mask_sw) {
 +                        ggml_backend_tensor_set(t_sa_mask_sw, sa_sw_data.data(), 0,
 +                                                (size_t) S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
 +                    }
-+                    ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0,
-+                                            (size_t) enc_S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
-+                    ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
-+                                            (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
++                    if (t_ca_mask) {
++                        ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0,
++                                                (size_t) enc_S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
++                    }
++                    if (t_enc) {
++                        ggml_backend_tensor_set(t_enc, enc_buf.data(), 0,
++                                                (size_t) H_enc * (size_t) enc_S * (size_t) N_graph * sizeof(float));
++                    }
 +                }
 +                fprintf(stderr, "[DiT] CFG interval ended at step %d/%d -> 1N fast tail\n", step + 1, num_steps);
 +            } else {
@@ -1340,7 +1543,7 @@ index 15f32a2..c7e75c3 100644
  
          // Cover mode: at cover_steps, swap context to silence and enc_hidden to text2music
          if (context_switch && cover_steps >= 0 && step >= cover_steps && !switched_cover) {
-@@ -450,13 +1288,18 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -450,13 +1332,18 @@ static int dit_ggml_generate(DiTGGML *           model,
                                  ca_data[b * enc_S * S + qi * enc_S + ki] = ggml_fp32_to_fp16(v);
                              }
                          }
@@ -1360,7 +1563,7 @@ index 15f32a2..c7e75c3 100644
                  ggml_backend_tensor_set(t_ca_mask, ca_data.data(), 0,
                                          (size_t) enc_S * (size_t) S * (size_t) N_graph * sizeof(uint16_t));
              }
-@@ -476,7 +1319,8 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -476,7 +1363,8 @@ static int dit_ggml_generate(DiTGGML *           model,
          // flag; only enc_hidden re-uploads under two-pass CFG because the
          // uncond pass swaps its contents.
          if (!dit_graph.direct || (do_cfg && !batch_cfg)) {
@@ -1370,7 +1573,7 @@ index 15f32a2..c7e75c3 100644
          }
          if (!dit_graph.direct) {
              ggml_backend_tensor_set(t_pos, pos_data.data(), 0, (size_t) S * (size_t) N_graph * sizeof(int32_t));
-@@ -705,6 +1549,9 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -705,6 +1593,9 @@ static int dit_ggml_generate(DiTGGML *           model,
          }
  
          fprintf(stderr, "[DiT] Step %d/%d t=%.3f\n", step + 1, num_steps, t_curr);
@@ -1380,7 +1583,7 @@ index 15f32a2..c7e75c3 100644
      }
  
      // Batch diagnostic: report per-sample stats to catch corruption
-@@ -732,7 +1579,5 @@ static int dit_ggml_generate(DiTGGML *           model,
+@@ -732,7 +1623,5 @@ static int dit_ggml_generate(DiTGGML *           model,
          }
      }
  
@@ -1389,7 +1592,7 @@ index 15f32a2..c7e75c3 100644
      return 0;
  }
 diff --git a/src/dit.h b/src/dit.h
-index 54f7f8f..5874530 100644
+index 54f7f8f..378f0b1 100644
 --- a/src/dit.h
 +++ b/src/dit.h
 @@ -15,9 +15,35 @@
@@ -2282,9 +2485,10 @@ index 54f7f8f..5874530 100644
          ggml_backend_sched_free(m->sched);
 +        m->sched = nullptr;
      }
-     backend_release(m->backend, m->cpu_backend);
+-    backend_release(m->backend, m->cpu_backend);
      wctx_free(&m->wctx);
 -    *m = {};
++    backend_release(m->backend, m->cpu_backend);
 +    *m           = {};
 +    m->stream_fd = -1;
  }
@@ -2432,7 +2636,7 @@ index 75fda31..0f255ea 100644
          s->gpu.erase(gpu_it);
      }
 diff --git a/src/pipeline-synth-ops.cpp b/src/pipeline-synth-ops.cpp
-index 58bcd10..b963671 100644
+index 58bcd10..b6aa5d7 100644
 --- a/src/pipeline-synth-ops.cpp
 +++ b/src/pipeline-synth-ops.cpp
 @@ -33,7 +33,7 @@ static const char * scan_num(const char * first, const char * last, int & v) {
@@ -2444,10 +2648,13 @@ index 58bcd10..b963671 100644
      const char * p   = first;
      bool         neg = false;
      if (p < last && (*p == '+' || *p == '-')) {
-@@ -825,6 +825,16 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n,
+@@ -825,6 +825,35 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n,
              s.num_steps, batch_n, s.use_source_context ? " (cover)" : "");
  }
  
++static thread_local AcePhaseProgressFn g_phase_progress_fn = nullptr;
++static thread_local void *             g_phase_progress_ud = nullptr;
++
 +void ace_synth_set_dit_progress_callback(AceDitProgressFn fn, void * user_data) {
 +    g_dit_stream_progress_fn = fn;
 +    g_dit_stream_progress_ud = user_data;
@@ -2458,14 +2665,63 @@ index 58bcd10..b963671 100644
 +    g_vae_progress_ud = user_data;
 +}
 +
++void ace_synth_set_phase_progress_callback(AcePhaseProgressFn fn, void * user_data) {
++    g_phase_progress_fn = fn;
++    g_phase_progress_ud = user_data;
++}
++
++void ace_synth_emit_phase_progress(const char * phase, double progress) {
++    if (g_phase_progress_fn) {
++        g_phase_progress_fn(phase, progress, g_phase_progress_ud);
++    }
++}
++
++void ace_synth_set_vae_cancel_callback(AceVaeCancelFn fn, void * user_data) {
++    g_vae_cancel_fn = fn;
++    g_vae_cancel_ud = user_data;
++}
++
  int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*cancel)(void *), void * cancel_data) {
      DiTGGML * dit = store_require_dit(ctx->store, ctx->dit_key);
      if (!dit) {
+diff --git a/src/pipeline-synth-ops.h b/src/pipeline-synth-ops.h
+index 1267376..f8f59d6 100644
+--- a/src/pipeline-synth-ops.h
++++ b/src/pipeline-synth-ops.h
+@@ -62,6 +62,8 @@ int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*c
+ // Latent splice for repaint/lego (kept generated frames inside [t0, t1),
+ // source latents elsewhere) followed by VAE decode for every batch item.
+ // Returns 0 on success, -1 on error/cancel.
++void ace_synth_emit_phase_progress(const char * phase, double progress);
++
+ int ops_vae_decode(const AceSynth * ctx,
+                    int              batch_n,
+                    AceAudio *       out,
+diff --git a/src/pipeline-synth.cpp b/src/pipeline-synth.cpp
+index 9571bc1..84ebc77 100644
+--- a/src/pipeline-synth.cpp
++++ b/src/pipeline-synth.cpp
+@@ -267,6 +267,7 @@ static bool pinned_encode_src_and_timbre(AceSynth *    ctx,
+         return false;
+     }
+     if (have_src) {
++        ace_synth_emit_phase_progress("vae_encoding", 0.13);
+         if (ops_encode_src(ctx, src_audio, src_len, src_latents, src_T_latent, s) != 0) {
+             return false;
+         }
+@@ -291,6 +292,7 @@ static int run_tail(AceSynth *         ctx,
+         return -1;
+     }
+     ops_build_schedule(s);
++    ace_synth_emit_phase_progress("text_encoding", 0.10);
+     if (ops_encode_text(ctx, reqs, batch_n, s) != 0) {
+         return -1;
+     }
 diff --git a/src/pipeline-synth.h b/src/pipeline-synth.h
-index 4f23161..6b61d3d 100644
+index 4f23161..2550dc6 100644
 --- a/src/pipeline-synth.h
 +++ b/src/pipeline-synth.h
-@@ -99,3 +99,9 @@ void ace_synth_job_free(AceSynthJob * job);
+@@ -99,3 +99,15 @@ void ace_synth_job_free(AceSynthJob * job);
  void ace_audio_free(AceAudio * audio);
  
  void ace_synth_free(AceSynth * ctx);
@@ -2475,6 +2731,12 @@ index 4f23161..6b61d3d 100644
 +
 +typedef void (*AceVaeProgressFn)(int tile, int total_tiles, void * user_data);
 +void ace_synth_set_vae_progress_callback(AceVaeProgressFn fn, void * user_data);
++
++typedef void (*AcePhaseProgressFn)(const char * phase, double progress, void * user_data);
++void ace_synth_set_phase_progress_callback(AcePhaseProgressFn fn, void * user_data);
++
++typedef bool (*AceVaeCancelFn)(void * user_data);
++void ace_synth_set_vae_cancel_callback(AceVaeCancelFn fn, void * user_data);
 diff --git a/src/qwen3-enc.h b/src/qwen3-enc.h
 index 4a2694e..2862fd0 100644
 --- a/src/qwen3-enc.h
@@ -2529,21 +2791,31 @@ index c6aca77..00f16a0 100644
  
          if (!ggml_backend_sched_alloc_graph(m->sched, m->graph)) {
 diff --git a/src/vae.h b/src/vae.h
-index 6130367..e312c2c 100644
+index 6130367..2caeef5 100644
 --- a/src/vae.h
 +++ b/src/vae.h
-@@ -18,6 +18,10 @@
+@@ -10,6 +10,7 @@
+ #pragma once
+ #include "backend.h"
+ #include "ggml-backend.h"
++#include "ggml-cpu.h"
+ #include "ggml.h"
+ #include "gguf-weights.h"
+ 
+@@ -18,6 +19,12 @@
  #include <string>
  #include <vector>
  
 +typedef void (*VaeProgressFn)(int tile, int total_tiles, void * user_data);
 +inline thread_local VaeProgressFn g_vae_progress_fn = nullptr;
 +inline thread_local void *        g_vae_progress_ud = nullptr;
++inline thread_local bool (*g_vae_cancel_fn)(void *) = nullptr;
++inline thread_local void *        g_vae_cancel_ud = nullptr;
 +
  // Structs
  struct VAEResUnit {
      struct ggml_tensor *s1a, *s1b;  // snake1 exp(alpha), exp(beta) [1, C]
-@@ -217,7 +221,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+@@ -217,7 +224,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
      BackendPair bp = backend_init("VAE");
      m->backend     = bp.backend;
      m->cpu_backend = bp.cpu_backend;
@@ -2552,7 +2824,7 @@ index 6130367..e312c2c 100644
      m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
      if (!m->buf) {
          fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
-@@ -386,7 +390,7 @@ static int vae_ggml_compute(VAEGGML *     m,
+@@ -386,7 +393,7 @@ static int vae_ggml_compute(VAEGGML *     m,
          }
  
          // Graph context (generous fixed allocation)
@@ -2561,7 +2833,7 @@ index 6130367..e312c2c 100644
          m->graph_buf    = (uint8_t *) malloc(ctx_size);
          if (!m->graph_buf) {
              fprintf(stderr, "[VAE] FATAL: OOM allocating graph context (%zu bytes) for T=%d\n", ctx_size, T_latent);
-@@ -404,7 +408,7 @@ static int vae_ggml_compute(VAEGGML *     m,
+@@ -404,7 +411,7 @@ static int vae_ggml_compute(VAEGGML *     m,
          ggml_set_name(m->graph_output, "vae_output");
          ggml_set_output(m->graph_output);
  
@@ -2570,19 +2842,27 @@ index 6130367..e312c2c 100644
          ggml_build_forward_expand(m->graph, m->graph_output);
  
          if (!ggml_backend_sched_alloc_graph(m->sched, m->graph)) {
-@@ -434,7 +438,10 @@ static int vae_ggml_compute(VAEGGML *     m,
+@@ -434,7 +441,18 @@ static int vae_ggml_compute(VAEGGML *     m,
      }
      ggml_backend_tensor_set(m->graph_input, m->scratch_in.data(), 0, in_size * sizeof(float));
  
 -    ggml_backend_sched_graph_compute(m->sched, m->graph);
-+    if (ggml_backend_sched_graph_compute(m->sched, m->graph) != GGML_STATUS_SUCCESS) {
++    auto setter = g_vae_cancel_fn ? backend_cpu_abort_setter(m->cpu_backend) : nullptr;
++    if (setter) {
++        setter(m->cpu_backend, g_vae_cancel_fn, g_vae_cancel_ud);
++    }
++    enum ggml_status vae_st = ggml_backend_sched_graph_compute(m->sched, m->graph);
++    if (setter) {
++        setter(m->cpu_backend, nullptr, nullptr);
++    }
++    if (vae_st != GGML_STATUS_SUCCESS) {
 +        fprintf(stderr, "[VAE] FATAL: graph compute failed for T=%d\n", T_latent);
 +        return -1;
 +    }
  
      return (int) m->graph_output->ne[0];
  }
-@@ -455,6 +462,10 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
+@@ -455,6 +473,10 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
  
      ggml_backend_tensor_get(m->graph_output, audio_out, 0, T_out * 2 * sizeof(float));
  
@@ -2593,7 +2873,38 @@ index 6130367..e312c2c 100644
      fprintf(stderr, "[VAE] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ 48kHz)\n", T_latent, T_out,
              (float) T_out / 48000.0f);
      return T_out;
-@@ -555,6 +566,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+@@ -481,6 +503,21 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+     }
+ 
+     // Short sequence: decode directly
++    bool (*eff_cancel)(void *) = cancel ? cancel : g_vae_cancel_fn;
++    void * eff_cancel_data     = cancel ? cancel_data : g_vae_cancel_ud;
++    bool (*prev_vae_cancel)(void *) = g_vae_cancel_fn;
++    void * prev_vae_cancel_ud       = g_vae_cancel_ud;
++    g_vae_cancel_fn                 = eff_cancel;
++    g_vae_cancel_ud                 = eff_cancel_data;
++    struct VaeCancelRestore {
++        bool (*fn)(void *);
++        void * ud;
++        ~VaeCancelRestore() {
++            g_vae_cancel_fn = fn;
++            g_vae_cancel_ud = ud;
++        }
++    } vae_cancel_restore{ prev_vae_cancel, prev_vae_cancel_ud };
++
+     if (T_latent <= chunk_size) {
+         return vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+     }
+@@ -495,7 +532,7 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+     int   audio_write_pos = 0;
+ 
+     for (int i = 0; i < num_steps; i++) {
+-        if (cancel && cancel(cancel_data)) {
++        if (eff_cancel && eff_cancel(eff_cancel_data)) {
+             fprintf(stderr, "[VAE] Cancelled at tile %d/%d\n", i, num_steps);
+             return -1;
+         }
+@@ -555,6 +592,9 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
          ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + audio_write_pos,
                                  (tile_T + trim_start) * sizeof(float), core_len * sizeof(float));
          audio_write_pos += core_len;

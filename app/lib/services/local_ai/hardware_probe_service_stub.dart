@@ -5,6 +5,8 @@ class HardwareProbeService {
   static bool get isLocalAiSupported => false;
   static bool get shouldAutoProbe => false;
 
+  static Future<double?> probeFreeDiskGb() async => null;
+
   static Future<HardwareProbeResult> probe() async {
     return evaluateHardwareCapability(
       osName: 'web',

@@ -22,17 +22,34 @@ class AvatarView extends StatefulWidget {
   final IconData icon;
   final Color? iconColor;
 
+  static const int _maxCacheEntries = 100;
   static final Map<String, Uint8List> _cache = <String, Uint8List>{};
   static final Map<String, DateTime> _negativeAt = <String, DateTime>{};
+  static final Map<String, DateTime> _transientErrAt = <String, DateTime>{};
   static final Map<String, Future<Uint8List?>> _inflight = <String, Future<Uint8List?>>{};
 
   static int _generation = 0;
   static int _revision = 0;
 
-  static String _key(Dio dio, String url) => '${dio.options.baseUrl}$url';
+  static String _key(Dio dio, String url) =>
+      (url.startsWith('http://') || url.startsWith('https://')) ? url : '${dio.options.baseUrl}$url';
+
+  static void _putCache(String key, Uint8List bytes) {
+    _cache.remove(key);
+    _cache[key] = bytes;
+    while (_cache.length > _maxCacheEntries) {
+      final oldest = _cache.keys.first;
+      _cache.remove(oldest);
+      _negativeAt.remove(oldest);
+    }
+  }
 
   static Future<Uint8List?> _fetch(String key, Dio dio, String url) {
     final generation = _generation;
+    final errAt = _transientErrAt[key];
+    if (errAt != null && DateTime.now().difference(errAt).inSeconds < 15) {
+      return Future<Uint8List?>.value(null);
+    }
     return _inflight.putIfAbsent(key, () async {
       try {
         final res = await dio.get<List<int>>(
@@ -42,12 +59,17 @@ class AvatarView extends StatefulWidget {
         final data = res.data;
         final bytes = (data == null || data.isEmpty) ? Uint8List(0) : Uint8List.fromList(data);
         if (generation != _generation || bytes.isEmpty) return null;
-        _cache[key] = bytes;
+        _transientErrAt.remove(key);
+        _putCache(key, bytes);
         return bytes;
       } catch (error) {
-        if (generation == _generation && error is DioException && error.response?.statusCode == 404) {
-          _cache[key] = Uint8List(0);
-          _negativeAt[key] = DateTime.now();
+        if (generation == _generation) {
+          if (error is DioException && error.response?.statusCode == 404) {
+            _putCache(key, Uint8List(0));
+            _negativeAt[key] = DateTime.now();
+          } else {
+            _transientErrAt[key] = DateTime.now();
+          }
         }
         return null;
       } finally {
@@ -64,6 +86,7 @@ class AvatarView extends StatefulWidget {
     for (final key in dead) {
       _cache.remove(key);
       _negativeAt.remove(key);
+      _transientErrAt.remove(key);
     }
   }
 
@@ -71,6 +94,7 @@ class AvatarView extends StatefulWidget {
     _generation++;
     _cache.clear();
     _negativeAt.clear();
+    _transientErrAt.clear();
     _inflight.clear();
   }
 
@@ -142,6 +166,7 @@ class _AvatarViewState extends State<AvatarView> {
         widget.icon,
         size: widget.size * 0.55,
         color: widget.iconColor ?? scheme.onPrimaryContainer,
+        decorative: true,
       ),
     );
   }

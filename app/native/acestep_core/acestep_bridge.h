@@ -52,6 +52,10 @@ typedef struct AceStepLocalRequest {
     int32_t      stream_group_size;
     double       cfg_end_ratio;
     bool         keep_warm;
+    int32_t      bpm;
+    const char * keyscale;
+    const char * timesignature;
+    bool         allow_cpu_fallback;
 } AceStepLocalRequest;
 
 typedef struct AceStepBackendProbeInfo {

@@ -4,17 +4,17 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'media_visibility.dart';
-
-import '../core/theme/app_theme.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 
-import 'skeleton_loader.dart';
-
+import '../core/theme/app_theme.dart';
+import '../services/audio_focus_coordinator.dart';
 import '../services/locale_provider.dart';
+import 'audio_blob_stub.dart' if (dart.library.js_interop) 'audio_blob_web.dart';
 import 'error_panel.dart';
 import 'hue_icons.dart';
+import 'media_visibility.dart';
+import 'skeleton_loader.dart';
 
 class AudioPlayerBar extends StatefulWidget {
   final String? url;
@@ -46,12 +46,20 @@ class AudioPlayerBar extends StatefulWidget {
 
 class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObserver {
   final AudioPlayer _player = AudioPlayer();
+  late final String _focusId = 'apb_${identityHashCode(this)}';
+  StreamSubscription<PlayerState>? _stateSub;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<PlaybackEvent>? _eventSub;
   int _loadGen = 0;
   bool _ready = false;
   bool _dragging = false;
   double _dragValue = 0;
+  double _speed = 1.0;
+  bool _loop = false;
+  bool _resignedOnPlaybackError = false;
   String? _error;
   String? _lastTempPlayPath;
+  String? _lastBlobUrl;
 
   @override
   void initState() {
@@ -59,7 +67,69 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     WidgetsBinding.instance.addObserver(this);
     widget.pauseSignal?.addListener(_onPauseSignal);
     widget.playSignal?.addListener(_onPlaySignal);
+    _stateSub = _player.playerStateStream.listen((state) {
+      if (!mounted) return;
+      if (state.playing) {
+        _claimFocus();
+        _posSub ??= _player.positionStream.listen((pos) {
+          if (!mounted || !_player.playing) return;
+          AudioFocusCoordinator.instance.updatePlayback(
+            _focusId,
+            isPlaying: true,
+            position: pos,
+            duration: _player.duration ?? Duration.zero,
+          );
+        });
+      } else {
+        unawaited(_posSub?.cancel());
+        _posSub = null;
+        AudioFocusCoordinator.instance.updatePlayback(
+          _focusId,
+          isPlaying: false,
+          position: _player.position,
+          duration: _player.duration ?? Duration.zero,
+        );
+      }
+    });
+    _eventSub = _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object _, StackTrace __) {
+        if (!mounted || _resignedOnPlaybackError) return;
+        final raw = widget.url ?? '';
+        if (raw.contains('/api/')) {
+          _resignedOnPlaybackError = true;
+          unawaited(_load(forceResign: true));
+        }
+      },
+    );
     _load();
+  }
+
+  void _claimFocus() {
+    AudioFocusCoordinator.instance.claimFocus(
+      AudioFocusSession(
+        id: _focusId,
+        title: widget.label,
+        isPlaying: true,
+        position: _player.position,
+        duration: _player.duration ?? Duration.zero,
+        onPause: () {
+          try {
+            _player.pause();
+          } catch (_) {}
+        },
+        onResume: () {
+          try {
+            _player.play();
+          } catch (_) {}
+        },
+        onStop: () {
+          try {
+            _player.stop();
+          } catch (_) {}
+        },
+      ),
+    );
   }
 
   @override
@@ -86,8 +156,36 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
 
   Future<void> _replayFromStart() async {
     try {
+      _claimFocus();
       await _player.seek(Duration.zero);
       await _player.play();
+    } catch (_) {}
+  }
+
+  Future<void> _seekBy(int deltaSeconds) async {
+    try {
+      final total = _player.duration ?? Duration.zero;
+      final targetMs = (_player.position.inMilliseconds + deltaSeconds * 1000)
+          .clamp(0, total.inMilliseconds > 0 ? total.inMilliseconds : 1 << 30);
+      await _player.seek(Duration(milliseconds: targetMs));
+    } catch (_) {}
+  }
+
+  Future<void> _cycleSpeed() async {
+    const speeds = [0.75, 1.0, 1.25, 1.5];
+    final idx = speeds.indexWhere((s) => (s - _speed).abs() < 0.01);
+    final next = speeds[(idx + 1) % speeds.length];
+    setState(() => _speed = next);
+    try {
+      await _player.setSpeed(next);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleLoop() async {
+    final next = !_loop;
+    setState(() => _loop = next);
+    try {
+      await _player.setLoopMode(next ? LoopMode.one : LoopMode.off);
     } catch (_) {}
   }
 
@@ -114,6 +212,9 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     if (oldWidget.url != widget.url ||
         oldWidget.filePath != widget.filePath ||
         oldWidget.bytes != widget.bytes) {
+      _resignedOnPlaybackError = false;
+      unawaited(_cleanupTempPlayFile());
+      _revokeBlob();
       _load();
     }
   }
@@ -206,6 +307,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
         final src = await _bytesSource(widget.bytes!);
         if (gen != _loadGen || !mounted) {
           await _cleanupTempPlayFile();
+          _revokeBlob();
           return;
         }
         await _player.setAudioSource(src);
@@ -214,10 +316,12 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       }
       if (gen != _loadGen || !mounted) return;
       setState(() => _ready = true);
-      if (widget.autoPlay && MediaVisibility.of(context)) {
+      final allowAutoPlay = widget.autoPlay && MediaVisibility.of(context);
+      if (allowAutoPlay) {
+        _claimFocus();
         await _player.play();
       }
-    } catch (e) {
+    } catch (_) {
       if (gen != _loadGen || !mounted) return;
       if (mounted) {
         setState(() => _error = context.read<LocaleProvider>().strings.audioLoadFail);
@@ -248,9 +352,23 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     return (mime: 'audio/wav', ext: '.wav');
   }
 
+  void _revokeBlob() {
+    final prev = _lastBlobUrl;
+    _lastBlobUrl = null;
+    if (prev != null) {
+      revokeAudioBlobUrl(prev);
+    }
+  }
+
   Future<AudioSource> _bytesSource(Uint8List bytes) async {
     final fmt = _detectBytesFormat(bytes);
     if (kIsWeb) {
+      _revokeBlob();
+      final blob = createAudioBlobUrl(bytes, fmt.mime);
+      if (blob != null) {
+        _lastBlobUrl = blob;
+        return AudioSource.uri(Uri.parse(blob));
+      }
       return AudioSource.uri(Uri.dataFromBytes(bytes, mimeType: fmt.mime));
     }
     final file = File('${Directory.systemTemp.path}/hue_play_${identityHashCode(this)}_${DateTime.now().millisecondsSinceEpoch}${fmt.ext}');
@@ -282,9 +400,15 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
 
   @override
   void dispose() {
+    unawaited(_stateSub?.cancel());
+    unawaited(_posSub?.cancel());
+    _posSub = null;
+    unawaited(_eventSub?.cancel());
+    AudioFocusCoordinator.instance.release(_focusId);
     widget.pauseSignal?.removeListener(_onPauseSignal);
     widget.playSignal?.removeListener(_onPlaySignal);
     WidgetsBinding.instance.removeObserver(this);
+    _revokeBlob();
     final stale = _lastTempPlayPath;
     if (stale != null) {
       () async {
@@ -304,19 +428,27 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     if (d == null) {
       return '--:--';
     }
+    final h = d.inHours;
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (h > 0) {
+      return '$h:$m:$s';
+    }
     return '$m:$s';
   }
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.watch<LocaleProvider>().strings;
     if (_error != null) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
         child: ErrorPanel(
           message: _error!,
-          onRetry: () => _load(forceResign: true),
+          onRetry: () {
+            _resignedOnPlaybackError = false;
+            _load(forceResign: true);
+          },
         ),
       );
     }
@@ -326,7 +458,6 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
         child: Center(child: SkeletonLoader(height: 44, width: 260, radius: 10)),
       );
     }
-    final strings = context.read<LocaleProvider>().strings;
     final playButton = StreamBuilder<PlayerState>(
       stream: _player.playerStateStream,
       builder: (context, snap) {
@@ -349,6 +480,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
             } else if (state == ProcessingState.completed) {
               unawaited(_replayFromStart());
             } else {
+              _claimFocus();
               _player.play();
             }
           },
@@ -365,9 +497,10 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
         final cur = _dragging
             ? _dragValue.clamp(0.0, cap).toDouble()
             : pos.inMilliseconds.toDouble().clamp(0.0, cap).toDouble();
+        final shownPos = _dragging ? Duration(milliseconds: _dragValue.toInt()) : pos;
         return Row(
           children: [
-            Text(_fmt(pos)),
+            Text(_fmt(shownPos)),
             Expanded(
               child: Slider(
                 value: cur,
@@ -408,7 +541,40 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
             padding: const EdgeInsets.only(bottom: AppSpacing.xs),
             child: Text(widget.label, style: Theme.of(context).textTheme.bodySmall),
           ),
-        playButton,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: AppSpacing.xs,
+          children: [
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              tooltip: strings.playerBack10,
+              icon: const HueIcon(HueIcons.replay10, decorative: true),
+              onPressed: () => unawaited(_seekBy(-10)),
+            ),
+            playButton,
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              tooltip: strings.playerFwd10,
+              icon: const HueIcon(HueIcons.forward10, decorative: true),
+              onPressed: () => unawaited(_seekBy(10)),
+            ),
+            TextButton(
+              onPressed: () => unawaited(_cycleSpeed()),
+              child: Text('${_speed.toStringAsFixed(_speed == _speed.roundToDouble() ? 1 : 2)}x'),
+            ),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              tooltip: _loop ? strings.playerLoopOn : strings.playerLoopOff,
+              icon: HueIcon(
+                HueIcons.repeat,
+                color: _loop ? Theme.of(context).colorScheme.primary : null,
+                decorative: true,
+              ),
+              onPressed: () => unawaited(_toggleLoop()),
+            ),
+          ],
+        ),
         sliderRow,
       ],
     );

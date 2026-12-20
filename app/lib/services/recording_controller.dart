@@ -6,6 +6,7 @@ import 'package:cross_file/cross_file.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:record/record.dart';
 
+import 'audio_focus_coordinator.dart';
 import 'audio_wav_utils.dart';
 
 Future<Uint8List> readRecordingWav(String? path) async {
@@ -87,6 +88,7 @@ class RecordingController {
     if (_disposed || seq != _beginSeq) {
       return false;
     }
+    AudioFocusCoordinator.instance.pauseAll();
     try {
       await _recorder.start(
         const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1),

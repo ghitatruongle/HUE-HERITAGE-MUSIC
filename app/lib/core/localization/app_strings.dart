@@ -486,16 +486,21 @@ class AppStrings {
     final mapped = switch (reason) {
       'loading_audio' => isVi ? 'Đang đọc âm thanh gốc...' : 'Reading reference audio...',
       'loading_models' => isVi ? 'Đang nạp mô hình lượng tử hóa trên máy...' : 'Loading quantized on-device models...',
+      'text_encoding' => isVi ? 'Đang mã hóa lời và mô tả (Text Encoder)...' : 'Encoding lyrics and prompt (Text Encoder)...',
+      'vae_encoding' => isVi ? 'Đang mã hóa âm thanh gốc (VAE Encode)...' : 'Encoding reference audio (VAE)...',
       'encoding_and_dit' => isVi ? 'Đang tổng hợp nhạc trên thiết bị (DiT)...' : 'Synthesizing music on-device (DiT)...',
       'vae_decoding' => isVi ? 'Đang giải mã âm thanh (VAE)...' : 'Decoding waveform (VAE)...',
       'saving_wav' => isVi ? 'Đang xuất tệp WAV chuẩn -1.0 dB...' : 'Writing -1.0 dB headroom WAV...',
       'cancelling' => isVi ? 'Đang dừng tác vụ an toàn...' : 'Stopping on-device task safely...',
+      'insufficient_disk_space' => isVi
+          ? 'Bộ nhớ trống trên máy không đủ để hoàn tất tác vụ.'
+          : 'Not enough free storage on device to complete this task.',
       'local_busy' => isVi
           ? 'Đang có một tác vụ tạo nhạc trên máy chạy. Vui lòng chờ hoàn tất hoặc bấm Hủy trước.'
           : 'Another on-device synthesis task is already running. Wait for it to finish or cancel first.',
       'failed to decode source audio' => isVi
-          ? 'Không giải mã được file nhạc Cover (chỉ hỗ trợ WAV hoặc MP3 chuẩn).'
-          : 'Could not decode source Cover audio (only WAV and MP3 are supported).',
+          ? 'Không giải mã được file nhạc Cover (hỗ trợ WAV, MP3, M4A, FLAC, OGG).'
+          : 'Could not decode source Cover audio (supports WAV, MP3, M4A, FLAC, OGG).',
       'local_engine_unavailable' => localAiPlatformSupportNotice,
       'local_model_not_installed' => isVi
           ? 'Chưa tải gói mô hình Local. Hãy vào Cài đặt để tải từ Hugging Face.'
@@ -644,27 +649,56 @@ class AppStrings {
   String get localAiDeleteBtn => isVi ? 'Xóa gói' : 'Delete';
   String get localAiUseBtn => isVi ? 'Dùng gói này' : 'Select';
   String get localAiVerifyingSha => isVi ? 'Đang kiểm tra toàn vẹn SHA256...' : 'Verifying SHA256 checksum...';
+  String localAiVerifyingShaProgress(int percent) => isVi
+      ? 'Đang kiểm tra toàn vẹn SHA256... ($percent%)'
+      : 'Verifying SHA256 checksum... ($percent%)';
   String localAiDownloadProgressText(String fileName, int idx, int total, double recvMb, double totalMb) => isVi
       ? 'Đang tải ($idx/$total) $fileName · ${recvMb.toStringAsFixed(0)} / ${totalMb.toStringAsFixed(0)} MB'
       : 'Downloading ($idx/$total) $fileName · ${recvMb.toStringAsFixed(0)} / ${totalMb.toStringAsFixed(0)} MB';
+  String localAiDownloadSpeedMeta(double mbPerSec, String eta) {
+    final spd = '${mbPerSec.toStringAsFixed(1)} MB/s';
+    if (eta.isNotEmpty) {
+      return isVi ? '$spd · Còn ~$eta' : '$spd · ETA ~$eta';
+    }
+    return spd;
+  }
+  String get localAiCellularTitle => isVi ? 'Đang dùng dữ liệu di động (4G/5G)' : 'Using Cellular Data (4G/5G)';
+  String localAiCellularConfirm(double gb) => isVi
+      ? 'Bạn đang dùng mạng di động. Gói mô hình này cần tải khoảng ${gb.toStringAsFixed(2)} GB. Nên dùng Wi-Fi để tránh tốn dung lượng.'
+      : 'You are on cellular data. This model download needs about ${gb.toStringAsFixed(2)} GB. Wi-Fi is recommended.';
+  String get localAiCellularContinueBtn => isVi ? 'Vẫn tải' : 'Download anyway';
+  String localAiModelFamilyLabel(String name) => isVi ? 'Dòng mô hình: $name' : 'Model family: $name';
   String get localAiNeedModelAction => isVi
       ? 'Chưa có gói mô hình cho chế độ Local. Hãy tải mô hình từ Hugging Face trong Cài đặt.'
       : 'No model bundle installed for Local mode. Download one from Hugging Face in Settings.';
   String get localAiOpenSettingsBtn => isVi ? 'Mở Cài đặt tải mô hình' : 'Open Settings to download';
-  String get localAiCoverFileBtn => isVi ? 'Chọn nhạc gốc Cover WAV/MP3 (tùy chọn)' : 'Pick local Cover WAV/MP3 (optional)';
+  String get localAiCoverFileBtn => isVi ? 'Chọn nhạc gốc Cover (tùy chọn)' : 'Pick local Cover audio (optional)';
   String get localAiClearCoverBtn => isVi ? 'Bỏ file Cover' : 'Clear audio';
   String get localAiSpeedModeLabel => isVi ? 'Tốc độ AI cục bộ' : 'Local AI speed';
   String get localAiSpeedFast => isVi ? 'Nhanh (20 bước)' : 'Fast (20 steps)';
   String get localAiSpeedStandard => isVi ? 'Chuẩn (32 bước)' : 'Standard (32 steps)';
+  String get creationStyleModeLabel => isVi ? 'Chế độ phối' : 'Style mode';
+  String get creationStyleHue => isVi ? 'Bản sắc Huế' : 'Hue Heritage';
+  String get creationStyleNeutral => isVi ? 'Trung tính' : 'Neutral';
+  String get creationVocalLanguageLabel => isVi ? 'Ngôn ngữ hát' : 'Vocal language';
+  String vocalLanguageLabel(String code) => switch (code) {
+        'vi' => isVi ? 'Tiếng Việt' : 'Vietnamese',
+        'en' => isVi ? 'Tiếng Anh' : 'English',
+        'auto' => isVi ? 'Tự động' : 'Auto',
+        _ => code,
+      };
+  String get coverDurationCapHint => isVi
+      ? 'Âm thanh gốc Cover được giới hạn an toàn tối đa 78s để tránh tràn bộ nhớ.'
+      : 'Cover source audio is safely capped at 78s to prevent memory spikes.';
   String localAiCoverSelectedText(String name) => isVi
       ? 'File Cover trên máy: $name (Sáng tác có khung giai điệu gốc, cắt an toàn ≤ 78s)'
       : 'Local Cover source: $name (SDEdit guided, safely capped at 78s)';
   String get localAiNoCoverHint => isVi
-      ? 'Không chọn file WAV/MP3 trên máy: chạy sáng tác thuần (Text2Music) 100% offline.'
-      : 'No local WAV/MP3 picked: runs pure Text2Music 100% offline.';
+      ? 'Không chọn file âm thanh trên máy: chạy sáng tác thuần (Text2Music) 100% offline.'
+      : 'No local audio picked: runs pure Text2Music 100% offline.';
   String get localAiCoverFormatError => isVi
-      ? 'Chế độ Cover offline chỉ hỗ trợ định dạng .wav hoặc .mp3.'
-      : 'Offline Cover only supports .wav or .mp3 audio files.';
+      ? 'Chế độ Cover hỗ trợ tệp .wav, .mp3, .m4a, .flac hoặc .ogg.'
+      : 'Cover supports .wav, .mp3, .m4a, .flac, or .ogg audio files.';
   String get localAiKeepAwakeHint => isVi
       ? 'Khi chạy trên iPhone thật, giữ ứng dụng mở và màn hình sáng để GPU Metal hoàn tất bản nhạc.'
       : 'On physical iOS devices, keep the app open and screen awake while Metal runs.';
@@ -1293,8 +1327,8 @@ class AppStrings {
       ? 'Bài di sản này chưa có file âm thanh tải sẵn trên máy — hãy chọn "File nhạc từ thiết bị" hoặc chuyển sang Chế độ API có mạng.'
       : 'This archive item has no offline audio cached on device — choose "Audio File from Device" or switch to Online API mode.';
   String get coverLocalAudioFormatUnsupported => isVi
-      ? 'Trên nền tảng này Cover offline chỉ đọc trực tiếp .wav hoặc .mp3.'
-      : 'On this platform offline Cover directly decodes .wav or .mp3 files.';
+      ? 'Định dạng Cover offline không được hỗ trợ — hãy chọn .wav, .mp3, .m4a, .flac hoặc .ogg.'
+      : 'Unsupported offline Cover format — choose .wav, .mp3, .m4a, .flac, or .ogg.';
   String get coverFileUnreadable => isVi
       ? 'Không đọc được tệp âm thanh đã chọn — hãy chọn lại file WAV hoặc MP3 hợp lệ.'
       : 'Selected audio file is unreadable — please pick a valid WAV or MP3 file.';
@@ -1361,4 +1395,142 @@ class AppStrings {
   String get infoFeatureRestorationDesc => isVi
       ? 'Khử nhiễu, làm sạch và cải thiện chất lượng các bản thu âm cũ.'
       : 'Denoise, clean, and restore archival recordings.';
+  String get practiceModeStandard => isVi ? 'Chuẩn' : 'Standard';
+  String get practiceModeFreestyle => isVi ? 'Tự do (dịch giọng)' : 'Freestyle (key-shift)';
+  String practiceQualityWarning(String status, List<String> issues) {
+    final labels = <String>[];
+    for (final code in issues) {
+      switch (code) {
+        case 'clipped':
+          labels.add(isVi ? 'vỡ tiếng/clipping (để xa micro hơn)' : 'audio clipping (move back from mic)');
+          break;
+        case 'too_quiet':
+          labels.add(isVi ? 'âm lượng quá nhỏ (hát rõ hơn/gần micro hơn)' : 'too quiet (sing louder or closer)');
+          break;
+        case 'too_noisy':
+          labels.add(isVi ? 'nhiều tạp âm nền' : 'high background noise');
+          break;
+        case 'low_voiced':
+        case 'low_voiced_ratio':
+          labels.add(isVi ? 'ít đoạn giọng rõ để chấm' : 'too few voiced frames detected');
+          break;
+        case 'low_clarity':
+          labels.add(isVi ? 'giọng chưa rõ/nhiễu nền cao' : 'low vocal clarity');
+          break;
+        case 'flat_pitch':
+        case 'flat_contour_low_clarity':
+          labels.add(isVi ? 'cao độ quá phẳng/đơn điệu' : 'pitch range too narrow');
+          break;
+        default:
+          labels.add(code);
+      }
+    }
+    final prefix = status == 'insufficient_evidence'
+        ? (isVi ? 'Chưa đủ dữ liệu giọng hát để chấm chính xác' : 'Insufficient singing data to score reliably')
+        : (isVi ? 'Nên thu lại để chấm chính xác hơn' : 'Please re-record for accurate scoring');
+    return labels.isEmpty ? prefix : '$prefix: ${labels.join(', ')}.';
+  }
+  String practiceKeyShiftSummary(double keyShiftCents, double? freestyleScore) {
+    final st = (keyShiftCents / 100.0).toStringAsFixed(1);
+    final sign = keyShiftCents >= 0 ? '+' : '';
+    final c = keyShiftCents.toStringAsFixed(0);
+    final base = isVi ? 'Độ dịch giọng: $sign$st bán cung ($sign${c}c)' : 'Key shift: $sign$st st ($sign${c}c)';
+    if (freestyleScore != null) {
+      final fs = freestyleScore.toStringAsFixed(1);
+      return isVi ? '$base • Điểm tự do: $fs' : '$base • Freestyle score: $fs';
+    }
+    return base;
+  }
+
+  String get restorePresetGentle => isVi ? 'Nhẹ' : 'Gentle';
+  String get restorePresetBalanced => isVi ? 'Cân bằng' : 'Balanced';
+  String get restorePresetArchival => isVi ? 'Lưu trữ cổ' : 'Archival';
+  String get restoreTruncatedNotice => isVi
+      ? 'Bản thu dài hơn 180 giây; đã xử lý 180 giây đầu.'
+      : 'Audio exceeds 180 seconds; restored the first 180 seconds.';
+  String get restoreSaveShareBtn => isVi ? 'Lưu / Chia sẻ WAV' : 'Save / Share WAV';
+  String get restoreCompareModeStandard => isVi ? 'Chuẩn' : 'Standard';
+  String get restoreCompareModeFreestyle => isVi ? 'Tự do' : 'Freestyle';
+  String get restoreOriginalLabel => isVi ? 'Bản gốc' : 'Original';
+  String get restoreProcessedLabel => isVi ? 'Bản phục dựng' : 'Restored';
+
+  String get sheetModePianoRoll => isVi ? 'Cuộn nốt' : 'Piano Roll';
+  String get sheetModeStaff => isVi ? 'Khuông nhạc' : 'Staff';
+  String get sheetNotationHue => isVi ? 'Ký âm Huế' : 'Hue Scale';
+  String get sheetNotationWestern => isVi ? 'Ký âm Tây' : 'Western';
+  String get transcribeAutoBpm => isVi ? 'Tự dò nhịp (BPM)' : 'Auto BPM';
+  String get transcribeFallbackNotice => isVi
+      ? 'Đã chuyển sang bộ phân tích DSP dự phòng'
+      : 'Fell back to DSP pitch tracker';
+  String get transcribePreviewNotes => isVi ? 'Nghe thử nốt ký âm' : 'Preview transcribed notes';
+  String get transcribeFromHeritage => isVi ? 'Chọn từ kho di sản' : 'Pick from heritage';
+  String get transcribeNoServer => isVi
+      ? 'Chưa cấu hình máy chủ để ký âm.'
+      : 'Server not configured for transcription.';
+
+  String get analysisOfflinePitchBadge => isVi
+      ? 'Đo cao độ ngoại tuyến trên máy'
+      : 'Offline on-device pitch analysis';
+  String get analysisInstrumentSummary => isVi ? 'Tổng hợp nhạc cụ' : 'Instrument summary';
+  String get analysisTimelineSegments => isVi ? 'Phân đoạn theo thời gian' : 'Timeline segments';
+  String get analysisTruncatedNotice => isVi
+      ? 'Bản thu dài hơn 60 giây; đã nhận diện 60 giây đầu.'
+      : 'Audio exceeds 60 seconds; analyzed the first 60 seconds.';
+  String get analysisReplayAudio => isVi ? 'Nghe lại bản thu' : 'Play selected audio';
+
+  String get playerBack10 => isVi ? 'Lùi 10 giây' : 'Back 10s';
+  String get playerFwd10 => isVi ? 'Tới 10 giây' : 'Forward 10s';
+  String get playerLoopOn => isVi ? 'Tắt lặp lại' : 'Disable loop';
+  String get playerLoopOff => isVi ? 'Bật lặp lại' : 'Enable loop';
+  String get playerSpeedLabel => isVi ? 'Tốc độ phát' : 'Playback speed';
+  String get miniPlayerClose => isVi ? 'Đóng trình phát' : 'Close player';
+
+  String get heritageFavoritesChip => isVi ? 'Yêu thích' : 'Favorites';
+  String get heritageFavoriteAdd => isVi ? 'Thêm vào yêu thích' : 'Add to favorites';
+  String get heritageFavoriteRemove => isVi ? 'Bỏ yêu thích' : 'Remove from favorites';
+  String get heritageSearchClear => isVi ? 'Xóa tìm kiếm' : 'Clear search';
+  String get heritageSortNewest => isVi ? 'Mới nhất' : 'Newest';
+  String get heritageSortTitle => isVi ? 'Tên A–Z' : 'Title A–Z';
+  String get heritageQuickLearn => isVi ? 'Học hát bài này' : 'Practice this song';
+  String get heritageQuickCover => isVi ? 'Cover bằng AI' : 'Cover with AI';
+  String get heritageDeleteOwnBtn => isVi ? 'Xóa bản đã tải lên' : 'Delete my upload';
+  String get heritageDeleteOwnTitle => isVi ? 'Xóa bản thu này?' : 'Delete this upload?';
+  String get heritageDeleteOwnBody => isVi
+      ? 'Hành động này sẽ xóa vĩnh viễn tệp bạn đã tải lên.'
+      : 'This will permanently delete your uploaded recording.';
+  String get heritageDeleteOwnDone => isVi ? 'Đã xóa bản thu.' : 'Recording deleted.';
+  String get heritageLyricsFileSuffix => isVi ? 'loi_bai_hat' : 'lyrics';
+  String get heritageMetaType => isVi ? 'Loại hình' : 'Type';
+  String get heritageMetaGenre => isVi ? 'Thể loại' : 'Genre';
+  String get heritageMetaMode => isVi ? 'Hơi / Điệu thức' : 'Mode system';
+  String get heritageMetaVerse => isVi ? 'Cấu trúc thể thơ' : 'Verse structure';
+  String get heritageMetaArtist => isVi ? 'Nghệ nhân / Nghệ sĩ' : 'Artist / Artisan';
+  String get heritageMetaComposer => isVi ? 'Tác giả' : 'Composer';
+  String get heritageMetaPerformers => isVi ? 'Người biểu diễn' : 'Performers';
+  String get heritageMetaInstruments => isVi ? 'Nhạc cụ' : 'Instruments';
+  String get heritageMetaRecorded => isVi ? 'Thời gian thu' : 'Recorded';
+  String get heritageMetaLocation => isVi ? 'Địa điểm' : 'Location';
+  String get heritageMetaSource => isVi ? 'Nguồn' : 'Source';
+  String get heritageMetaLicense => isVi ? 'Quyền sử dụng' : 'License';
+  String get heritageMetaTonal => isVi ? 'Âm vực / Giọng' : 'Key / Tonal';
+
+  String get homeHealthChecking => isVi ? 'Đang kiểm tra máy chủ...' : 'Checking server...';
+  String get homeHealthOk => isVi ? 'Máy chủ hoạt động tốt' : 'Server healthy';
+  String get homeHealthWarn => isVi ? 'Máy chủ phản hồi chậm' : 'Server degraded';
+  String get homeHealthDown => isVi ? 'Không kết nối được máy chủ' : 'Server unreachable';
+
+  String get historyKindGenerate => isVi ? 'Sáng tác AI' : 'AI Generate';
+  String get historyKindCover => isVi ? 'Cover AI' : 'AI Cover';
+  String get historyKindCompare => isVi ? 'Đối chiếu' : 'Compare';
+  String get historyKindInstruments => isVi ? 'Nhạc cụ' : 'Instruments';
+  String get historyDeleteEntry => isVi ? 'Xóa mục này' : 'Delete entry';
+
+  String get adminDefaultModelLabel => isVi ? 'GHM V1 Preview' : 'GHM V1 Preview';
+  String get adminCrashUserLabel => isVi ? 'Người dùng' : 'User';
+
+  String get localCreationType => isVi ? 'AI sáng tạo trên máy' : 'On-device AI creation';
+  String get localCreationGenre => isVi ? 'Sáng tạo AI' : 'AI Creation';
+  String localCreationFallbackTitle(String stamp) =>
+      isVi ? 'Bản nhạc AI trên máy ($stamp)' : 'On-device AI track ($stamp)';
+  String get serverResetUrl => isVi ? 'Đặt lại máy chủ mặc định' : 'Reset default server';
 }

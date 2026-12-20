@@ -6,6 +6,7 @@ import '../../models/lesson.dart';
 import '../audio_wav_utils.dart';
 import '../local_ai/local_heritage_presets.dart';
 import '../local_pitch.dart';
+import 'freestyle_scorer.dart';
 
 class _NoteSpan {
   final double start;
@@ -184,39 +185,158 @@ class LocalLessonEngine {
     return AudioWavUtils.synthesizeMelodyWav(times: times, f0: f0, sampleRate: 22050);
   }
 
+  static List<double> _smoothSeries(List<double> values, int window) {
+    if (values.isEmpty || window <= 1) return List<double>.from(values);
+    final half = window ~/ 2;
+    final out = List<double>.filled(values.length, 0.0);
+    final buf = <double>[];
+    for (var i = 0; i < values.length; i++) {
+      buf.clear();
+      for (var k = i - half; k <= i + half; k++) {
+        final idx = k < 0 ? 0 : (k >= values.length ? values.length - 1 : k);
+        buf.add(values[idx]);
+      }
+      buf.sort();
+      out[i] = buf[buf.length ~/ 2];
+    }
+    return out;
+  }
+
+  static double _toCents(double freq) => freq <= 0 ? 0.0 : 1200.0 * math.log(freq / 440.0) / math.ln2;
+
   static List<_NoteSpan> _segmentNotes(List<double> times, List<double> f0) {
-    final spans = <_NoteSpan>[];
-    var i = 0;
-    while (i < times.length && i < f0.length) {
-      if (f0[i] <= 0) {
-        i++;
+    if (times.isEmpty || f0.isEmpty) return const [];
+    final smooth = _smoothSeries(f0, 17);
+    final step = times.length > 1 ? (times[1] - times[0]) : 0.032;
+    final raw = <_NoteSpan>[];
+    var start = -1;
+    var frames = <double>[];
+    double? anchorCents;
+    void flush(int endIdx) {
+      if (frames.isEmpty || endIdx <= start) return;
+      final dur = times[endIdx - 1] + step - times[start];
+      if (dur < 0.119) return;
+      final sorted = List<double>.from(frames)..sort();
+      raw.add(_NoteSpan(
+        start: times[start],
+        end: times[endIdx - 1] + step,
+        medianF0: sorted[sorted.length ~/ 2],
+      ));
+    }
+
+    final limit = math.min(times.length, smooth.length);
+    for (var i = 0; i < limit; i++) {
+      final f = smooth[i];
+      if (f <= 0) {
+        if (start >= 0) {
+          flush(i);
+          start = -1;
+          frames = <double>[];
+          anchorCents = null;
+        }
         continue;
       }
-      var j = i + 1;
-      final freqs = <double>[f0[i]];
-      while (j < times.length && j < f0.length && f0[j] > 0) {
-        final semis = (12.0 * (math.log(f0[j] / freqs.last) / math.ln2)).abs();
-        if (semis > 1.8 && freqs.length >= 3) break;
-        freqs.add(f0[j]);
-        j++;
+      final c = _toCents(f);
+      if (start < 0) {
+        start = i;
+        frames = <double>[f];
+        anchorCents = c;
+      } else if (anchorCents != null && (c - anchorCents).abs() > 100.0) {
+        flush(i);
+        start = i;
+        frames = <double>[f];
+        anchorCents = c;
+      } else {
+        frames.add(f);
+        if (frames.length <= 7) {
+          anchorCents = _toCents(_medianVal(frames));
+        }
       }
-      final dur = times[math.min(j - 1, times.length - 1)] - times[i];
-      if (dur >= 0.12 && freqs.isNotEmpty) {
-        freqs.sort();
-        spans.add(_NoteSpan(
-          start: times[i],
-          end: times[math.min(j - 1, times.length - 1)] + 0.02,
-          medianF0: freqs[freqs.length ~/ 2],
-        ));
-      }
-      i = j;
     }
-    return spans;
+    if (start >= 0) flush(limit);
+    if (raw.length < 2) return raw;
+    final merged = <_NoteSpan>[];
+    for (final nt in raw) {
+      if (merged.isNotEmpty) {
+        final a = merged.last;
+        final gap = nt.start - a.end;
+        final delta = (_toCents(nt.medianF0) - _toCents(a.medianF0)).abs();
+        final durA = a.end - a.start;
+        final durB = nt.end - nt.start;
+        if (gap < 0.09 && delta < 120.0) {
+          final w = math.max(1e-6, durA + durB);
+          merged[merged.length - 1] = _NoteSpan(
+            start: a.start,
+            end: nt.end,
+            medianF0: (a.medianF0 * durA + nt.medianF0 * durB) / w,
+          );
+          continue;
+        }
+        if (durB < 0.08 && gap < 0.09 && delta < 200.0) {
+          merged[merged.length - 1] = _NoteSpan(
+            start: a.start,
+            end: nt.end,
+            medianF0: a.medianF0,
+          );
+          continue;
+        }
+        if (durA < 0.08 && gap < 0.09 && delta < 200.0) {
+          merged[merged.length - 1] = _NoteSpan(
+            start: a.start,
+            end: nt.end,
+            medianF0: nt.medianF0,
+          );
+          continue;
+        }
+      }
+      merged.add(nt);
+    }
+    return merged;
+  }
+
+  static ({bool vibrato, double rate, double mad})? _noteVibratoStats(
+    List<double> times,
+    List<double> f0,
+    double start,
+    double end,
+    double speed,
+  ) {
+    final frames = <double>[];
+    for (var i = 0; i < times.length && i < f0.length; i++) {
+      if (times[i] >= start - 1e-6 && times[i] <= end + 1e-6 && f0[i] > 0) {
+        frames.add(f0[i]);
+      }
+    }
+    if (frames.length < 4) return null;
+    final sp = speed.clamp(0.4, 1.5);
+    final dur = math.max(1e-3, (end - start) / sp);
+    final med = _medianVal(frames);
+    if (med <= 0) return null;
+    final cents = [for (final f in frames) 1200.0 * math.log(f / med) / math.ln2];
+    final mean = cents.reduce((a, b) => a + b) / cents.length;
+    final dev = [for (final c in cents) c - mean];
+    var crossings = 0;
+    for (var i = 0; i < dev.length - 1; i++) {
+      if (dev[i] * dev[i + 1] < 0) crossings++;
+    }
+    final rate = crossings / (2.0 * dur);
+    final ordered = [for (final d in dev) d.abs()]..sort();
+    final extent = ordered[math.min(ordered.length - 1, (ordered.length * 0.9).floor())];
+    final mov = _smoothSeries(cents, 5);
+    var madSum = 0.0;
+    for (var i = 0; i < cents.length; i++) {
+      madSum += (cents[i] - mov[i]).abs();
+    }
+    final mad = madSum / cents.length;
+    final vib = extent >= 20.0 && rate >= 2.5 && rate <= 10.0 && crossings >= 4;
+    return (vibrato: vib, rate: rate, mad: mad);
   }
 
   static double _medianVal(List<double> values) {
+    if (values.isEmpty) return 0.0;
     final s = List<double>.from(values)..sort();
-    return s[s.length ~/ 2];
+    final mid = s.length ~/ 2;
+    return s.length.isOdd ? s[mid] : 0.5 * (s[mid - 1] + s[mid]);
   }
 
   static List<double> _dtwWarpUserToRef(
@@ -374,8 +494,10 @@ class LocalLessonEngine {
     required LessonSection section,
     required Uint8List rawBytes,
     double speed = 1.0,
+    String mode = 'standard',
   }) async {
     final sp = speed.isFinite ? speed.clamp(0.4, 1.5) : 1.0;
+    final isFreestyle = mode.trim().toLowerCase() == 'freestyle';
     final secLimit = (35.0 / sp).ceil().clamp(20, 90);
     final wav = AudioWavUtils.ensureWavBytes(rawBytes);
     final pitch = await LocalPitch.analyzeAsync(wav, secondsLimit: secLimit);
@@ -414,24 +536,49 @@ class LocalLessonEngine {
     }
 
     final refVoiced = refF0.where((f) => f > 0).toList();
-    final refMed = refVoiced.isEmpty ? 261.63 : _medianVal(refVoiced);
-    final userMed = _medianVal([for (final p in userVoiced) p.f0]);
-    final ratio = userMed / refMed;
-    final octaveExp = (math.log(ratio) / math.ln2).round().clamp(-2, 2);
-    final octaveScale = octaveExp == 0 ? 1.0 : math.pow(2.0, -octaveExp).toDouble();
+    final refMedCents = refVoiced.isEmpty
+        ? _toCents(261.63)
+        : _medianVal([for (final f in refVoiced) _toCents(f)]);
+    final userMedCents = _medianVal([for (final p in userVoiced) _toCents(p.f0)]);
+    double keyShiftCents = 0.0;
+    int octaveExp = 0;
+    double octaveScale = 1.0;
+    if (isFreestyle) {
+      keyShiftCents = userMedCents - refMedCents;
+      octaveScale = math.pow(2.0, -keyShiftCents / 1200.0).toDouble();
+      octaveExp = (keyShiftCents / 1200.0).round();
+    } else {
+      var bestK = 0;
+      var bestErr = (refMedCents - userMedCents).abs();
+      for (final k in const [-2, -1, 0, 1, 2]) {
+        final e = (refMedCents - (userMedCents + k * 1200.0)).abs();
+        if (e < bestErr - 1e-6) {
+          bestErr = e;
+          bestK = k;
+        }
+      }
+      octaveExp = bestK;
+      octaveScale = bestK == 0 ? 1.0 : math.pow(2.0, bestK).toDouble();
+    }
 
     final userWarped = _dtwWarpUserToRef(refTimes, refF0, userPts, octaveScale);
 
     final refNotes = _segmentNotes(refTimes, refF0);
     final notes = <PracticeNote>[];
     final absErrors = <double>[];
-    final stdVals = <double>[];
+    final madVals = <double>[];
+    final vibRates = <double>[];
+    var vibCount = 0;
     final onsetDiffs = <double>[];
     final counts = <String, int>{'ok': 0, 'minor': 0, 'off': 0, 'unclear': 0};
     var matched = 0;
     var missing = 0;
+    final refAnchorCents = <double>[];
+    final takeAnchorCents = <double?>[];
+    final shiftOffsetCents = isFreestyle ? -keyShiftCents : (octaveExp * 1200.0);
 
     for (final rn in refNotes) {
+      refAnchorCents.add(_toCents(rn.medianF0));
       final win = <double>[];
       double? firstHitT;
       for (var i = 0; i < refTimes.length; i++) {
@@ -444,6 +591,7 @@ class LocalLessonEngine {
         }
       }
       if (win.isEmpty) {
+        takeAnchorCents.add(null);
         missing++;
         counts['unclear'] = (counts['unclear'] ?? 0) + 1;
         notes.add(PracticeNote(
@@ -459,28 +607,32 @@ class LocalLessonEngine {
         continue;
       }
       matched++;
+      final rawUserMed = _medianVal(win);
+      takeAnchorCents.add(_toCents(rawUserMed));
       final errList = [
-        for (final f in win) 1200.0 * (math.log((f * octaveScale) / rn.medianF0) / math.ln2),
+        for (final f in win) (_toCents(f) - _toCents(rn.medianF0)) + shiftOffsetCents,
       ];
       final medErr = _medianVal(errList);
       final absE = medErr.abs();
       absErrors.add(absE);
 
-      final meanErr = errList.reduce((a, b) => a + b) / errList.length;
-      var varSum = 0.0;
-      for (final e in errList) {
-        varSum += (e - meanErr) * (e - meanErr);
+      final vStats = _noteVibratoStats(refTimes, userWarped, rn.start, rn.end, sp);
+      if (vStats != null) {
+        madVals.add(vStats.mad * (vStats.vibrato ? 0.4 : 1.0));
+        if (vStats.vibrato) {
+          vibCount++;
+          vibRates.add(vStats.rate);
+        }
       }
-      stdVals.add(math.sqrt(varSum / errList.length));
 
       final onsetMs = ((firstHitT ?? rn.start) - rn.start) * 1000.0;
       onsetDiffs.add(onsetMs.abs());
 
-      final octDiff = octaveExp != 0;
+      final octDiff = !isFreestyle && octaveExp != 0;
       String vCode;
       String verdict;
       final hints = <String>[];
-      if (absE <= 30.0) {
+      if (absE <= 35.0) {
         vCode = 'ok';
         verdict = 'Chuẩn';
       } else if (absE <= 65.0) {
@@ -493,8 +645,9 @@ class LocalLessonEngine {
         hints.add(medErr > 0 ? 'pitch_high' : 'pitch_low');
       }
       if (octDiff) hints.add('octave_diff');
-      if (onsetMs > 180.0) hints.add('onset_late');
-      if (onsetMs < -180.0) hints.add('onset_early');
+      if (onsetMs > 120.0) hints.add('onset_late');
+      if (onsetMs < -120.0) hints.add('onset_early');
+      if (vStats != null && vStats.vibrato && absE <= 65.0) hints.add('vibrato_good');
       counts[vCode] = (counts[vCode] ?? 0) + 1;
       notes.add(PracticeNote(
         start: rn.start,
@@ -507,8 +660,16 @@ class LocalLessonEngine {
         onsetErrMs: double.parse(onsetMs.toStringAsFixed(0)),
         refStart: rn.start,
         refEnd: rn.end,
+        vibrato: vStats?.vibrato ?? false,
       ));
     }
+
+    final qualityIssues = <String>[];
+    if (pitch.quality.clipRatio > 0.025) qualityIssues.add('clipped');
+    if (pitch.quality.rmsDb < -38.0) qualityIssues.add('too_quiet');
+    if (pitch.quality.voicedRatio < 0.15) qualityIssues.add('low_voiced_ratio');
+    if (pitch.quality.meanClarity < 0.28) qualityIssues.add('low_clarity');
+    var qualityStatus = qualityIssues.isEmpty ? 'ok' : 'retry_recording';
 
     final meanAbsCents = absErrors.isEmpty
         ? 120.0
@@ -516,16 +677,32 @@ class LocalLessonEngine {
     final meanOnsetMs = onsetDiffs.isEmpty
         ? 250.0
         : onsetDiffs.reduce((a, b) => a + b) / onsetDiffs.length;
-    final meanStd = stdVals.isEmpty
-        ? 45.0
-        : stdVals.reduce((a, b) => a + b) / stdVals.length;
-    final coverage = refNotes.isEmpty ? 1.0 : matched / refNotes.length;
+    final meanMad = madVals.isEmpty
+        ? 0.0
+        : madVals.reduce((a, b) => a + b) / madVals.length;
+    final denom = math.max(1, refNotes.length);
+    final pitchScore = (100.0 - meanAbsCents * 0.75).clamp(0.0, 100.0);
+    final rhythmScore = ((100.0 - meanOnsetMs / 8.0) - 50.0 * (missing / denom)).clamp(0.0, 100.0);
+    final stabilityScore = (100.0 - meanMad).clamp(0.0, 100.0);
+    final ornament = refNotes.isEmpty ? 0.0 : (100.0 * vibCount / refNotes.length);
+    final vibRate = vibRates.isEmpty ? 0.0 : vibRates.reduce((a, b) => a + b) / vibRates.length;
+    final ornamentBonus = math.min(5.0, ornament * 0.1);
+    double totalScore = (0.50 * pitchScore + 0.30 * rhythmScore + 0.20 * stabilityScore - 25.0 * (missing / denom) + ornamentBonus).clamp(0.0, 100.0);
 
-    final pitchScore = (100.0 - meanAbsCents * 0.95).clamp(0.0, 100.0);
-    final rhythmScore = (100.0 - meanOnsetMs * 0.14).clamp(0.0, 100.0);
-    final stabilityScore = (100.0 - meanStd * 0.85).clamp(0.0, 100.0);
-    final rawScore = 0.55 * pitchScore + 0.25 * rhythmScore + 0.20 * stabilityScore;
-    final totalScore = (rawScore * (0.4 + 0.6 * coverage)).clamp(0.0, 100.0);
+    double? freestyleScore;
+    if (isFreestyle && refAnchorCents.isNotEmpty) {
+      final fs = scoreFreestyleAnchors(refAnchorCents, takeAnchorCents);
+      freestyleScore = fs.score;
+      if (fs.keyShiftCents != null) {
+        keyShiftCents = fs.keyShiftCents!;
+      }
+      if (fs.qualityStatus != 'ok' && qualityStatus == 'ok') {
+        qualityStatus = fs.qualityStatus;
+      }
+      if (freestyleScore != null) {
+        totalScore = freestyleScore;
+      }
+    }
 
     final lines = section.lyrics
         .split('\n')
@@ -583,7 +760,7 @@ class LocalLessonEngine {
               final wAbs = wMed.abs();
               wErr = double.parse(wMed.toStringAsFixed(1));
               wOct = octaveExp != 0;
-              if (wAbs <= 30.0) {
+              if (wAbs <= 35.0) {
                 wCode = 'ok';
                 wVerdict = 'Chuẩn';
               } else if (wAbs <= 65.0) {
@@ -633,6 +810,8 @@ class LocalLessonEngine {
         meanAbsCents: double.parse(meanAbsCents.toStringAsFixed(1)),
         rhythmScore: double.parse(rhythmScore.toStringAsFixed(1)),
         stabilityScore: double.parse(stabilityScore.toStringAsFixed(1)),
+        ornament: double.parse(ornament.toStringAsFixed(1)),
+        vibratoRate: double.parse(vibRate.toStringAsFixed(2)),
         octaveShift: octaveScale,
         matchedNotes: matched,
         unmatchedNotes: 0,
@@ -640,6 +819,12 @@ class LocalLessonEngine {
         referenceQuality: refVoiced.length >= 6 ? 'good' : 'fair',
         verdictCounts: counts,
         summaryCodes: summaryCodes,
+        mode: isFreestyle ? 'freestyle' : 'standard',
+        keyShiftCents: double.parse(keyShiftCents.toStringAsFixed(1)),
+        freestyleScore: freestyleScore,
+        qualityStatus: qualityStatus,
+        qualityIssues: qualityIssues,
+        scoringVersion: 'dsp_v2',
       ),
       refTimes: refTimes,
       refF0: refF0,

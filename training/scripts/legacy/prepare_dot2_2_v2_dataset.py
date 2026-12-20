@@ -1,12 +1,13 @@
 import os
+from pathlib import Path
 import glob
 import json
 import numpy as np
 import soundfile as sf
 import librosa
 
-src_dir = "/Users/songthani/Downloads/GHM1/all_nn"
-dst_dir = "/Users/songthani/hueheritagemusic/datasets/dot2_v2/dot2.2/nha_nhac"
+src_dir = Path.home() / "Downloads" / "GHM1" / "all_nn"
+dst_dir = Path(__file__).resolve().parents[3] / "datasets" / "dot2_v2" / "dot2.2" / "nha_nhac"
 os.makedirs(dst_dir, exist_ok=True)
 
 selected_tracks = [

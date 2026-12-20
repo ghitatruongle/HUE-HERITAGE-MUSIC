@@ -44,6 +44,8 @@ import '../../widgets/hue_icons.dart';
 import '../../widgets/youtube_embed_player.dart';
 
 class CreationScreen extends StatefulWidget {
+  static final ValueNotifier<String?> pendingTuneId = ValueNotifier<String?>(null);
+
   final int initialTabIndex;
 
   const CreationScreen({super.key, this.initialTabIndex = 0});
@@ -75,7 +77,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   bool _showMasterPlayer = false;
 
   final TextEditingController _customLyricsCtrl = TextEditingController();
-  final TextEditingController _coverStyleCtrl = TextEditingController();
+  final TextEditingController _fileCoverStyleCtrl = TextEditingController();
+  final TextEditingController _heritageCoverStyleCtrl = TextEditingController();
   final TextEditingController _coverLyricsCtrl = TextEditingController();
   String _vocalTab2 = 'Nữ';
   String _tempoTab2 = 'Vừa';
@@ -88,6 +91,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
   String _moodTab1 = 'Trữ tình';
   int _durationTab1 = 60;
   double _strengthTab1 = 0.8;
+  String _styleMode = 'hue';
+  String _vocalLanguage = 'vi';
 
   bool _coverUseFile = false;
   bool _tuneSourceCached = false;
@@ -142,7 +147,24 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       vsync: this,
       initialIndex: widget.initialTabIndex.clamp(0, 1),
     );
+    CreationScreen.pendingTuneId.addListener(_consumePendingTune);
     _loadInitialData();
+  }
+
+  void _consumePendingTune() {
+    final targetId = CreationScreen.pendingTuneId.value;
+    if (targetId == null || targetId.isEmpty || !mounted) return;
+    final match = _resolveTuneById(targetId);
+    if (match == null) return;
+    CreationScreen.pendingTuneId.value = null;
+    setState(() {
+      _selectedTune = match;
+      _coverUseFile = false;
+    });
+    if (_tabController.index != 1) {
+      _tabController.animateTo(1);
+    }
+    unawaited(_refreshTuneSourceCache());
   }
 
   HeritageItem? _resolveTuneById(String heritageId) {
@@ -388,6 +410,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   @override
   void dispose() {
+    CreationScreen.pendingTuneId.removeListener(_consumePendingTune);
     for (var i = 0; i < 2; i++) {
       _cancelTabWatcher(i);
     }
@@ -397,7 +420,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     unawaited(_ownedLocalBackend?.dispose());
     _tabController.dispose();
     _customLyricsCtrl.dispose();
-    _coverStyleCtrl.dispose();
+    _fileCoverStyleCtrl.dispose();
+    _heritageCoverStyleCtrl.dispose();
     _coverLyricsCtrl.dispose();
     super.dispose();
   }
@@ -411,6 +435,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           return strings.coverNoHeritageAudioFallback;
         case 'cover_file_unreadable':
           return strings.coverFileUnreadable;
+        case 'insufficient_disk_space':
+          return strings.taskNotice('insufficient_disk_space');
       }
     }
     return ApiClient.describe(e);
@@ -456,11 +482,15 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         return;
       }
       final durOptions = _durationOptions(localAi);
-      final effectiveDur = durOptions.contains('$_durationTab1')
+      final rawDur = durOptions.contains('$_durationTab1')
           ? _durationTab1
           : int.parse(durOptions.last);
-      final customStyle = _coverStyleCtrl.text.trim();
-      final customLyrics = _coverLyricsCtrl.text.trim();
+      final customStyle = _coverUseFile
+          ? _fileCoverStyleCtrl.text.trim()
+          : _heritageCoverStyleCtrl.text.trim();
+      final customLyrics = _coverUseFile ? _coverLyricsCtrl.text.trim() : '';
+      final isCoverCall = _coverUseFile || customStyle.isNotEmpty;
+      final effectiveDur = (isCoverCall && rawDur > 78) ? 78 : rawDur;
       final sourceLabel = _coverUseFile
           ? (_localCoverAudioName.isNotEmpty ? _localCoverAudioName : 'Audio')
           : (_selectedTune?.title ?? '');
@@ -480,18 +510,22 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           lora: _selectedLora,
           strength: _strengthTab1,
           duration: effectiveDur,
+          styleMode: _styleMode,
+          vocalLanguage: _vocalLanguage,
         );
       } else if (customStyle.isNotEmpty) {
         task = await backend.coverHeritage(
           heritageId: _selectedTune!.id,
           style: customStyle,
-          lyrics: customLyrics,
+          lyrics: '',
           vocal: _vocalTab1,
           tempo: _tempoTab1,
           mood: _moodTab1,
           lora: _selectedLora,
           strength: _strengthTab1,
           duration: effectiveDur,
+          styleMode: _styleMode,
+          vocalLanguage: _vocalLanguage,
         );
       } else {
         task = await backend.singOriginal(
@@ -501,6 +535,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           lora: _selectedLora,
           strength: _strengthTab1,
           duration: effectiveDur,
+          styleMode: _styleMode,
+          vocalLanguage: _vocalLanguage,
         );
       }
 
@@ -579,9 +615,12 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         return;
       }
       final durOptions = _durationOptions(localAi);
-      final effectiveDur = durOptions.contains('$_durationTab2')
+      final rawDur = durOptions.contains('$_durationTab2')
           ? _durationTab2
           : int.parse(durOptions.last);
+      final hasTab2Cover = isLocal &&
+          (_tab2CoverAudioPath.isNotEmpty || _tab2CoverAudioBytes != null);
+      final effectiveDur = (hasTab2Cover && rawDur > 78) ? 78 : rawDur;
       final task = await backend.singNewLyrics(
         heritageId: _selectedTune!.id,
         newLyrics: lyrics,
@@ -591,6 +630,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         lora: _selectedLora,
         strength: _strengthTab2,
         duration: effectiveDur,
+        styleMode: _styleMode,
+        vocalLanguage: _vocalLanguage,
       );
 
       final entryKind = task.kind.isNotEmpty ? task.kind : 'sing_new_lyrics';
@@ -891,13 +932,18 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     final isAdmin = _isAdminViewer(context);
     final localAi = LocalAiController.maybeOf(context);
     final strings = context.watch<LocaleProvider>().strings;
-    if (features != null && !features.creationEnabled && !isAdmin) {
+    final serverUnderMaintenance = features != null && !features.creationEnabled && !isAdmin;
+    final canBypassViaLocal = localAi != null && localAi.canUseLocalAi;
+    if (serverUnderMaintenance &&
+        !(canBypassViaLocal && localAi.mode == MusicBackendKind.localOnDevice)) {
       return Scaffold(
         body: SafeArea(
           bottom: false,
           child: Column(
             children: [
               _buildHeaderBanner(context),
+              if (canBypassViaLocal)
+                _buildLocalModeBar(context, localAi, strings),
               Expanded(
                 child: MaintenanceBanner(
                   featureName: strings.featCreationTitle,
@@ -963,21 +1009,18 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   bool _isAllowedCoverExtension(String nameOrPath, {required bool isLocal}) {
     final low = nameOrPath.toLowerCase();
-    if (low.endsWith('.wav') || low.endsWith('.mp3')) {
+    if (low.endsWith('.wav') ||
+        low.endsWith('.mp3') ||
+        low.endsWith('.m4a') ||
+        low.endsWith('.flac') ||
+        low.endsWith('.ogg')) {
       return true;
     }
-    if (!isLocal) {
-      return low.endsWith('.m4a') || low.endsWith('.flac') || low.endsWith('.ogg');
-    }
-    final isApple = !kIsWeb &&
+    if (isLocal &&
+        !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.iOS ||
-            defaultTargetPlatform == TargetPlatform.macOS);
-    if (isApple) {
-      return low.endsWith('.m4a') ||
-          low.endsWith('.aac') ||
-          low.endsWith('.caf') ||
-          low.endsWith('.aiff') ||
-          low.endsWith('.flac');
+            defaultTargetPlatform == TargetPlatform.macOS)) {
+      return low.endsWith('.aac') || low.endsWith('.caf') || low.endsWith('.aiff');
     }
     return false;
   }
@@ -989,11 +1032,9 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     final isApple = !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.iOS ||
             defaultTargetPlatform == TargetPlatform.macOS);
-    final allowed = !isLocal
-        ? const ['wav', 'mp3', 'm4a', 'flac', 'ogg']
-        : (isApple
-            ? const ['wav', 'mp3', 'm4a', 'aac', 'caf', 'aiff', 'flac']
-            : const ['wav', 'mp3']);
+    final allowed = (isLocal && isApple)
+        ? const ['wav', 'mp3', 'm4a', 'aac', 'caf', 'aiff', 'flac', 'ogg']
+        : const ['wav', 'mp3', 'm4a', 'flac', 'ogg'];
     try {
       final picked = await FilePicker.platform.pickFiles(
         type: FileType.custom,
@@ -1416,7 +1457,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(
-                controller: _coverStyleCtrl,
+                controller: _fileCoverStyleCtrl,
                 decoration: InputDecoration(
                   labelText: strings.coverStyleLabel,
                   hintText: strings.coverStyleHint,
@@ -1469,6 +1510,13 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
                 const SizedBox(height: AppSpacing.sm),
                 _buildLocalSpeedSelector(localAi),
               ],
+              const SizedBox(height: AppSpacing.sm),
+              _buildStyleAndLanguageControls(strings),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                strings.coverDurationCapHint,
+                style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+              ),
               if (!isLocal) ...[
                 const SizedBox(height: AppSpacing.sm),
                 Row(
@@ -1567,7 +1615,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             label: strings.wizardBack,
             variant: HueButtonVariant.ghost,
             size: HueButtonSize.small,
-            icon: HueIcons.arrowForwardIos,
+            icon: HueIcons.arrowBack,
             onPressed: () => setState(() => _wizardStep = (_wizardStep - 1).clamp(0, 2)),
           ),
         if (_wizardStep < 2)
@@ -1631,18 +1679,17 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             ],
             onChanged: (id) {
               if (id == null) return;
-              _cancelTabWatcher(0);
-              _cancelTabWatcher(1);
               setState(() {
                 _selectedTune = _tunes.firstWhere((t) => t.id == id);
                 _showMasterPlayer = false;
                 _tuneSourceCached = false;
-                _tabTasks[0] = null;
-                _tabTasks[1] = null;
-                _tabPolling[0] = false;
-                _tabPolling[1] = false;
-                _tabErrors[0] = null;
-                _tabErrors[1] = null;
+                for (var i = 0; i < 2; i++) {
+                  if (!_tabPolling[i]) {
+                    _cancelTabWatcher(i);
+                    _tabTasks[i] = null;
+                    _tabErrors[i] = null;
+                  }
+                }
               });
               unawaited(_refreshTuneSourceCache());
             },
@@ -1910,6 +1957,40 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     );
   }
 
+  Widget _buildStyleAndLanguageControls(dynamic strings) {
+    return Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.sm,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          strings.creationStyleModeLabel,
+          style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+        ),
+        ChoiceChip(
+          label: Text(strings.creationStyleHue, style: const TextStyle(fontSize: AppFontSize.xs)),
+          selected: _styleMode == 'hue',
+          onSelected: (_) => setState(() => _styleMode = 'hue'),
+        ),
+        ChoiceChip(
+          label: Text(strings.creationStyleNeutral, style: const TextStyle(fontSize: AppFontSize.xs)),
+          selected: _styleMode == 'neutral',
+          onSelected: (_) => setState(() => _styleMode = 'neutral'),
+        ),
+        SizedBox(
+          width: 150,
+          child: _dropdownField(
+            strings.creationVocalLanguageLabel,
+            _vocalLanguage,
+            const ['vi', 'en', 'auto'],
+            (v) => setState(() => _vocalLanguage = v),
+            display: strings.vocalLanguageLabel,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLocalSpeedSelector(LocalAiController localAi) {
     final strings = context.watch<LocaleProvider>().strings;
     return Wrap(
@@ -2021,6 +2102,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             const SizedBox(height: AppSpacing.sm),
             _buildLocalSpeedSelector(localAi),
           ],
+          const SizedBox(height: AppSpacing.sm),
+          _buildStyleAndLanguageControls(strings),
           if (isLocal && !kIsWeb && _selectedTune != null) ...[
             const SizedBox(height: AppSpacing.sm),
             Wrap(
@@ -2051,13 +2134,20 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           ],
           const SizedBox(height: AppSpacing.sm),
           TextField(
-            controller: _coverStyleCtrl,
+            controller: _heritageCoverStyleCtrl,
             decoration: InputDecoration(
               labelText: strings.coverStyleLabel,
               hintText: strings.coverStyleHint,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
             ),
           ),
+          if (_heritageCoverStyleCtrl.text.trim().isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              strings.coverDurationCapHint,
+              style: TextStyle(fontSize: AppFontSize.xs, color: _onSurfaceVariant),
+            ),
+          ],
           const SizedBox(height: 12),
           CommonButton(
             label: strings.creationRunOriginalBtn,
@@ -2306,6 +2396,11 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
               child: _buildLocalSpeedSelector(localAi),
             ),
           ],
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _buildStyleAndLanguageControls(strings),
+          ),
           if (!isLocal) ...[
             const SizedBox(height: 10),
             Row(

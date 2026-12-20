@@ -2,21 +2,20 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'media_visibility.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-
-import '../core/youtube_source.dart';
-import '../services/video_resume.dart';
-import 'youtube_thumbnail.dart';
 
 import '../core/theme/app_theme.dart';
+import '../core/youtube_source.dart';
+import '../services/audio_focus_coordinator.dart';
 import '../services/locale_provider.dart';
+import '../services/video_resume.dart';
 import 'hue_icons.dart';
-import 'youtube_embed_stub.dart'
-    if (dart.library.js_interop) 'youtube_embed_web.dart';
+import 'media_visibility.dart';
+import 'youtube_embed_stub.dart' if (dart.library.js_interop) 'youtube_embed_web.dart';
+import 'youtube_thumbnail.dart';
 
 class YoutubeEmbedPlayer extends StatelessWidget {
   final double? startSeconds;
@@ -53,6 +52,8 @@ class YoutubeEmbedPlayer extends StatelessWidget {
     final opened = await openExternalYoutubeUrl(url);
     if (!context.mounted) return;
     if (!opened) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(strings.youtubeCopiedNotice)),
       );
@@ -80,8 +81,9 @@ class YoutubeEmbedPlayer extends StatelessWidget {
       children: [
         if (vid.isNotEmpty)
           _VideoSurface(
-            key: ValueKey((vid, startSeconds, endSeconds, playbackRate)),
+            key: ValueKey((vid, startSeconds, endSeconds)),
             id: vid,
+            title: title,
             playRequest: playRequest,
             startSeconds: startSeconds,
             endSeconds: endSeconds,
@@ -112,22 +114,29 @@ class YoutubeEmbedPlayer extends StatelessWidget {
 }
 
 class _VideoSurface extends StatefulWidget {
-  const _VideoSurface({super.key, required this.id, required this.playRequest, required this.startSeconds,
-    required this.endSeconds, required this.playbackRate});
+  const _VideoSurface({
+    super.key,
+    required this.id,
+    required this.title,
+    required this.playRequest,
+    required this.startSeconds,
+    required this.endSeconds,
+    required this.playbackRate,
+  });
 
   final double? startSeconds;
   final double? endSeconds;
   final double playbackRate;
-
   final int playRequest;
-
   final String id;
+  final String title;
 
   @override
   State<_VideoSurface> createState() => _VideoSurfaceState();
 }
 
-class _VideoSurfaceState extends State<_VideoSurface> {
+class _VideoSurfaceState extends State<_VideoSurface> with WidgetsBindingObserver {
+  late final String _focusId = 'yt_${identityHashCode(this)}';
   YoutubePlayerController? _controller;
   StreamSubscription<YoutubeVideoState>? _position;
   StreamSubscription<YoutubePlayerValue>? _events;
@@ -140,13 +149,46 @@ class _VideoSurfaceState extends State<_VideoSurface> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _handleRequest();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      unawaited(_controller?.pauseVideo());
+      unawaited(_closeWindow?.call());
+      _closeWindow = null;
+    }
   }
 
   @override
   void didUpdateWidget(_VideoSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.playRequest != widget.playRequest) _handleRequest();
+    if (oldWidget.playbackRate != widget.playbackRate && _controller != null) {
+      unawaited(_controller!.setPlaybackRate(widget.playbackRate));
+    }
+  }
+
+  void _claimFocus() {
+    AudioFocusCoordinator.instance.claimFocus(
+      AudioFocusSession(
+        id: _focusId,
+        title: widget.title.isNotEmpty ? widget.title : 'YouTube',
+        subtitle: _channel.isNotEmpty ? 'YouTube · $_channel' : 'YouTube',
+        isPlaying: true,
+        onPause: () {
+          unawaited(_controller?.pauseVideo());
+          unawaited(_closeWindow?.call());
+          _closeWindow = null;
+        },
+        onResume: () {
+          unawaited(_controller?.playVideo());
+        },
+        onStop: _release,
+      ),
+    );
   }
 
   void _handleRequest() {
@@ -154,6 +196,7 @@ class _VideoSurfaceState extends State<_VideoSurface> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_visible || widget.playRequest == 0) return;
       if (_controller != null && !_failed) {
+        _claimFocus();
         unawaited(_controller!.playVideo());
       } else {
         _release();
@@ -182,6 +225,7 @@ class _VideoSurfaceState extends State<_VideoSurface> {
       _failed = false;
     });
     try {
+      _claimFocus();
       if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.windows || defaultTargetPlatform == TargetPlatform.linux)) {
         await _closeWindow?.call();
         final time = widget.startSeconds == null ? '' : '&t=${widget.startSeconds!.floor()}s';
@@ -214,6 +258,11 @@ class _VideoSurfaceState extends State<_VideoSurface> {
       _events = controller.stream.listen((value) {
         if (!mounted || controller != _controller) return;
         if (!_visible && value.playerState == PlayerState.playing) unawaited(controller.pauseVideo());
+        if (value.playerState == PlayerState.playing) {
+          _claimFocus();
+        } else if (value.playerState == PlayerState.paused || value.playerState == PlayerState.ended) {
+          AudioFocusCoordinator.instance.updatePlayback(_focusId, isPlaying: false);
+        }
         if (widget.startSeconds == null && value.playerState == PlayerState.ended) VideoResume.finish(widget.id);
         if (!rateSet && widget.playbackRate != 1 && value.playerState == PlayerState.playing) {
           rateSet = true;
@@ -227,7 +276,10 @@ class _VideoSurfaceState extends State<_VideoSurface> {
         }
       });
       _position = controller.videoStateStream.listen((state) {
-        if (widget.startSeconds == null && _visible && controller.value.playerState == PlayerState.playing && controller.value.metaData.videoId == widget.id) {
+        if (widget.startSeconds == null &&
+            _visible &&
+            controller.value.playerState == PlayerState.playing &&
+            controller.value.metaData.videoId == widget.id) {
           VideoResume.update(widget.id, state.position.inSeconds);
         }
       });
@@ -239,6 +291,7 @@ class _VideoSurfaceState extends State<_VideoSurface> {
   }
 
   void _release() {
+    AudioFocusCoordinator.instance.release(_focusId);
     unawaited(_events?.cancel());
     unawaited(_position?.cancel());
     unawaited(_controller?.close());
@@ -249,6 +302,7 @@ class _VideoSurfaceState extends State<_VideoSurface> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _release();
     super.dispose();
   }
@@ -261,13 +315,15 @@ class _VideoSurfaceState extends State<_VideoSurface> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (controller != null)
-          LayoutBuilder(builder: (context, bounds) => YoutubePlayer(
-            controller: controller,
-            thumbnailFormat: ThumbnailFormat.jpeg,
-            autoFullScreen: false,
-            keepAlive: true,
-            aspectRatio: (bounds.maxWidth / 200).clamp(1.0, 16 / 9),
-          ))
+          LayoutBuilder(
+            builder: (context, bounds) => YoutubePlayer(
+              controller: controller,
+              thumbnailFormat: ThumbnailFormat.jpeg,
+              autoFullScreen: false,
+              keepAlive: true,
+              aspectRatio: (bounds.maxWidth / 200).clamp(1.0, 16 / 9),
+            ),
+          )
         else
           InkWell(
             onTap: _busy ? null : _start,
@@ -279,10 +335,17 @@ class _VideoSurfaceState extends State<_VideoSurface> {
                   child: YoutubeThumbnail(youtubeId: widget.id, width: double.infinity, height: double.infinity),
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _start,
-                  icon: const HueIcon(HueIcons.playArrow, decorative: true),
-                  label: Text(widget.startSeconds == null && VideoResume.position(widget.id) > 0 ? strings.resumeVideo : strings.viewVideo),
+                ValueListenableBuilder<String?>(
+                  valueListenable: VideoResume.latest,
+                  builder: (context, _, __) => FilledButton.icon(
+                    onPressed: _busy ? null : _start,
+                    icon: const HueIcon(HueIcons.playArrow, decorative: true),
+                    label: Text(
+                      widget.startSeconds == null && VideoResume.position(widget.id) > 0
+                          ? strings.resumeVideo
+                          : strings.viewVideo,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -294,10 +357,13 @@ class _VideoSurfaceState extends State<_VideoSurface> {
           ),
         if (_failed) ...[
           Text(strings.videoUnavailable),
-          TextButton(onPressed: () {
-            _release();
-            unawaited(_start());
-          }, child: Text(strings.learnRetry)),
+          TextButton(
+            onPressed: () {
+              _release();
+              unawaited(_start());
+            },
+            child: Text(strings.learnRetry),
+          ),
         ],
       ],
     );

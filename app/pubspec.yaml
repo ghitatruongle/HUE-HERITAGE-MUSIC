@@ -1,13 +1,15 @@
 name: hue_heritage_music
 description: HUE HERITAGE MUSIC - AI bảo tồn di sản âm nhạc Huế (Flutter client).
 publish_to: "none"
-version: 0.0.7+17
+version: 0.0.8+18
 
 environment:
   sdk: ">=3.6.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   dio: ^5.7.0
   just_audio: ^0.9.46
@@ -62,7 +64,7 @@ flutter_native_splash:
 flutter:
   uses-material-design: true
   assets:
-    - assets/images/
+    - assets/images/app_logo.png
     - GHITA_API.example.json
   fonts:
     - family: PlayfairDisplay

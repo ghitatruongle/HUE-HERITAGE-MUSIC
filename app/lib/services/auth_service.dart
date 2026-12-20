@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
 
@@ -8,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/localization/app_strings.dart';
+import 'locale_provider.dart';
 
 class AuthService extends ChangeNotifier {
   static const String _tokenKey = 'hue_auth_token';
@@ -185,8 +187,14 @@ class AuthService extends ChangeNotifier {
         _currentToken = _token;
         notifyListeners();
         try {
+          if (seq != _stateSeq) {
+            return;
+          }
           if (fresh.isNotEmpty) {
             await _storage.write(key: _tokenKey, value: fresh);
+          }
+          if (seq != _stateSeq) {
+            return;
           }
           await _storage.write(key: _userKey, value: _username ?? '');
           await _storage.write(key: _emailKey, value: _email ?? '');
@@ -255,10 +263,12 @@ class AuthService extends ChangeNotifier {
     return paths;
   }
 
-  void continueAsGuest({String? displayName}) {
+  void continueAsGuest({String? displayName, String? languageCode}) {
     _stateSeq++;
+    _sessionRevision++;
     _token = null;
-    _username = displayName ?? const AppStrings('vi').authGuestUsername;
+    final lang = languageCode ?? LocaleProvider.currentLanguageCode;
+    _username = displayName ?? AppStrings(lang).authGuestUsername;
     _email = null;
     _role = 'user';
     _avatar = '';
@@ -269,6 +279,18 @@ class AuthService extends ChangeNotifier {
     _storageQuotaBytes = null;
     _currentToken = null;
     notifyListeners();
+    unawaited(_wipePersistedAuth());
+  }
+
+  Future<void> _wipePersistedAuth() async {
+    try {
+      await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _userKey);
+      await _storage.delete(key: _emailKey);
+      await _storage.delete(key: _roleKey);
+      await _storage.delete(key: _avatarKey);
+      await _storage.delete(key: _mcpKey);
+    } catch (_) {}
   }
 
   Future<void> save({

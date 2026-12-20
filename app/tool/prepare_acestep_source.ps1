@@ -39,6 +39,11 @@ if (-not (Test-Path (Join-Path $TargetDir ".git"))) {
 
 & git -C $TargetDir config core.autocrlf false
 & git -C $TargetDir config core.eol lf
+& git -C $TargetDir cat-file -e "$UpstreamSha`^{commit}" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  & git -C $TargetDir fetch --all --tags
+  if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+}
 & git -C $TargetDir checkout -f $UpstreamSha
 if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
 & git -C $TargetDir reset --hard $UpstreamSha

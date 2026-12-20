@@ -9,11 +9,14 @@ TARGET_RMS_DB = -20.0
 PEAK_CEILING = 0.891
 TARGET_SR = 44100
 
+SOURCE_DIR = Path.home() / "Downloads" / "GHM1" / "all_ins"
+OUTPUT_DIR = Path(__file__).resolve().parents[3] / "datasets" / "dot2_v2" / "dot2.1"
+
 TRACKS = [
     {
         "id": "inst_001",
         "title": "Kim Tiền (Độc tấu Đàn Nguyệt)",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Kim Tiền (Đàn Nguyệt Nhã Nhạc).wav",
+        "source": SOURCE_DIR / "Kim Tiền (Đàn Nguyệt Nhã Nhạc).wav",
         "caption": "Solo Dan Nguyet moon lute piece Kim Tien, traditional Hue court music, Bac mode, rhythmic acoustic plucking, bright and elegant traditional melody, authentic Vietnamese heritage.",
         "bpm": 85,
         "keyscale": "Bac mode (Hue pentatonic)",
@@ -22,7 +25,7 @@ TRACKS = [
     {
         "id": "inst_002",
         "title": "Long Hổ (Độc tấu Đàn Nguyệt)",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Long Hổ (Đàn Nguyệt Nhã Nhạc).wav",
+        "source": SOURCE_DIR / "Long Hổ (Đàn Nguyệt Nhã Nhạc).wav",
         "caption": "Solo Dan Nguyet moon lute piece Long Ho, traditional Hue court music, vigorous and spirited acoustic plucking style, Bac mode pentatonic scale, authentic Vietnamese heritage.",
         "bpm": 90,
         "keyscale": "Bac mode (Hue pentatonic)",
@@ -31,7 +34,7 @@ TRACKS = [
     {
         "id": "inst_003",
         "title": "Lưu Thủy (Độc tấu Đàn Nguyệt)",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Lưu Thủy (Đàn Nguyệt Nhã Nhạc).wav",
+        "source": SOURCE_DIR / "Lưu Thủy (Đàn Nguyệt Nhã Nhạc).wav",
         "caption": "Solo Dan Nguyet moon lute piece Luu Thuy (Flowing Water), traditional Hue court music, flowing ornamental bends and tremolo techniques, elegant mood, authentic Vietnamese heritage.",
         "bpm": 78,
         "keyscale": "Bac mode (Hue pentatonic)",
@@ -40,7 +43,7 @@ TRACKS = [
     {
         "id": "inst_004",
         "title": "Xuân Phong (Độc tấu Đàn Nguyệt)",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Xuân Phong (Đàn Nguyệt Nhã Nhạc).wav",
+        "source": SOURCE_DIR / "Xuân Phong (Đàn Nguyệt Nhã Nhạc).wav",
         "caption": "Solo Dan Nguyet moon lute piece Xuan Phong (Spring Breeze), traditional Hue court music, lyrical and uplifting melody, crisp acoustic plucking, authentic Vietnamese heritage.",
         "bpm": 82,
         "keyscale": "Bac mode (Hue pentatonic)",
@@ -49,7 +52,7 @@ TRACKS = [
     {
         "id": "inst_005",
         "title": "Đăng Đàn Cung (Độc tấu Đàn Nguyệt)",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Đăng Đàn Cung (Đàn Nguyệt Nhã Nhạc).wav",
+        "source": SOURCE_DIR / "Đăng Đàn Cung (Đàn Nguyệt Nhã Nhạc).wav",
         "caption": "Solo Dan Nguyet moon lute piece Dang Dan Cung (Royal Hymn), solemn and dignified imperial Hue court melody, resonant ornamentation and deliberate phrasing, authentic Vietnamese heritage.",
         "bpm": 65,
         "keyscale": "Bac mode (Hue pentatonic)",
@@ -58,7 +61,7 @@ TRACKS = [
     {
         "id": "inst_006",
         "title": "Kèn Bóp Nhã Nhạc Cung Đình",
-        "source": "/Users/songthani/Downloads/GHM1/all_ins/Kèn Bóp.wav",
+        "source": SOURCE_DIR / "Kèn Bóp.wav",
         "caption": "Solo Ken Bop double-reed shawm melody, traditional Hue royal court music, melodic ornamentation, expressive sustained tones, solemn courtly atmosphere, authentic Vietnamese heritage.",
         "bpm": 80,
         "keyscale": "Hue court ceremonial mode",
@@ -115,5 +118,5 @@ def process_dataset(dest_dir, include_ken=True):
     print(f"Processed {len(metadata_entries)} tracks into {dest_dir}")
 
 if __name__ == "__main__":
-    process_dataset("/Users/songthani/hueheritagemusic/datasets/dot2_v2/dot2.1/instruments", include_ken=True)
-    process_dataset("/Users/songthani/hueheritagemusic/datasets/dot2_v2/dot2.1/instruments_pure_dan_nguyet", include_ken=False)
+    process_dataset(OUTPUT_DIR / "instruments", include_ken=True)
+    process_dataset(OUTPUT_DIR / "instruments_pure_dan_nguyet", include_ken=False)

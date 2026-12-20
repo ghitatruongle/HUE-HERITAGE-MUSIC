@@ -20,6 +20,10 @@ class LocalAiController extends ChangeNotifier {
   final LocalModelManager _manager;
   final Future<HardwareProbeResult> Function() _probeFn;
   final Future<bool> Function() _engineCheckFn;
+  final Future<double?> Function()? _freeDiskGbFn;
+  final Future<bool> Function() _releaseCacheFn;
+  final bool _hasCustomProbeFn;
+  final bool _hasExplicitInitialManifest;
 
   MusicBackendKind _mode = MusicBackendKind.remoteServer;
   String _selectedBundleId = 'candidate_1_quality_first';
@@ -45,9 +49,15 @@ class LocalAiController extends ChangeNotifier {
     Future<HardwareProbeResult> Function()? probeFn,
     Future<bool> Function()? engineCheckFn,
     LocalModelManifest? initialManifest,
+    Future<double?> Function()? freeDiskGbFn,
+    Future<bool> Function()? releaseCacheFn,
   })  : _manager = manager ?? LocalModelManager(),
         _probeFn = probeFn ?? HardwareProbeService.probe,
+        _hasCustomProbeFn = probeFn != null,
         _engineCheckFn = engineCheckFn ?? LocalAiNativeChannel.instance.isEngineAvailable,
+        _freeDiskGbFn = freeDiskGbFn,
+        _releaseCacheFn = releaseCacheFn ?? LocalAiNativeChannel.instance.releaseCache,
+        _hasExplicitInitialManifest = initialManifest != null,
         _manifest = initialManifest ?? LocalModelManifest.embeddedFallback();
 
   static LocalAiController? maybeOf(BuildContext context, {bool listen = true}) {
@@ -71,6 +81,7 @@ class LocalAiController extends ChangeNotifier {
   bool get refreshingManifest => _refreshingManifest;
   String? get lastError => _lastError;
   int get totalDiskUsedBytes => _totalDiskUsedBytes;
+  List<String> get availableModelIds => _manifest.availableModelIds;
 
   LocalBundleSpec? get selectedBundle => _manifest.bundleById(_selectedBundleId);
   LocalBundleStatus? get selectedBundleStatus => _bundleStatuses[_selectedBundleId];
@@ -99,6 +110,12 @@ class LocalAiController extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    if (!kIsWeb && !_hasExplicitInitialManifest) {
+      final cached = await _manager.loadCachedManifest();
+      if (cached != null) {
+        _manifest = cached;
+      }
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedMode = prefs.getString(_prefModeKey) ?? '';
@@ -195,11 +212,50 @@ class LocalAiController extends ChangeNotifier {
     }
   }
 
+  Future<void> refreshFamilyManifest(String manifestUrl) async {
+    if (_refreshingManifest) return;
+    _refreshingManifest = true;
+    _lastError = null;
+    _safeNotify();
+    try {
+      final sub = await _manager.refreshManifest(manifestUrl: manifestUrl, throwOnError: true);
+      _manifest = _manifest.mergeWith(sub);
+      await _manager.saveCachedManifest(_manifest);
+      await inspectDiskState();
+    } catch (e) {
+      _lastError = e.toString();
+    } finally {
+      _refreshingManifest = false;
+      _safeNotify();
+    }
+  }
+
+  Future<double?> measureFreeDiskGb() async {
+    try {
+      if (_freeDiskGbFn != null) {
+        final v = await _freeDiskGbFn();
+        if (v != null && v > 0) return v;
+      } else if (_hasCustomProbeFn) {
+        final res = await _probeFn();
+        if (res.freeDiskGb > 0) return res.freeDiskGb;
+      } else {
+        final v = await HardwareProbeService.probeFreeDiskGb();
+        if (v != null && v > 0) return v;
+      }
+    } catch (_) {}
+    final cached = _probeResult?.freeDiskGb;
+    return (cached != null && cached > 0) ? cached : null;
+  }
+
   Future<void> setMode(MusicBackendKind nextMode) async {
     if (nextMode == MusicBackendKind.localOnDevice && !canUseLocalAi) return;
     if (_mode == nextMode) return;
+    final wasLocal = _mode == MusicBackendKind.localOnDevice;
     _mode = nextMode;
     _safeNotify();
+    if (wasLocal && nextMode == MusicBackendKind.remoteServer && !kIsWeb) {
+      unawaited(_releaseCacheFn());
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
@@ -222,10 +278,14 @@ class LocalAiController extends ChangeNotifier {
 
   Future<void> selectBundle(String bundleId) async {
     if (_manifest.bundleById(bundleId) == null) return;
+    final changed = bundleId != _selectedBundleId;
     _selectedBundleId = bundleId;
     _bundleExplicit = true;
     _lastError = null;
     _safeNotify();
+    if (changed && !kIsWeb) {
+      unawaited(_releaseCacheFn());
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefBundleKey, bundleId);
@@ -239,23 +299,31 @@ class LocalAiController extends ChangeNotifier {
       _safeNotify();
       return;
     }
-    if (_probeResult != null && _probeResult!.freeDiskGb > 0) {
+    final bundle = _manifest.bundleById(bundleId);
+    if (bundle == null) {
+      _lastError = 'Unknown bundle: $bundleId';
+      _safeNotify();
+      return;
+    }
+    final liveFreeGb = await measureFreeDiskGb();
+    if (liveFreeGb != null && liveFreeGb > 0) {
       final remaining = await _manager.remainingDownloadBytes(_manifest, bundleId);
       final requiredBytes = remaining + 512 * 1024 * 1024;
-      final freeBytes = (_probeResult!.freeDiskGb * 1024 * 1024 * 1024).round();
+      final freeBytes = (liveFreeGb * 1024 * 1024 * 1024).round();
       if (remaining > 0 && freeBytes < requiredBytes) {
         _lastError = 'insufficient_disk_space';
         _safeNotify();
         return;
       }
     }
+    final fileCount = _manifest.artifactsForBundle(bundle).length;
     _downloading = true;
     _lastError = null;
     _activeDownload = LocalDownloadProgress(
       bundleId: bundleId,
       currentFileName: '',
       fileIndex: 0,
-      fileCount: 3,
+      fileCount: fileCount > 0 ? fileCount : 1,
       bytesReceived: 0,
       bytesTotal: 1,
     );
@@ -268,8 +336,10 @@ class LocalAiController extends ChangeNotifier {
   }
 
   Future<void> _runDownloadWork(String bundleId) async {
-    await LocalAiNativeChannel.instance.setIdleTimerDisabled(true);
+    var idleAcquired = false;
     try {
+      await LocalAiNativeChannel.instance.setIdleTimerDisabled(true);
+      idleAcquired = true;
       await _manager.downloadBundle(
         _manifest,
         bundleId,
@@ -290,7 +360,9 @@ class LocalAiController extends ChangeNotifier {
       _lastError = e.toString();
       await inspectDiskState();
     } finally {
-      await LocalAiNativeChannel.instance.setIdleTimerDisabled(false);
+      if (idleAcquired) {
+        await LocalAiNativeChannel.instance.setIdleTimerDisabled(false);
+      }
       _downloading = false;
       _activeDownload = null;
       _cancelToken = null;
@@ -307,6 +379,9 @@ class LocalAiController extends ChangeNotifier {
     if (_downloading && _activeDownload?.bundleId == bundleId) {
       cancelDownload();
       await _activeDownloadFuture?.catchError((_) {});
+    }
+    if (bundleId == _selectedBundleId && !kIsWeb) {
+      unawaited(_releaseCacheFn());
     }
     try {
       await _manager.deleteBundle(_manifest, bundleId);

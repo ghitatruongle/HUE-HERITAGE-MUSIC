@@ -338,6 +338,12 @@ class PracticeMetrics {
   final bool truncated;
   final double? uploadedSeconds;
   final double? analyzedSeconds;
+  final String mode;
+  final double keyShiftCents;
+  final double? freestyleScore;
+  final String qualityStatus;
+  final List<String> qualityIssues;
+  final String scoringVersion;
 
   PracticeMetrics({
     required this.score,
@@ -359,6 +365,12 @@ class PracticeMetrics {
     this.truncated = false,
     this.uploadedSeconds,
     this.analyzedSeconds,
+    this.mode = 'standard',
+    this.keyShiftCents = 0.0,
+    this.freestyleScore,
+    this.qualityStatus = 'ok',
+    this.qualityIssues = const [],
+    this.scoringVersion = 'dsp_v2',
   });
 }
 
@@ -591,6 +603,12 @@ class PracticeResult {
         truncated: m is Map && m['truncated'] == true,
         uploadedSeconds: m is Map && m['uploaded_seconds'] != null ? double.tryParse(m['uploaded_seconds'].toString()) : null,
         analyzedSeconds: m is Map && m['analyzed_seconds'] != null ? double.tryParse(m['analyzed_seconds'].toString()) : null,
+        mode: m is Map ? (m['mode']?.toString() ?? 'standard') : 'standard',
+        keyShiftCents: m is Map ? (double.tryParse(m['key_shift_cents']?.toString() ?? '0') ?? 0.0) : 0.0,
+        freestyleScore: m is Map && m['freestyle_score'] != null ? double.tryParse(m['freestyle_score'].toString()) : null,
+        qualityStatus: m is Map ? (m['quality_status']?.toString() ?? 'ok') : 'ok',
+        qualityIssues: m is Map ? PracticeResult._codeList(m['quality_issues']) : const [],
+        scoringVersion: m is Map ? (m['scoring_version']?.toString() ?? 'dsp_v2') : 'dsp_v2',
       ),
       refTimes: times,
       refF0: ref,

@@ -1,9 +1,13 @@
+import logging
 import re
 import threading
 import time
 from typing import Optional, Tuple
 
 from ..config import settings
+
+logger = logging.getLogger(__name__)
+_warned_missing_dns = False
 
 try:
     import dns.exception
@@ -61,17 +65,21 @@ TYPO_DOMAINS = frozenset({
     "gmail.cmo",
     "gmail.comm",
     "gmail.vn",
+    "gmail.com.vn",
+    "gamil.com.vn",
     "yaho.com",
     "yahho.com",
     "yahoo.con",
     "yahoo.cm",
     "hotmial.com",
     "hotmal.com",
+    "hotmai.com",
     "hotamil.com",
     "hotmail.con",
     "outlok.com",
     "outllok.com",
     "outlook.con",
+    "outlook.cm",
     "iclod.com",
     "icoud.com",
     "icloud.con",
@@ -564,7 +572,11 @@ def _matches_domain_set(domain: str, domain_set: frozenset[str]) -> bool:
 
 
 def _query_mx_records(domain: str, timeout: float) -> str:
+    global _warned_missing_dns
     if dns is None:
+        if not _warned_missing_dns:
+            logger.warning("dnspython not installed; skipping MX lookup")
+            _warned_missing_dns = True
         return "ok"
 
     def _run(nameservers: Optional[list[str]], budget: float) -> str:
@@ -612,15 +624,17 @@ def _check_domain_mx(domain: str, timeout: float) -> str:
     status = _query_mx_records(domain, timeout)
     if status in ("ok", "no_mx"):
         ttl = _DNS_POS_TTL if status == "ok" else _DNS_NEG_TTL
-        with _dns_cache_lock:
+    else:
+        ttl = max(1.0, float(getattr(settings, "email_dns_error_cache_ttl", 20.0)))
+    with _dns_cache_lock:
+        if len(_dns_cache) >= _DNS_CACHE_MAX:
+            expired = [k for k, (_, exp) in _dns_cache.items() if exp <= now]
+            for k in expired:
+                _dns_cache.pop(k, None)
             if len(_dns_cache) >= _DNS_CACHE_MAX:
-                expired = [k for k, (_, exp) in _dns_cache.items() if exp <= now]
-                for k in expired:
+                for k in list(_dns_cache.keys())[: _DNS_CACHE_MAX // 4]:
                     _dns_cache.pop(k, None)
-                if len(_dns_cache) >= _DNS_CACHE_MAX:
-                    for k in list(_dns_cache.keys())[: _DNS_CACHE_MAX // 4]:
-                        _dns_cache.pop(k, None)
-            _dns_cache[domain] = (status, now + ttl)
+        _dns_cache[domain] = (status, now + ttl)
     return status
 
 
@@ -684,6 +698,9 @@ def validate_real_email(
         if mx_status == "no_mx":
             raise EmailValidationError("email domain cannot receive mail")
         if mx_status != "ok":
-            raise EmailValidationError("email domain verification failed")
+            if bool(getattr(settings, "email_dns_fail_open", False)):
+                logger.warning("email MX lookup transient failure for %s; fail-open allowed", domain)
+            else:
+                raise EmailValidationError("email domain verification failed")
 
     return normalized

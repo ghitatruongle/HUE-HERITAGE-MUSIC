@@ -266,6 +266,40 @@ class HardwareProbeService {
     );
   }
 
+  static Future<double?> probeFreeDiskGb() async {
+    try {
+      if (Platform.isIOS || Platform.isAndroid) {
+        final native = await LocalAiNativeChannel.instance.probeHardware();
+        final v = native?['freeDiskGb'];
+        final d = v is num ? v.toDouble() : double.tryParse('$v');
+        if (d != null && d > 0) return d;
+        return null;
+      }
+      if (Platform.isMacOS || Platform.isLinux) {
+        final d = await _dfFreeDiskGb(await _probeDir());
+        return d > 0 ? d : null;
+      }
+      if (Platform.isWindows) {
+        final native = await LocalAiNativeChannel.instance.probeHardware();
+        final v = native?['freeDiskGb'];
+        final d = v is num ? v.toDouble() : double.tryParse('$v');
+        if (d != null && d > 0) return d;
+        final targetPath = await _probeDir();
+        final driveLetter = targetPath.length >= 2 && targetPath[1] == ':' ? targetPath[0] : 'C';
+        final out = await _runCmd('powershell', [
+          '-NoProfile',
+          '-Command',
+          r"$drv = Get-PSDrive -Name '" + driveLetter + r"' -ErrorAction SilentlyContinue; if ($drv) { [double]$drv.Free }",
+        ]);
+        final freeBytes = double.tryParse(out.trim());
+        if (freeBytes != null && freeBytes > 0) {
+          return freeBytes / (1024 * 1024 * 1024);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static Future<HardwareProbeResult> probe() async {
     if (Platform.isIOS || Platform.isAndroid) {
       final native = await LocalAiNativeChannel.instance.probeHardware();

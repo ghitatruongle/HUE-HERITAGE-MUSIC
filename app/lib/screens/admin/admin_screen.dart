@@ -229,8 +229,12 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
     }
   }
 
-  void _reload() {
-    setState(() => _future = _load());
+  Future<void> _reload() async {
+    final next = _load();
+    setState(() => _future = next);
+    try {
+      await next;
+    } catch (_) {}
   }
 
   @override
@@ -607,6 +611,7 @@ class _CreateUserCardState extends State<_CreateUserCard> {
   }
 
   bool _validEmail(String email) {
+    if (email.contains('..') || email.contains('.@') || email.contains('@.')) return false;
     return RegExp(r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$').hasMatch(email);
   }
 
@@ -649,9 +654,9 @@ class _CreateUserCardState extends State<_CreateUserCard> {
     } on AdminReauthCancelled {
       if (!mounted) return;
       setState(() => _message = strings.adminReauthCancelled);
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
-      setState(() => _message = strings.adminCreateUserFail);
+      setState(() => _message = '${strings.adminCreateUserFail}: ${ApiClient.describe(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1253,7 +1258,7 @@ class _StorageTabState extends State<_StorageTab> with AutomaticKeepAliveClientM
         ? '${entry.filename} · ${formatBytes(entry.size)}'
             '${entry.derivedBytes > 0 ? ' + ${formatBytes(entry.derivedBytes)}' : ''}'
         : [
-            if (entry.type.isNotEmpty) entry.type else 'GHM V1 Preview',
+            if (entry.type.isNotEmpty) entry.type else strings.adminDefaultModelLabel,
             entry.hasYoutube ? entry.youtubeUrl : strings.youtubeWaitingBadge,
           ].join(' · ');
 
@@ -2065,12 +2070,12 @@ class _CrashTabState extends State<_CrashTab> {
           width: 480,
           child: SingleChildScrollView(
             child: SelectableText(
-              '${entry.createdAt}\n${entry.platform} · ${entry.appVersion}\nuser: ${entry.userId.isEmpty ? '-' : entry.userId}\n\n$detail',
+              '${entry.createdAt}\n${entry.platform} · ${entry.appVersion}\n${strings.adminCrashUserLabel}: ${entry.userId.isEmpty ? '-' : entry.userId}\n\n$detail',
             ),
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(strings.adminReauthConfirm)),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(strings.closeBtn)),
         ],
       ),
     );

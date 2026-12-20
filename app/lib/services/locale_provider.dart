@@ -7,6 +7,7 @@ import '../core/localization/app_strings.dart';
 
 class LocaleProvider extends ChangeNotifier {
   static const String _prefKey = 'selected_language';
+  static String currentLanguageCode = 'vi';
 
   String _languageCode = 'vi';
 
@@ -30,6 +31,7 @@ class LocaleProvider extends ChangeNotifier {
     } catch (_) {
       _languageCode = 'vi';
     }
+    currentLanguageCode = _languageCode;
     notifyListeners();
   }
 
@@ -41,6 +43,7 @@ class LocaleProvider extends ChangeNotifier {
       return;
     }
     _languageCode = languageCode;
+    currentLanguageCode = languageCode;
     notifyListeners();
     unawaited(_save(languageCode));
   }

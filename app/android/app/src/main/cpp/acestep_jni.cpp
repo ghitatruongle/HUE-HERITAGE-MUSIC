@@ -2,10 +2,13 @@
 
 #include "acestep_bridge.h"
 
+#include <atomic>
 #include <cstring>
 #include <string>
 
 namespace {
+
+static std::atomic<bool> g_jni_cancelled{ false };
 
 struct JniAttachGuard {
     JavaVM * jvm        = nullptr;
@@ -188,6 +191,9 @@ static void jni_progress_trampoline(const char * phase, double progress, const c
 }
 
 static bool jni_cancel_trampoline(void * user_data) {
+    if (g_jni_cancelled.load(std::memory_order_acquire)) {
+        return true;
+    }
     auto * ctx = static_cast<JniRunCallbackCtx *>(user_data);
     if (!ctx || !ctx->jvm || !ctx->cb_global || !ctx->should_cancel) {
         return false;
@@ -285,13 +291,26 @@ Java_com_ghita_hueheritagemusic_AceStepNativeBridge_nativeRunGeneration(JNIEnv *
     }
 
     jclass    map_cls  = env->FindClass("java/util/Map");
+    if (!map_cls) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return 1;
+    }
     jmethodID map_get  = env->GetMethodID(map_cls, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
     jclass    str_cls  = env->FindClass("java/lang/String");
     jclass    num_cls  = env->FindClass("java/lang/Number");
-    jmethodID dbl_val  = env->GetMethodID(num_cls, "doubleValue", "()D");
-    jmethodID lng_val  = env->GetMethodID(num_cls, "longValue", "()J");
+    jmethodID dbl_val  = num_cls ? env->GetMethodID(num_cls, "doubleValue", "()D") : nullptr;
+    jmethodID lng_val  = num_cls ? env->GetMethodID(num_cls, "longValue", "()J") : nullptr;
     jclass    bool_cls = env->FindClass("java/lang/Boolean");
-    jmethodID bool_val = env->GetMethodID(bool_cls, "booleanValue", "()Z");
+    jmethodID bool_val = bool_cls ? env->GetMethodID(bool_cls, "booleanValue", "()Z") : nullptr;
+    if (!map_get || !str_cls || !num_cls || !dbl_val || !lng_val || !bool_cls || !bool_val) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (bool_cls) env->DeleteLocalRef(bool_cls);
+        if (num_cls) env->DeleteLocalRef(num_cls);
+        if (str_cls) env->DeleteLocalRef(str_cls);
+        env->DeleteLocalRef(map_cls);
+        return 1;
+    }
+    g_jni_cancelled.store(false, std::memory_order_release);
 
     std::string bdir            = jni_to_std_string(env, backendDir);
     std::string dit_path        = jni_map_get_string(env, configMap, map_get, str_cls, "ditPath");
@@ -323,6 +342,10 @@ Java_com_ghita_hueheritagemusic_AceStepNativeBridge_nativeRunGeneration(JNIEnv *
     int32_t     stream_group    = static_cast<int32_t>(jni_map_get_long(env, configMap, map_get, num_cls, lng_val, "streamGroupSize", 1));
     double      cfg_end_ratio   = jni_map_get_double(env, configMap, map_get, num_cls, dbl_val, "cfgEndRatio", 1.0);
     bool        keep_warm       = jni_map_get_bool(env, configMap, map_get, bool_cls, bool_val, "keepWarm", false);
+    int32_t     bpm             = static_cast<int32_t>(jni_map_get_long(env, configMap, map_get, num_cls, lng_val, "bpm", 0));
+    std::string keyscale        = jni_map_get_string(env, configMap, map_get, str_cls, "keyscale");
+    std::string timesignature   = jni_map_get_string(env, configMap, map_get, str_cls, "timesignature");
+    bool        allow_cpu_fb    = jni_map_get_bool(env, configMap, map_get, bool_cls, bool_val, "allowCpuFallback", true);
 
     env->DeleteLocalRef(bool_cls);
     env->DeleteLocalRef(num_cls);
@@ -385,15 +408,20 @@ Java_com_ghita_hueheritagemusic_AceStepNativeBridge_nativeRunGeneration(JNIEnv *
     req.stream_group_size    = stream_group;
     req.cfg_end_ratio        = cfg_end_ratio;
     req.keep_warm            = keep_warm;
+    req.bpm                  = bpm;
+    req.keyscale             = keyscale.empty() ? nullptr : keyscale.c_str();
+    req.timesignature        = timesignature.empty() ? nullptr : timesignature.c_str();
+    req.allow_cpu_fallback   = allow_cpu_fb;
 
     char err_buf[512] = { 0 };
     int  rc           = acestep_local_run(
         &req,
         cb_ctx.on_progress ? jni_progress_trampoline : nullptr,
-        cb_ctx.should_cancel ? jni_cancel_trampoline : nullptr,
+        jni_cancel_trampoline,
         &cb_ctx,
         err_buf,
         static_cast<int>(sizeof(err_buf)));
+    g_jni_cancelled.store(false, std::memory_order_release);
 
     if (rc != 0 && cb_ctx.cb_global && cb_ctx.on_error && err_buf[0] != '\0') {
         jstring jerr = env->NewStringUTF(err_buf);
@@ -411,6 +439,13 @@ Java_com_ghita_hueheritagemusic_AceStepNativeBridge_nativeRunGeneration(JNIEnv *
     }
 
     return static_cast<jint>(rc);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ghita_hueheritagemusic_AceStepNativeBridge_nativeCancelGeneration(JNIEnv * env, jobject thiz) {
+    (void) env;
+    (void) thiz;
+    g_jni_cancelled.store(true, std::memory_order_release);
 }
 
 extern "C" JNIEXPORT void JNICALL

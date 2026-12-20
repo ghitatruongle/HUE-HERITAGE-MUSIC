@@ -54,7 +54,9 @@ class _CoverStubAdapter implements HttpClientAdapter {
   final List<RequestOptions> requests = [];
   final bool failOffline;
 
-  _CoverStubAdapter({this.failOffline = false});
+  final bool emptyCatalog;
+
+  _CoverStubAdapter({this.failOffline = false, this.emptyCatalog = false});
 
   @override
   Future<ResponseBody> fetch(
@@ -70,7 +72,7 @@ class _CoverStubAdapter implements HttpClientAdapter {
       );
     }
     final p = options.uri.path;
-    if (p.contains('/api/lessons/scales')) {
+    if (p.contains('/api/lessons/scales') || (p == '/api/lessons' && emptyCatalog)) {
       return ResponseBody.fromString('[]', 200, headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
     }
     if (p.contains('/api/admin/learning/stats')) {
@@ -418,51 +420,53 @@ void main() {
     expect(progress.first.score, 88.5);
   });
 
-  testWidgets('LessonPracticeView seamlessly switches to offline built-in lessons and scales without network', (tester) async {
-    const s = AppStrings('vi');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel('dev.fluttercommunity.plus/connectivity'),
-      (call) async => <String>['none'],
-    );
-    final server = ServerConfig();
-    server.api.dio.httpClientAdapter = _CoverStubAdapter(failOffline: true);
+  for (final offline in [true, false]) {
+    testWidgets('LessonPracticeView offers built-in lessons with ${offline ? "no network" : "an empty catalog"}', (tester) async {
+      const s = AppStrings('vi');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('dev.fluttercommunity.plus/connectivity'),
+        (call) async => <String>[offline ? 'none' : 'wifi'],
+      );
+      final server = ServerConfig();
+      server.api.dio.httpClientAdapter = _CoverStubAdapter(failOffline: offline, emptyCatalog: !offline);
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ServerConfig>.value(value: server),
-          ChangeNotifierProvider<ThemeProvider>.value(value: ThemeProvider()),
-          ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
-          ChangeNotifierProvider<HistoryService>.value(value: HistoryService()),
-          ChangeNotifierProvider<AuthService>.value(value: AuthService()),
-          ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.lightTheme,
-          home: const Scaffold(body: LessonPracticeView()),
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<ServerConfig>.value(value: server),
+            ChangeNotifierProvider<ThemeProvider>.value(value: ThemeProvider()),
+            ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
+            ChangeNotifierProvider<HistoryService>.value(value: HistoryService()),
+            ChangeNotifierProvider<AuthService>.value(value: AuthService()),
+            ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const Scaffold(body: LessonPracticeView()),
+          ),
         ),
-      ),
-    );
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 300));
-    }
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
-    for (var i = 0; i < 4; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
-    expect(find.text(s.practiceOfflineModeBadge), findsOneWidget);
-    expect(find.text(s.practiceOfflineScaleNotice), findsOneWidget);
-    await tester.tap(find.byType(DropdownButtonFormField<Lesson>));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Cổ Bản'), findsWidgets);
-    await tester.tap(find.text('Cổ Bản').last);
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(find.text('Cổ Bản'), findsWidgets);
-    expect(tester.takeException(), isNull);
-  });
+      expect(find.text(s.practiceOfflineModeBadge), findsOneWidget);
+      expect(find.text(s.practiceOfflineScaleNotice), findsOneWidget);
+      await tester.tap(find.byType(DropdownButtonFormField<Lesson>));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Cổ Bản'), findsWidgets);
+      await tester.tap(find.text('Cổ Bản').last);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('Cổ Bản'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   test('RemoteServerMusicBackend.coverAudio posts multipart file to /api/music/cover-upload', () async {
     final adapter = _CoverStubAdapter();

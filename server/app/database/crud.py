@@ -21,7 +21,7 @@ METADATA_FIELDS = [
 SEARCH_FIELDS = [
     "title", "type", "genre", "artist", "composer", "performers", "artisans",
     "collector", "recorded_time", "location", "instruments", "description",
-    "mode_system", "verse_structure",
+    "mode_system", "verse_structure", "lyrics", "lyrics_with_ornaments", "notes", "tonal",
 ]
 
 
@@ -57,39 +57,111 @@ def can_view_item(item, viewer) -> bool:
     return (getattr(item, "visibility", None) or "public") == "public"
 
 
-def _search_filter(q: str):
+def _escape_like(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _fold_text(value: str) -> str:
+    import unicodedata
+
+    s = (value or "").replace("đ", "d").replace("Đ", "d").lower()
+    return "".join(ch for ch in unicodedata.normalize("NFD", s) if unicodedata.category(ch) != "Mn")
+
+
+def _search_filter(q: str, use_vi_fold: bool = True):
     if not q:
         return None
-    like = "%" + q + "%"
-    return or_(*[getattr(HeritageItem, f).like(like) for f in SEARCH_FIELDS])
+    if use_vi_fold:
+        like = "%" + _escape_like(_fold_text(q)) + "%"
+        return or_(*[func.vi_fold(getattr(HeritageItem, f)).like(like, escape="\\") for f in SEARCH_FIELDS])
+    like = "%" + _escape_like(q) + "%"
+    return or_(*[getattr(HeritageItem, f).like(like, escape="\\") for f in SEARCH_FIELDS])
+
+
+def _category_filter(category: str, use_vi_fold: bool = True):
+    cat = (category or "").strip().lower()
+    if not cat or cat == "all":
+        return None
+    combined_expr = (
+        func.vi_fold(func.coalesce(HeritageItem.type, "") + " " + func.coalesce(HeritageItem.genre, ""))
+        if use_vi_fold
+        else func.lower(func.coalesce(HeritageItem.type, "") + " " + func.coalesce(HeritageItem.genre, ""))
+    )
+    is_nha_nhac = or_(
+        combined_expr.like("%nha nhac%"),
+        combined_expr.like("%cung dinh%"),
+    )
+    is_khi_nhac = or_(
+        HeritageItem.is_instrumental.is_(True),
+        combined_expr.like("%doc tau%"),
+        combined_expr.like("%hoa tau%"),
+        combined_expr.like("%khi nhac%"),
+        combined_expr.like("%nhac cu%"),
+    )
+    if cat == "nhanhac":
+        return is_nha_nhac
+    if cat == "khinhac":
+        return (~is_nha_nhac) & is_khi_nhac
+    if cat == "cahue":
+        return (~is_nha_nhac) & (~is_khi_nhac)
+    return None
+
+
+def _is_sqlite(db: Session) -> bool:
+    try:
+        return db.get_bind().dialect.name == "sqlite"
+    except Exception:
+        return True
 
 
 def _clamp_offset(offset: int) -> int:
     return max(0, min(int(offset), 10**9))
 
 
-def list_items(db: Session, q: str = "", limit: int = 50, offset: int = 0, viewer=None, include_private: bool = False):
+def list_items(
+    db: Session,
+    q: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    viewer=None,
+    include_private: bool = False,
+    category: str = "",
+    sort: str = "newest",
+):
+    use_fold = _is_sqlite(db)
     query = db.query(HeritageItem)
     vf = None if include_private else _visibility_filter(viewer)
     if vf is not None:
         query = query.filter(vf)
-    sf = _search_filter(q)
+    cf = _category_filter(category, use_vi_fold=use_fold)
+    if cf is not None:
+        query = query.filter(cf)
+    sf = _search_filter(q, use_vi_fold=use_fold)
     if sf is not None:
         query = query.filter(sf)
+    order_col = (
+        func.vi_fold(HeritageItem.title).asc()
+        if (sort == "title" and use_fold)
+        else (HeritageItem.title.asc() if sort == "title" else HeritageItem.created_at.desc())
+    )
     return (
-        query.order_by(HeritageItem.created_at.desc())
+        query.order_by(order_col)
         .offset(_clamp_offset(offset))
         .limit(max(1, int(limit)))
         .all()
     )
 
 
-def count_items(db: Session, q: str = "", viewer=None, include_private: bool = False) -> int:
+def count_items(db: Session, q: str = "", viewer=None, include_private: bool = False, category: str = "") -> int:
+    use_fold = _is_sqlite(db)
     query = db.query(HeritageItem)
     vf = None if include_private else _visibility_filter(viewer)
     if vf is not None:
         query = query.filter(vf)
-    sf = _search_filter(q)
+    cf = _category_filter(category, use_vi_fold=use_fold)
+    if cf is not None:
+        query = query.filter(cf)
+    sf = _search_filter(q, use_vi_fold=use_fold)
     if sf is not None:
         query = query.filter(sf)
     return query.count()
@@ -143,7 +215,20 @@ def has_audio(db: Session, item_id: str, kind: str, path: str):
 
 
 def get_user(db: Session, username: str):
-    return db.query(User).filter(User.username == username).first()
+    val = (username or "").strip()
+    if not val:
+        return None
+    exact = db.query(User).filter(User.username == val).first()
+    if exact is not None:
+        return exact
+    return db.query(User).filter(func.lower(User.username) == val.lower()).first()
+
+
+def get_user_ci(db: Session, username: str):
+    val = (username or "").strip().lower()
+    if not val:
+        return None
+    return db.query(User).filter(func.lower(User.username) == val).first()
 
 
 def get_user_by_email(db: Session, email: str):
@@ -201,16 +286,37 @@ def bump_token_epoch(db: Session, user_id: str) -> int:
 
 
 def delete_user_everything(db: Session, user_id: str):
-    """Xóa tài khoản + gỡ user_id khỏi task (dữ liệu di sản dùng chung giữ nguyên)."""
+    from pathlib import Path
+    from ..config import settings
     from ..database.models import Task
+
     user = db.get(User, user_id)
     if not user:
         return False
+    avatar_name = (getattr(user, "avatar", "") or "").strip()
+    sessions = db.query(PracticeSession).filter(PracticeSession.user_id == user_id).all()
+    midi_names = [s.user_midi for s in sessions if getattr(s, "user_midi", "")]
     db.query(Task).filter(Task.user_id == user_id).update({Task.user_id: f"deleted:{user_id}"[:64]})
     db.query(PracticeSession).filter(PracticeSession.user_id == user_id).delete()
     db.query(ArtifactAccess).filter(ArtifactAccess.user_id == user_id).delete()
+    db.query(ArtifactOwner).filter(ArtifactOwner.user_id == user_id).delete()
     db.delete(user)
     db.commit()
+    storage_root = Path(settings.storage_dir)
+    if avatar_name:
+        try:
+            av_path = storage_root / "avatars" / Path(avatar_name).name
+            if av_path.is_file():
+                av_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    for mn in midi_names:
+        try:
+            mp = storage_root / "heritage" / "midi" / Path(mn).name
+            if mp.is_file():
+                mp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return True
 
 
@@ -342,6 +448,7 @@ def delete_heritage_item(db: Session, item_id: str):
     item = db.get(HeritageItem, item_id)
     if not item:
         return None
+    db.query(AudioFile).filter(AudioFile.item_id == item.id).delete()
     db.delete(item)
     db.commit()
     return item
@@ -472,10 +579,46 @@ def update_task(db: Session, task_id: str, status: Optional[str] = None, result:
     if error is not None:
         task.error = error
     if finished:
-        task.finished_at = datetime.now()
+        task.finished_at = _utc_now()
     db.commit()
     db.refresh(task)
     return task
+
+
+def set_task_saved(db: Session, task_id: str, saved: bool, title: Optional[str] = None):
+    task = db.get(Task, task_id)
+    if not task:
+        return None
+    task.saved = 1 if saved else 0
+    if title is not None:
+        task.saved_title = _utf8_safe(title).strip()[:256]
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+def saved_task_ids(db: Session) -> set[str]:
+    rows = db.query(Task.id).filter(Task.saved == 1).all()
+    return {str(r[0]) for r in rows if r and r[0]}
+
+
+def list_generated_tasks(db: Session, user_id: Optional[str], saved_only: bool = False, limit: int = 100):
+    kinds = ("generate", "cover", "sing_original", "sing_new_lyrics")
+    query = db.query(Task).filter(Task.kind.in_(kinds))
+    if user_id is not None:
+        query = query.filter(Task.user_id == user_id)
+    if saved_only:
+        query = query.filter(Task.saved == 1)
+    return query.order_by(Task.created_at.desc()).limit(max(1, min(int(limit), 500))).all()
+
+
+def delete_task_row(db: Session, task_id: str) -> bool:
+    task = db.get(Task, task_id)
+    if not task:
+        return False
+    db.delete(task)
+    db.commit()
+    return True
 
 
 def get_task(db: Session, task_id: str):
@@ -501,7 +644,7 @@ def fail_stale_running_tasks(db: Session, reason: str = "interrupted by server r
     for task in stale:
         task.status = "error"
         task.error = reason
-        task.finished_at = datetime.now()
+        task.finished_at = _utc_now()
     db.commit()
     return len(stale)
 
@@ -511,8 +654,8 @@ def prune_old_tasks(db: Session, days: int = 30) -> int:
         return 0
     from datetime import timedelta
 
-    cutoff = datetime.now() - timedelta(days=int(days))
-    query = db.query(Task).filter(Task.finished_at.isnot(None), Task.finished_at < cutoff)
+    cutoff = _utc_now() - timedelta(days=int(days))
+    query = db.query(Task).filter(Task.finished_at.isnot(None), Task.finished_at < cutoff, Task.saved == 0)
     count = query.count()
     if count:
         query.delete(synchronize_session=False)
@@ -698,6 +841,8 @@ def task_to_dict(task: Task):
         "result": _safe_json_loads(task.result_json),
         "error": task.error or "",
         "user_id": task.user_id,
+        "saved": bool(getattr(task, "saved", 0)),
+        "saved_title": getattr(task, "saved_title", "") or "",
         "created_at": str(task.created_at),
         "finished_at": str(task.finished_at) if task.finished_at else None,
     }

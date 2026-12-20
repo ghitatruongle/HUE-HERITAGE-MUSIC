@@ -7,22 +7,9 @@
 #include <intrin.h>
 
 #include <cstring>
+#include <filesystem>
 
 namespace {
-
-using ProbeBackendFn = int (*)(const char*, AceStepBackendProbeInfo*);
-using LocalRunFn = int (*)(const AceStepLocalRequest*,
-                           acestep_progress_cb,
-                           acestep_cancel_cb,
-                           void*,
-                           char*,
-                           int);
-
-struct WorkerRunContext {
-  LocalAiPlugin* plugin;
-  std::string task_id;
-  std::atomic<bool>* cancelled;
-};
 
 std::string WideToUtf8(const std::wstring& w) {
   if (w.empty()) {
@@ -53,6 +40,105 @@ std::wstring Utf8ToWide(const std::string& s) {
                       &out[0], len);
   return out;
 }
+
+bool IsDirectAudioExt(const std::string& path) {
+  size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos) {
+    return false;
+  }
+  std::string ext = path.substr(dot);
+  for (char& c : ext) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return ext == ".wav" || ext == ".mp3";
+}
+
+std::string TryTranscodeToWav48kWin(const std::string& src_path,
+                                    const std::string& task_id) {
+  if (src_path.empty() || IsDirectAudioExt(src_path)) {
+    return "";
+  }
+  wchar_t tmp_dir[MAX_PATH * 2];
+  DWORD tlen = GetTempPathW(MAX_PATH * 2, tmp_dir);
+  if (tlen == 0 || tlen >= MAX_PATH * 2) {
+    return "";
+  }
+  std::string out_path =
+      WideToUtf8(std::wstring(tmp_dir, tlen)) + "hhm_cov_" + task_id + ".wav";
+  std::wstring cmd = L"ffmpeg -y -hide_banner -loglevel error -i \"" +
+                     Utf8ToWide(src_path) +
+                     L"\" -t 78 -ar 48000 -ac 2 -c:a pcm_s16le \"" +
+                     Utf8ToWide(out_path) + L"\"";
+  std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+  cmd_buf.push_back(L'\0');
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {};
+  if (!CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    return "";
+  }
+  DWORD wait_rc = WaitForSingleObject(pi.hProcess, 60000);
+  DWORD exit_code = 1;
+  if (wait_rc == WAIT_OBJECT_0) {
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+  } else {
+    TerminateProcess(pi.hProcess, 1);
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  if (exit_code == 0 &&
+      GetFileAttributesW(Utf8ToWide(out_path).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
+    return out_path;
+  }
+  DeleteFileW(Utf8ToWide(out_path).c_str());
+  return "";
+}
+
+std::string FormatWinError(DWORD err_code) {
+  if (err_code == 0) {
+    return "";
+  }
+  LPWSTR buf = nullptr;
+  DWORD len = FormatMessageW(
+      FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+          FORMAT_MESSAGE_IGNORE_INSERTS,
+      nullptr, err_code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+      reinterpret_cast<LPWSTR>(&buf), 0, nullptr);
+  std::string msg = "Win32 error " + std::to_string(err_code);
+  if (len > 0 && buf != nullptr) {
+    std::string detail = WideToUtf8(std::wstring(buf, len));
+    while (!detail.empty() &&
+           (detail.back() == '\r' || detail.back() == '\n' ||
+            detail.back() == ' ')) {
+      detail.pop_back();
+    }
+    if (!detail.empty()) {
+      msg += ": " + detail;
+    }
+  }
+  if (buf) {
+    LocalFree(buf);
+  }
+  return msg;
+}
+
+using ProbeBackendFn = int (*)(const char*, AceStepBackendProbeInfo*);
+using LocalRunFn = int (*)(const AceStepLocalRequest*,
+                           acestep_progress_cb,
+                           acestep_cancel_cb,
+                           void*,
+                           char*,
+                           int);
+
+struct WorkerRunContext {
+  LocalAiPlugin* plugin;
+  std::string task_id;
+  std::atomic<bool>* cancelled;
+};
 
 std::wstring GetExecutableDirWide() {
   wchar_t buf[MAX_PATH * 4];
@@ -264,7 +350,21 @@ LocalAiPlugin::LocalAiPlugin(flutter::BinaryMessenger* messenger, HWND hwnd)
                  result) {
         const std::string& method = call.method_name();
         if (method == "probeHardware") {
-          result->Success(flutter::EncodableValue(ProbeHardware()));
+          auto shared_res = std::shared_ptr<
+              flutter::MethodResult<flutter::EncodableValue>>(
+              std::move(result));
+          std::lock_guard<std::mutex> lock(probe_mutex_);
+          JoinProbeThread();
+          probe_thread_ = std::thread([this, shared_res]() mutable {
+            flutter::EncodableMap payload = ProbeHardware();
+            {
+              std::lock_guard<std::mutex> elock(event_mutex_);
+              pending_probes_.push_back({shared_res, std::move(payload)});
+            }
+            if (hwnd_) {
+              PostMessageW(hwnd_, kLocalAiEventMessage, 0, 0);
+            }
+          });
           return;
         }
         if (method == "isEngineAvailable") {
@@ -284,9 +384,15 @@ LocalAiPlugin::LocalAiPlugin(flutter::BinaryMessenger* messenger, HWND hwnd)
               disabled = GetBoolArg(*map, "disabled", false);
             }
           }
-          sleep_disabled_ = disabled;
+          if (disabled) {
+            idle_refcount_++;
+          } else if (idle_refcount_ > 0) {
+            idle_refcount_--;
+          }
+          sleep_disabled_ = idle_refcount_ > 0;
           SetThreadExecutionState(
-              disabled ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+              sleep_disabled_ ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                              : ES_CONTINUOUS);
           result->Success(flutter::EncodableValue(true));
           return;
         }
@@ -365,7 +471,9 @@ LocalAiPlugin::~LocalAiPlugin() {
     event_sink_.reset();
   }
   cancelled_.store(true);
+  JoinProbeThread();
   JoinWorker();
+  idle_refcount_ = 0;
   if (sleep_disabled_) {
     SetThreadExecutionState(ES_CONTINUOUS);
     sleep_disabled_ = false;
@@ -391,28 +499,41 @@ void LocalAiPlugin::EnsureDllLoaded() {
   std::wstring dll_path = exe_dir_w_ + L"\\acestep_local.dll";
   DWORD attr = GetFileAttributesW(dll_path.c_str());
   if (attr == INVALID_FILE_ATTRIBUTES) {
+    dll_load_error_ = "acestep_local.dll not found";
     return;
   }
   HMODULE mod = LoadLibraryExW(
       dll_path.c_str(), nullptr,
       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
   if (!mod) {
+    DWORD first_err = GetLastError();
     mod = LoadLibraryW(dll_path.c_str());
-  }
-  if (!mod) {
-    return;
+    if (!mod) {
+      DWORD second_err = GetLastError();
+      dll_load_error_ = FormatWinError(second_err != 0 ? second_err : first_err);
+      return;
+    }
   }
   void* run_fn = reinterpret_cast<void*>(GetProcAddress(mod, "acestep_local_run"));
   void* probe_fn = reinterpret_cast<void*>(GetProcAddress(mod, "acestep_probe_backend"));
   void* release_fn = reinterpret_cast<void*>(GetProcAddress(mod, "acestep_local_release_cache"));
   if (!run_fn || !probe_fn) {
+    dll_load_error_ = "Missing required exports in acestep_local.dll";
     FreeLibrary(mod);
     return;
   }
+  dll_load_error_.clear();
   dll_module_ = mod;
   run_fn_raw_ = run_fn;
   probe_fn_raw_ = probe_fn;
   release_cache_fn_raw_ = release_fn;
+}
+
+void LocalAiPlugin::JoinProbeThread() {
+  if (probe_thread_.joinable() &&
+      probe_thread_.get_id() != std::this_thread::get_id()) {
+    probe_thread_.join();
+  }
 }
 
 void LocalAiPlugin::JoinWorker() {
@@ -432,13 +553,22 @@ void LocalAiPlugin::QueueEvent(PendingEvent ev) {
 }
 
 void LocalAiPlugin::ProcessPendingEvents() {
+  std::vector<PendingProbeResult> probe_batch;
   std::vector<PendingEvent> batch;
   {
     std::lock_guard<std::mutex> lock(event_mutex_);
-    if (pending_events_.empty()) {
-      return;
-    }
+    probe_batch.swap(pending_probes_);
     batch.swap(pending_events_);
+  }
+
+  for (auto& pr : probe_batch) {
+    if (pr.result) {
+      pr.result->Success(flutter::EncodableValue(pr.payload));
+    }
+  }
+
+  if (batch.empty()) {
+    return;
   }
 
   std::lock_guard<std::mutex> sink_lock(sink_mutex_);
@@ -557,6 +687,10 @@ flutter::EncodableMap LocalAiPlugin::ProbeHardware() {
       flutter::EncodableValue(avail_mb);
   out[flutter::EncodableValue("nativeEngineAvailable")] =
       flutter::EncodableValue(run_fn_raw_ != nullptr);
+  if (!dll_load_error_.empty() && run_fn_raw_ == nullptr) {
+    out[flutter::EncodableValue("engineLoadError")] =
+        flutter::EncodableValue(dll_load_error_);
+  }
   return out;
 }
 
@@ -565,8 +699,11 @@ void LocalAiPlugin::HandleStartGeneration(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   EnsureDllLoaded();
   if (run_fn_raw_ == nullptr) {
-    result->Error("ENGINE_UNAVAILABLE",
-                  "AceStep native engine DLL is not installed");
+    std::string msg = "AceStep native engine DLL is not installed";
+    if (!dll_load_error_.empty()) {
+      msg += " (" + dll_load_error_ + ")";
+    }
+    result->Error("ENGINE_UNAVAILABLE", msg);
     return;
   }
 
@@ -615,6 +752,15 @@ void LocalAiPlugin::HandleStartGeneration(
       static_cast<int32_t>(GetInt64Arg(args, "streamGroupSize", 1));
   double cfg_end_ratio = GetDoubleArg(args, "cfgEndRatio", 1.0);
   bool keep_warm = GetBoolArg(args, "keepWarm", false);
+  int32_t bpm = static_cast<int32_t>(GetInt64Arg(args, "bpm", 0));
+  std::string keyscale = GetStringArg(args, "keyscale");
+  std::string timesignature = GetStringArg(args, "timesignature");
+  bool allow_fb_found = false;
+  bool allow_cpu_fallback =
+      GetBoolArg(args, "allowCpuFallback", true, &allow_fb_found);
+  if (!allow_fb_found) {
+    allow_cpu_fallback = true;
+  }
   bool fa_found = false;
   bool use_fa = GetBoolArg(args, "useFlashAttention", true, &fa_found);
   if (!fa_found) {
@@ -659,12 +805,20 @@ void LocalAiPlugin::HandleStartGeneration(
                          stream_group_size,
                          cfg_end_ratio,
                          keep_warm,
-                         use_fa]() {
+                         use_fa,
+                         bpm,
+                         keyscale,
+                         timesignature,
+                         allow_cpu_fallback]() {
+    std::string transcoded_src = TryTranscodeToWav48kWin(src_path, task_id);
+    const std::string& effective_src =
+        transcoded_src.empty() ? src_path : transcoded_src;
     AceStepLocalRequest req = {};
     req.dit_path = dit_path.c_str();
     req.text_encoder_path = te_path.c_str();
     req.vae_path = vae_path.c_str();
-    req.src_audio_path = src_path.empty() ? nullptr : src_path.c_str();
+    req.src_audio_path =
+        effective_src.empty() ? nullptr : effective_src.c_str();
     req.out_wav_path = out_wav_path.c_str();
     req.caption = caption.c_str();
     req.lyrics = lyrics.c_str();
@@ -689,11 +843,18 @@ void LocalAiPlugin::HandleStartGeneration(
     req.stream_group_size = stream_group_size;
     req.cfg_end_ratio = cfg_end_ratio;
     req.keep_warm = keep_warm;
+    req.bpm = bpm;
+    req.keyscale = keyscale.empty() ? nullptr : keyscale.c_str();
+    req.timesignature = timesignature.empty() ? nullptr : timesignature.c_str();
+    req.allow_cpu_fallback = allow_cpu_fallback;
 
     WorkerRunContext ctx{this, task_id, &cancelled_};
     char err_buf[512] = {0};
     int rc = run_fn(&req, OnBridgeProgress, OnBridgeCancel, &ctx, err_buf,
                     static_cast<int>(sizeof(err_buf)));
+    if (!transcoded_src.empty()) {
+      DeleteFileW(Utf8ToWide(transcoded_src).c_str());
+    }
 
     {
       std::lock_guard<std::mutex> lock(state_mutex_);

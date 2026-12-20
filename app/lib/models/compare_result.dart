@@ -8,6 +8,11 @@ class CompareMetrics {
   final double pitchScore;
   final double timeScore;
   final double score;
+  final String mode;
+  final double keyShiftCents;
+  final double? freestyleScore;
+  final String qualityStatus;
+  final List<String> qualityIssues;
 
   CompareMetrics({
     required this.meanAbsCents,
@@ -19,9 +24,15 @@ class CompareMetrics {
     required this.pitchScore,
     required this.timeScore,
     required this.score,
+    this.mode = 'standard',
+    this.keyShiftCents = 0.0,
+    this.freestyleScore,
+    this.qualityStatus = 'ok',
+    this.qualityIssues = const [],
   });
 
   factory CompareMetrics.fromJson(Map<String, dynamic> json) {
+    final rawIssues = json['quality_issues'];
     return CompareMetrics(
       meanAbsCents: (json['mean_abs_cents'] as num?)?.toDouble() ?? 0,
       medianCents: (json['median_cents'] as num?)?.toDouble() ?? 0,
@@ -32,6 +43,11 @@ class CompareMetrics {
       pitchScore: (json['pitch_score'] as num?)?.toDouble() ?? 0,
       timeScore: (json['time_score'] as num?)?.toDouble() ?? 0,
       score: (json['score'] as num?)?.toDouble() ?? 0,
+      mode: json['mode']?.toString() ?? 'standard',
+      keyShiftCents: (json['key_shift_cents'] as num?)?.toDouble() ?? 0.0,
+      freestyleScore: (json['freestyle_score'] as num?)?.toDouble(),
+      qualityStatus: json['quality_status']?.toString() ?? 'ok',
+      qualityIssues: rawIssues is List ? [for (final x in rawIssues) x.toString()] : const [],
     );
   }
 }

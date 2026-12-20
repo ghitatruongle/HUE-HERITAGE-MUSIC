@@ -16,7 +16,7 @@ from .api.auth import parse_token, resolve_bearer_user
 SIGNED_URL_TTL_SECONDS = max(60, int(settings.signed_url_ttl_seconds))
 
 HERITAGE_AUDIO_RE = re.compile(r"^/api/heritage/([A-Za-z0-9-]+)/audio$")
-GENERATED_AUDIO_RE = re.compile(r"^/api/music/generated/([A-Za-z0-9_-]{1,80}\.mp3)$")
+GENERATED_AUDIO_RE = re.compile(r"^/api/music/generated/([A-Za-z0-9_-]{1,80}\.(?:mp3|wav))$")
 
 
 def _signature(path: str, expires: int, scope: str = "") -> str:

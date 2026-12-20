@@ -21,6 +21,8 @@ async def detect_instruments(request: Request, file: UploadFile = File(...), use
     if manager.content_length_exceeds(request, MAX_BYTES):
         raise HTTPException(status_code=413, detail="file too large")
     data = await manager.read_upload_limited(file, MAX_BYTES)
+    if not manager.is_valid_audio_magic(data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
     if not user_inflight.try_acquire(user_inflight.user_key("instruments", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     try:
@@ -57,6 +59,11 @@ async def detect_item(item_id: str, request: Request, user_id: Optional[str] = D
 
     path = manager.original_dir() / target_name
     if not path.exists():
+        raise HTTPException(status_code=404, detail="file missing")
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            raise HTTPException(status_code=413, detail="file too large")
+    except OSError:
         raise HTTPException(status_code=404, detail="file missing")
     if not user_inflight.try_acquire(user_inflight.user_key("instruments", user_id)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)

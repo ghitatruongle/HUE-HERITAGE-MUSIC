@@ -11,10 +11,13 @@ import FlutterMacOS
 
 @objc public class LocalAiNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private let queue = DispatchQueue(label: "com.ghita.hueheritagemusic.local_ai", qos: .userInitiated)
+  private let probeQueue = DispatchQueue(label: "com.ghita.hueheritagemusic.local_ai.probe", qos: .utility)
   private let lock = NSLock()
   private var eventSink: FlutterEventSink?
   private var activeTaskId: String?
   private var cancelled = false
+  private var idleRefCount = 0
+  private var thermalObserver: NSObjectProtocol?
 #if os(iOS)
   private var backgroundObserver: NSObjectProtocol?
   private var memoryWarningObserver: NSObjectProtocol?
@@ -22,10 +25,21 @@ import FlutterMacOS
 #elseif os(macOS)
   private var sleepActivity: NSObjectProtocol?
   private var willTerminateObserver: NSObjectProtocol?
+  private var memoryPressureSource: DispatchSourceMemoryPressure?
 #endif
 
   public override init() {
     super.init()
+    thermalObserver = NotificationCenter.default.addObserver(
+      forName: ProcessInfo.thermalStateDidChangeNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      let state = ProcessInfo.processInfo.thermalState
+      if state == .serious || state == .critical {
+        GhmAceStepRunner.releaseCache()
+      }
+    }
 #if os(iOS)
     backgroundObserver = NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
@@ -69,10 +83,19 @@ import FlutterMacOS
       self?.lock.unlock()
       GhmAceStepRunner.releaseCache()
     }
+    let mpSource = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: probeQueue)
+    mpSource.setEventHandler {
+      GhmAceStepRunner.releaseCache()
+    }
+    mpSource.resume()
+    memoryPressureSource = mpSource
 #endif
   }
 
   deinit {
+    if let tObs = thermalObserver {
+      NotificationCenter.default.removeObserver(tObs)
+    }
 #if os(iOS)
     if let obs = backgroundObserver {
       NotificationCenter.default.removeObserver(obs)
@@ -80,11 +103,19 @@ import FlutterMacOS
     if let memObs = memoryWarningObserver {
       NotificationCenter.default.removeObserver(memObs)
     }
-    endBackgroundCleanupTask()
+    let staleBgId = bgTaskId
+    bgTaskId = .invalid
+    if staleBgId != .invalid {
+      DispatchQueue.main.async {
+        UIApplication.shared.endBackgroundTask(staleBgId)
+      }
+    }
 #elseif os(macOS)
     if let termObs = willTerminateObserver {
       NotificationCenter.default.removeObserver(termObs)
     }
+    memoryPressureSource?.cancel()
+    memoryPressureSource = nil
     if let act = sleepActivity {
       ProcessInfo.processInfo.endActivity(act)
       sleepActivity = nil
@@ -148,9 +179,21 @@ import FlutterMacOS
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "probeHardware":
-      result(probeHardware())
+      probeQueue.async { [weak self] in
+        guard let self = self else {
+          DispatchQueue.main.async { result([:]) }
+          return
+        }
+        let info = self.probeHardware()
+        DispatchQueue.main.async {
+          result(info)
+        }
+      }
     case "isEngineAvailable":
       result(GhmAceStepRunner.isNativeAvailable())
+    case "releaseCache":
+      GhmAceStepRunner.releaseCache()
+      result(true)
     case "excludeFromBackup":
       if let args = call.arguments as? [String: Any], let path = args["path"] as? String {
         var url = URL(fileURLWithPath: path)
@@ -163,13 +206,20 @@ import FlutterMacOS
       }
     case "setIdleTimerDisabled":
       let disabled = (call.arguments as? [String: Any])?["disabled"] as? Bool ?? false
-#if os(iOS)
-      DispatchQueue.main.async {
-        UIApplication.shared.isIdleTimerDisabled = disabled
-      }
-#elseif os(macOS)
       lock.lock()
       if disabled {
+        idleRefCount += 1
+      } else if idleRefCount > 0 {
+        idleRefCount -= 1
+      }
+      let keepAwake = idleRefCount > 0
+#if os(iOS)
+      lock.unlock()
+      DispatchQueue.main.async {
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
+      }
+#elseif os(macOS)
+      if keepAwake {
         if sleepActivity == nil {
           sleepActivity = ProcessInfo.processInfo.beginActivity(
             options: [.idleSystemSleepDisabled, .userInitiated],
@@ -332,6 +382,12 @@ import FlutterMacOS
     let metalDev = MTLCreateSystemDefaultDevice()
     let gpuName = metalDev?.name ?? ""
     var metalOk = metalDev != nil
+    let probed = GhmAceStepRunner.probeBackend()
+    let probedBackend = (probed["backendName"] as? String) ?? ""
+    let vramBytes = (probed["vramTotalBytes"] as? UInt64) ?? 0
+    let metalWorkingSet = metalDev?.recommendedMaxWorkingSetSize ?? 0
+    let effectiveVramBytes = vramBytes > 0 ? vramBytes : metalWorkingSet
+    let effectiveVramGb = Double(effectiveVramBytes) / (1024.0 * 1024.0 * 1024.0)
 
 #if os(iOS)
 #if targetEnvironment(simulator)
@@ -341,6 +397,7 @@ import FlutterMacOS
     let osName = "ios"
     let arch = "arm64"
     let cpu = "\(UIDevice.current.model) Simulator (\(machine))"
+    let backendName = "CPU"
 #else
     let isSim = false
     let osName = "ios"
@@ -351,6 +408,7 @@ import FlutterMacOS
       metalOk = dev.supportsFamily(.apple6)
       supportsFa = dev.supportsFamily(.apple7)
     }
+    let backendName = probedBackend.isEmpty ? (metalOk ? "Metal" : "CPU") : probedBackend
 #endif
     return [
       "osName": osName,
@@ -358,7 +416,9 @@ import FlutterMacOS
       "cpuModel": cpu,
       "gpuName": gpuName,
       "ramGb": ramGb,
+      "vramGb": metalOk ? effectiveVramGb : 0.0,
       "freeDiskGb": freeGb,
+      "backendName": backendName,
       "metalSupported": metalOk,
       "supportsFlashAttention": supportsFa,
       "isSimulator": isSim,
@@ -367,6 +427,7 @@ import FlutterMacOS
     ]
 #elseif os(macOS)
     let cpuBrand = sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
+    let backendName = probedBackend.isEmpty ? (metalOk ? "Metal" : "CPU") : probedBackend
     return [
       "osName": "macos",
       "arch": machine.isEmpty ? "arm64" : machine,
@@ -374,11 +435,12 @@ import FlutterMacOS
       "gpuName": gpuName.isEmpty ? cpuBrand : "\(gpuName) (Metal)",
       "ramGb": ramGb,
       "freeDiskGb": freeGb,
-      "vramGb": metalOk ? ramGb : 0.0,
+      "vramGb": metalOk ? effectiveVramGb : 0.0,
+      "backendName": backendName,
       "metalSupported": metalOk,
       "supportsFlashAttention": metalOk,
       "isSimulator": false,
-      "availableMemoryMb": 0.0,
+      "availableMemoryMb": availMb,
       "nativeEngineAvailable": GhmAceStepRunner.isNativeAvailable(),
     ]
 #endif

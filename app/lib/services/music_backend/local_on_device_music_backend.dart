@@ -24,6 +24,9 @@ class _PendingCreationMeta {
   final String vocal;
   final String tempo;
   final int durationSec;
+  final String modelId;
+  final String quant;
+  final int seed;
 
   const _PendingCreationMeta({
     required this.title,
@@ -33,6 +36,9 @@ class _PendingCreationMeta {
     required this.vocal,
     required this.tempo,
     required this.durationSec,
+    this.modelId = '',
+    this.quant = '',
+    this.seed = 0,
   });
 }
 
@@ -44,6 +50,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
   final LocalAiNativeChannel _channel;
   final Future<Directory> Function()? _outputDirProvider;
   final LocalCreationsStore? _creationsStore;
+  final Duration _cancelTimeout;
 
   static String _detectAudioExtension(Uint8List bytes) {
     if (bytes.length >= 4 &&
@@ -96,10 +103,23 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     } catch (_) {}
   }
   final Set<String> _cancellingIds = {};
+  final Set<String> _idleHeldTasks = {};
   final StreamController<MusicTask> _bus = StreamController<MusicTask>.broadcast();
   StreamSubscription<Map<String, dynamic>>? _nativeSub;
   String? _activeTaskId;
   bool _startingTask = false;
+
+  Future<void> _acquireIdle(String id) async {
+    if (_idleHeldTasks.add(id)) {
+      await _channel.setIdleTimerDisabled(true);
+    }
+  }
+
+  Future<void> _releaseIdle(String id) async {
+    if (_idleHeldTasks.remove(id)) {
+      await _channel.setIdleTimerDisabled(false);
+    }
+  }
 
   bool get hasActiveTask => _activeTaskId != null;
   String? get activeTaskId => _activeTaskId;
@@ -124,12 +144,14 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     LocalAiNativeChannel? channel,
     Future<Directory> Function()? outputDirProvider,
     LocalCreationsStore? creationsStore,
+    Duration cancelTimeout = const Duration(seconds: 60),
   })  : _tuneResolver = tuneResolver,
         _srcAudioResolver = srcAudioResolver,
         _remoteSourceFetcher = remoteSourceFetcher,
         _channel = channel ?? LocalAiNativeChannel.instance,
         _outputDirProvider = outputDirProvider,
-        _creationsStore = creationsStore;
+        _creationsStore = creationsStore,
+        _cancelTimeout = cancelTimeout;
 
   @override
   MusicBackendCapabilities capabilities() {
@@ -178,6 +200,11 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     required String newLyrics,
     required int duration,
     required int seed,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
     String srcAudioOverride = '',
     Uint8List? srcBytes,
     String srcFileName = '',
@@ -197,6 +224,10 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     final paths = await _controller.resolveActiveBundlePaths();
     if (paths == null) {
       throw StateError('local_model_not_installed');
+    }
+    final liveFreeGb = await _controller.measureFreeDiskGb();
+    if (liveFreeGb != null && liveFreeGb > 0 && liveFreeGb < 0.125) {
+      throw StateError('insufficient_disk_space');
     }
 
     final id = 'local_${DateTime.now().millisecondsSinceEpoch}_${++_seq}';
@@ -311,8 +342,14 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       streamGroupSize: streamGroupSize,
       cfgEndRatio: cfgEndRatio,
       keepWarm: keepWarm,
+      styleMode: styleMode,
+      vocalLanguage: vocalLanguage,
+      bpm: bpm,
+      keyscale: keyscale,
+      timesignature: timesignature,
     );
 
+    final activeBundle = _controller.selectedBundle;
     final tuneTitle = tune?.title.trim().isNotEmpty == true
         ? tune!.title.trim()
         : (srcFileName.trim().isNotEmpty ? srcFileName.trim() : heritageId);
@@ -327,6 +364,9 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       vocal: vocal,
       tempo: tempo,
       durationSec: payload.durationSec.round(),
+      modelId: activeBundle?.modelId ?? _controller.manifest.modelId,
+      quant: activeBundle?.quant ?? '',
+      seed: seed > 0 ? seed : 0,
     );
     final outDir = await _resolveOutputDir();
     final outWavPath = '${outDir.path}/$id.wav';
@@ -344,7 +384,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     _activeTaskId = id;
     _bus.add(initial);
 
-    await _channel.setIdleTimerDisabled(true);
+    await _acquireIdle(id);
     try {
       await _channel.startGeneration({
         'taskId': id,
@@ -372,12 +412,16 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
         'streamGroupSize': payload.streamGroupSize,
         'cfgEndRatio': payload.cfgEndRatio,
         'keepWarm': payload.keepWarm,
+        'bpm': payload.bpm,
+        'keyscale': payload.keyscale,
+        'timesignature': payload.timesignature,
+        'allowCpuFallback': payload.allowCpuFallback,
       });
     } catch (e) {
       if (_activeTaskId == id) {
         _activeTaskId = null;
-        await _channel.setIdleTimerDisabled(false);
       }
+      await _releaseIdle(id);
       _pendingMeta.remove(id);
       _terminalCompleters.remove(id);
       _cleanupTempSrc(id);
@@ -448,6 +492,9 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
               durationSec: meta?.durationSec ?? 0,
               createdAt: DateTime.now(),
               sizeBytes: sizeBytes,
+              modelId: meta?.modelId ?? '',
+              quant: meta?.quant ?? '',
+              seed: meta?.seed ?? 0,
             ),
           ),
         );
@@ -460,7 +507,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
         if (_activeTaskId == id) {
           _activeTaskId = null;
         }
-        unawaited(_channel.setIdleTimerDisabled(false));
+        unawaited(_releaseIdle(id));
         final completer = _terminalCompleters.remove(id);
         if (completer != null && !completer.isCompleted) {
           completer.complete(next);
@@ -478,6 +525,11 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) {
     return _startLocalTask(
       kind: 'sing_original',
@@ -488,6 +540,11 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       newLyrics: '',
       duration: duration,
       seed: seed,
+      styleMode: styleMode,
+      vocalLanguage: vocalLanguage,
+      bpm: bpm,
+      keyscale: keyscale,
+      timesignature: timesignature,
     );
   }
 
@@ -502,6 +559,11 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) {
     return _startLocalTask(
       kind: 'sing_new_lyrics',
@@ -512,6 +574,11 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       newLyrics: newLyrics,
       duration: duration,
       seed: seed,
+      styleMode: styleMode,
+      vocalLanguage: vocalLanguage,
+      bpm: bpm,
+      keyscale: keyscale,
+      timesignature: timesignature,
     );
   }
 
@@ -526,6 +593,12 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) {
     return _startLocalTask(
       kind: 'cover',
@@ -536,7 +609,12 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       style: style,
       newLyrics: lyrics,
       duration: duration,
-      seed: 0,
+      seed: seed,
+      styleMode: styleMode,
+      vocalLanguage: vocalLanguage,
+      bpm: bpm,
+      keyscale: keyscale,
+      timesignature: timesignature,
       requireCoverSource: true,
     );
   }
@@ -555,6 +633,12 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) {
     return _startLocalTask(
       kind: 'cover',
@@ -565,7 +649,12 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       style: style,
       newLyrics: lyrics,
       duration: duration,
-      seed: 0,
+      seed: seed,
+      styleMode: styleMode,
+      vocalLanguage: vocalLanguage,
+      bpm: bpm,
+      keyscale: keyscale,
+      timesignature: timesignature,
       srcAudioOverride: filePath ?? '',
       srcBytes: bytes,
       srcFileName: fileName,
@@ -586,8 +675,15 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
 
   @override
   Future<MusicTask> cancelTask(String id) async {
-    await _channel.cancelGeneration(id);
-    if (_activeTaskId != id) {
+    final accepted = await _channel.cancelGeneration(id);
+    if (_activeTaskId != id || !accepted) {
+      _pendingMeta.remove(id);
+      _cancellingIds.remove(id);
+      _cleanupTempSrc(id);
+      if (_activeTaskId == id) {
+        _activeTaskId = null;
+        unawaited(_releaseIdle(id));
+      }
       final prev = _tasks[id];
       final cancelled = MusicTask(
         id: id,
@@ -597,6 +693,10 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       );
       _tasks[id] = cancelled;
       _bus.add(cancelled);
+      final completer = _terminalCompleters.remove(id);
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(cancelled);
+      }
       return cancelled;
     }
 
@@ -615,7 +715,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
 
     final completer = _terminalCompleters.putIfAbsent(id, () => Completer<MusicTask>());
     return completer.future.timeout(
-      const Duration(seconds: 20),
+      _cancelTimeout,
       onTimeout: () {
         _terminalCompleters.remove(id);
         _cancellingIds.remove(id);
@@ -623,8 +723,9 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
         _cleanupTempSrc(id);
         if (_activeTaskId == id) {
           _activeTaskId = null;
-          unawaited(_channel.setIdleTimerDisabled(false));
+          unawaited(_releaseIdle(id));
         }
+        unawaited(_channel.releaseCache());
         final timedOut = MusicTask(
           id: id,
           kind: prev?.kind ?? 'sing_original',

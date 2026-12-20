@@ -4,6 +4,8 @@
 #import <TargetConditionals.h>
 #if TARGET_OS_IOS
 #import <os/proc.h>
+#else
+#import <mach/mach.h>
 #endif
 
 #ifdef ACESTEP_NATIVE_AVAILABLE
@@ -127,7 +129,18 @@ static NSString * ghm_convert_to_wav48k(NSString * srcPath) {
 #if TARGET_OS_IOS
     return (uint64_t)os_proc_available_memory();
 #else
-    return 0;
+    mach_port_t host = mach_host_self();
+    vm_size_t pageSize = 0;
+    if (host_page_size(host, &pageSize) != KERN_SUCCESS || pageSize == 0) {
+        return 0;
+    }
+    vm_statistics64_data_t vmStat;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vmStat, &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    uint64_t availPages = (uint64_t)vmStat.free_count + (uint64_t)vmStat.inactive_count + (uint64_t)vmStat.speculative_count;
+    return availPages * (uint64_t)pageSize;
 #endif
 }
 
@@ -135,6 +148,27 @@ static NSString * ghm_convert_to_wav48k(NSString * srcPath) {
 #ifdef ACESTEP_NATIVE_AVAILABLE
     acestep_local_release_cache();
 #endif
+}
+
++ (NSDictionary<NSString *, id> *)probeBackend {
+#ifdef ACESTEP_NATIVE_AVAILABLE
+    AceStepBackendProbeInfo info;
+    memset(&info, 0, sizeof(info));
+    if (acestep_probe_backend(NULL, &info) == 0) {
+        NSString * gpu = [NSString stringWithUTF8String:info.gpu_name] ?: @"";
+        NSString * backend = [NSString stringWithUTF8String:info.backend_name] ?: @"CPU";
+        return @{
+            @"hasGpu": @(info.has_gpu),
+            @"isIntegratedGpu": @(info.is_integrated_gpu),
+            @"vulkanAvailable": @(info.vulkan_available),
+            @"metalAvailable": @(info.metal_available),
+            @"vramTotalBytes": @(info.vram_total_bytes),
+            @"gpuName": gpu,
+            @"backendName": backend.length > 0 ? backend : @"CPU",
+        };
+    }
+#endif
+    return @{};
 }
 
 + (NSInteger)runWithConfig:(NSDictionary<NSString *, id> *)config
@@ -161,6 +195,8 @@ static NSString * ghm_convert_to_wav48k(NSString * srcPath) {
     __attribute__((objc_precise_lifetime)) NSString * taskType = ghm_str(config, @"taskType", @"text2music");
     __attribute__((objc_precise_lifetime)) NSString * solver = ghm_str(config, @"solver", @"euler");
     __attribute__((objc_precise_lifetime)) NSString * deviceOverride = ghm_str(config, @"deviceOverride", @"");
+    __attribute__((objc_precise_lifetime)) NSString * keyscale = ghm_str(config, @"keyscale", @"");
+    __attribute__((objc_precise_lifetime)) NSString * timesignature = ghm_str(config, @"timesignature", @"");
 
     AceStepLocalRequest req;
     memset(&req, 0, sizeof(req));
@@ -190,6 +226,10 @@ static NSString * ghm_convert_to_wav48k(NSString * srcPath) {
     req.stream_group_size = [config[@"streamGroupSize"] respondsToSelector:@selector(intValue)] ? [config[@"streamGroupSize"] intValue] : 1;
     req.cfg_end_ratio = [config[@"cfgEndRatio"] respondsToSelector:@selector(doubleValue)] ? [config[@"cfgEndRatio"] doubleValue] : 1.0;
     req.keep_warm = [config[@"keepWarm"] respondsToSelector:@selector(boolValue)] ? [config[@"keepWarm"] boolValue] : NO;
+    req.bpm = [config[@"bpm"] respondsToSelector:@selector(intValue)] ? [config[@"bpm"] intValue] : 0;
+    req.keyscale = keyscale.length > 0 ? [keyscale UTF8String] : NULL;
+    req.timesignature = timesignature.length > 0 ? [timesignature UTF8String] : NULL;
+    req.allow_cpu_fallback = [config[@"allowCpuFallback"] respondsToSelector:@selector(boolValue)] ? [config[@"allowCpuFallback"] boolValue] : YES;
 
     GhmBridgeContext ctx;
     ctx.progressBlock = progressBlock;

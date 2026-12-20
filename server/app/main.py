@@ -147,8 +147,9 @@ class HeavyRateLimitMiddleware:
                     bucket = None
                     limit = 0
                 if bucket is None:
-                    client = scope.get("client") or ("unknown", 0)
-                    bucket = f"heavy:{client[0]}"
+                    from .client_ip import scope_client_ip
+
+                    bucket = f"heavy:{scope_client_ip(scope)}"
                     limit = max(1, settings.heavy_rate_limit)
                 if not rate_limit.hit_and_allow(bucket, limit):
                     from . import security_log
@@ -296,7 +297,8 @@ class SheddingMiddleware:
         if scope["type"] != "http" or self.max_in_flight <= 0:
             await self.app(scope, receive, send)
             return
-        if (scope.get("path") or "") in SHED_EXEMPT_PATHS:
+        path = scope.get("path") or ""
+        if path in SHED_EXEMPT_PATHS or (path.startswith("/api/music/task/") and path.endswith("/events")):
             await self.app(scope, receive, send)
             return
         if self.in_flight >= self.max_in_flight:
@@ -457,7 +459,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.7",
+        version="0.0.8",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -509,8 +511,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.7",
-            "stage": "0.0.7",
+            "version": "0.0.8",
+            "stage": "0.0.8",
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio

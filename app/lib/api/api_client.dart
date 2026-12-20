@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import '../core/constants/app_constants.dart';
 import '../services/auth_service.dart';
+import '../services/locale_provider.dart';
 
 class ApiError {
   final String message;
@@ -111,61 +112,140 @@ class ApiClient {
     'no local audio for item': 'Tác phẩm này chưa có bản thu âm tải lên máy chủ.',
   };
 
-  static String describe(Object error) {
+  static const Map<String, String> _friendlyCodeDetailsEn = {
+    'no_voice': 'No singing voice detected — sing louder, closer to the mic, and hold longer.',
+    'too_quiet': 'Audio is too quiet — sing louder and closer to the mic.',
+    'too_short': 'Recording is too short — capture the full phrase.',
+    'align_failed': 'Could not align with the reference — please record again.',
+    'reference_invalid': 'Reference clip lacks clear vocals — try another phrase or reload.',
+  };
+
+  static const Map<String, String> _friendlyDetailsEn = {
+    'wav decode failed': 'Audio file could not be decoded — please use a standard WAV file.',
+    'empty pitch contour (silence or unvoiced audio)': 'No singing voice detected — sing louder and closer to the mic.',
+    'empty contour': 'No audio signal received for analysis.',
+    'empty file': 'File is empty — please select another file.',
+    'unsupported type': 'Unsupported file format.',
+    'file content does not match its extension': 'File content does not match its extension.',
+    'bad bpm': 'Invalid BPM value.',
+    'too many requests': 'Too many concurrent requests — please wait and try again.',
+    'section not found': 'Lesson phrase not found — please reload the lesson.',
+    'lesson not found': 'Lesson not found — please refresh the list.',
+    'password must be at least 8 characters and contain letters and digits':
+        'Password must be at least 8 characters and contain letters and digits.',
+    'admin password must be at least 12 characters and contain letters and digits':
+        'Admin password must be at least 12 characters and contain letters and digits.',
+    'username already exists': 'Username is already taken.',
+    'email already registered': 'Email address is already registered.',
+    'username or email already exists': 'Username or email already exists.',
+    'invalid invitation code': 'Invalid, exhausted, or expired invitation code.',
+    'invalid email address': 'Invalid email address.',
+    'disposable email domain is not allowed': 'Disposable email addresses are not allowed.',
+    'reserved email domain is not allowed': 'Reserved or fake email domains are not allowed.',
+    'email domain looks mistyped': 'Email domain appears mistyped — please double-check it.',
+    'email domain cannot receive mail': 'Email domain cannot receive mail.',
+    'email domain verification failed': 'Could not verify email domain right now — try again later.',
+    'username must be 3-32 characters': 'Username must be 3-32 characters.',
+    'username may only contain letters, digits, dot, underscore, hyphen':
+        'Username may only contain letters, digits, dot, underscore, and hyphen.',
+    'username is reserved': 'This username is reserved.',
+    'username conflicts with the admin truong account': 'Username conflicts with the chief admin account.',
+    'username impersonates the admin truong account': 'Username cannot impersonate the chief admin account.',
+    'wrong password': 'Incorrect password.',
+    'wrong credentials': 'Incorrect username or password.',
+    'account disabled': 'Account is disabled — contact the administrator.',
+    'worker limit reached': 'Active contributor limit reached.',
+    'max_uses must be 0 or 1-10000': 'Max uses must be 0 (unlimited) or 1-10000.',
+    'invalid invite expiration': 'Invalid invitation expiration.',
+    'cannot change admin truong role': 'Cannot change the chief admin role.',
+    'role must be user or worker': 'Role must be user or worker.',
+    'password change required': 'Temporary password in use — please change your password first.',
+    'admin reauth required': 'Please re-confirm admin password before performing this action.',
+    'too many compare requests': 'Another audio comparison is running — please wait.',
+    'feature under maintenance': 'This feature is under maintenance. Please try again later.',
+    'invalid youtube url': 'Invalid YouTube URL.',
+    'title required': 'Please enter a title.',
+    'no local audio for item': 'This item has no audio uploaded to the server.',
+  };
+
+  static String describe(Object error, {String? languageCode}) {
+    final isEn = (languageCode ?? LocaleProvider.currentLanguageCode) == 'en';
+    final codeMap = isEn ? _friendlyCodeDetailsEn : _friendlyCodeDetails;
+    final detailMap = isEn ? _friendlyDetailsEn : _friendlyDetails;
     if (error is DioException) {
       final code = error.response?.statusCode;
       switch (error.type) {
         case DioExceptionType.connectionTimeout:
         case DioExceptionType.sendTimeout:
         case DioExceptionType.receiveTimeout:
-          return 'Kết nối máy chủ quá chậm hoặc quá hạn.';
+          return isEn
+              ? 'Server connection timed out.'
+              : 'Kết nối máy chủ quá chậm hoặc quá hạn.';
         case DioExceptionType.connectionError:
-          return 'Không kết nối được máy chủ AI. Kiểm tra kết nối mạng của bạn.';
+          return isEn
+              ? 'Could not reach the AI server. Check your network connection.'
+              : 'Không kết nối được máy chủ AI. Kiểm tra kết nối mạng của bạn.';
         case DioExceptionType.badResponse:
           final detail = error.response?.data;
           if (code == 401) {
             if (detail is Map && detail['detail'] is String) {
               final raw401 = (detail['detail'] as String).trim();
               if (raw401 == 'wrong password' || raw401 == 'wrong credentials') {
-                return _friendlyDetails[raw401]!;
+                return detailMap[raw401]!;
               }
             }
-            return 'Cần đăng nhập hoặc token không hợp lệ.';
+            return isEn
+                ? 'Authentication required or session expired.'
+                : 'Cần đăng nhập hoặc token không hợp lệ.';
           }
           if (detail is Map && detail['detail'] is String) {
             final raw = (detail['detail'] as String).trim();
-            final friendly = _friendlyDetails[raw];
+            final friendly = detailMap[raw];
             if (friendly != null) return friendly;
           }
-          if (code == 403) return 'Bạn không có quyền thực hiện hành động này.';
-          if (code == 404) return 'Không tìm thấy dữ liệu trên máy chủ.';
-          if (code == 413) return 'Tệp quá lớn.';
+          if (code == 403) {
+            return isEn
+                ? 'You do not have permission to perform this action.'
+                : 'Bạn không có quyền thực hiện hành động này.';
+          }
+          if (code == 404) {
+            return isEn
+                ? 'Resource not found on server.'
+                : 'Không tìm thấy dữ liệu trên máy chủ.';
+          }
+          if (code == 413) {
+            return isEn ? 'File is too large.' : 'Tệp quá lớn.';
+          }
           if (detail is Map && detail['detail'] is Map) {
             final inner = detail['detail'] as Map;
             final codeKey = inner['code']?.toString();
-            final friendlyCode = codeKey != null ? _friendlyCodeDetails[codeKey] : null;
+            final friendlyCode = codeKey != null ? codeMap[codeKey] : null;
             if (friendlyCode != null) return friendlyCode;
-            final message = inner['message']?.toString();
-            if (message != null && message.isNotEmpty && message != codeKey) {
-              return 'Máy chủ từ chối yêu cầu. Thử lại sau ít phút.';
-            }
-            return 'Máy chủ từ chối yêu cầu. Thử lại sau ít phút.';
+            return isEn
+                ? 'Server rejected the request. Please try again later.'
+                : 'Máy chủ từ chối yêu cầu. Thử lại sau ít phút.';
           }
           if (detail is Map && detail['detail'] is String) {
-            return 'Máy chủ từ chối yêu cầu. Thử lại sau ít phút.';
+            return isEn
+                ? 'Server rejected the request. Please try again later.'
+                : 'Máy chủ từ chối yêu cầu. Thử lại sau ít phút.';
           }
-          return 'Máy chủ trả lỗi $code.';
+          return isEn ? 'Server returned error $code.' : 'Máy chủ trả lỗi $code.';
         default:
-          return 'Lỗi không xác định khi gọi API.';
+          return isEn ? 'Unexpected API error.' : 'Lỗi không xác định khi gọi API.';
       }
     }
     if (error is TimeoutException) {
-      return 'Kết nối máy chủ quá chậm hoặc quá hạn.';
+      return isEn
+          ? 'Server connection timed out.'
+          : 'Kết nối máy chủ quá chậm hoặc quá hạn.';
     }
     if (error is FormatException) {
-      return 'Dữ liệu phản hồi không đúng định dạng.';
+      return isEn
+          ? 'Response data format is invalid.'
+          : 'Dữ liệu phản hồi không đúng định dạng.';
     }
-    return 'Lỗi không xác định khi gọi API.';
+    return isEn ? 'Unexpected API error.' : 'Lỗi không xác định khi gọi API.';
   }
 }
 

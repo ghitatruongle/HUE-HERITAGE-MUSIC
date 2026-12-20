@@ -1,5 +1,33 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.8 (2026-12-20)
+
+> Phát hành **0.0.8**: vá triệt để luyện hát Ca Huế và tải câu mẫu ngoại tuyến trên iPhone/native · nâng cấp lớn thuật toán DSP học hát, Local AI đa mô hình, Phục dựng âm thanh stereo 180s theo preset, Ký âm MusicXML/SheetMusicView & Nhận diện nhạc cụ Huế · bổ sung `AudioFocusCoordinator` + Mini-player toàn app, nâng cấp YouTube, Kho di sản (tìm kiếm tiếng Việt không dấu & lời hát, yêu thích, lọc/phân trang phía server, liên kết nhanh học hát/cover, xóa bản tải lên của mình), sửa tương phản Light Mode màn Lịch sử, hoàn thiện song ngữ Việt/Anh 100%, tăng tốc khởi động Web & siết CI/CD (ký phát hành Android Release PKCS#12, kiểm tra ELF 16 KB Android 15+, `SHA256SUMS.txt`).
+
+### 1 — Học hát Ca Huế & Bản vá iPhone Offline Audio
+- `lesson_api.dart`, `offline_lesson_store.dart`, `lesson_practice_view.dart`: luôn truyền `include_practice_clips=true` trên cả iOS/Android/Desktop để hiện đủ bài luyện hát đã duyệt; lưu & hủy cache theo `practice_url`; ưu tiên tải/phát `practice.wav` trực tiếp (kể cả khách với bài clip-only không video) và tự dự phòng `/local-audio.wav` khi cần
+- `server/app/services/lesson_service.py` & DSP học hát (Tracks 01–04): tinh chỉnh chuẩn hóa, căn chỉnh và chấm điểm DTW nhằm nâng độ chính xác mà không cần huấn luyện thêm mô hình so sánh riêng
+
+### 2 — Local AI đa mô hình (Track 05)
+- `local_model_manifest.dart`, `local_model_manager.dart`, `local_ai_controller.dart`, `creation_screen.dart`, `settings_screen.dart`: hỗ trợ danh mục nhiều mô hình GGUF, tải bền bỉ kèm kiểm tra SHA-256 và giao diện chọn/quản lý gọn nhẹ
+
+### 3 — Phục dựng, Ký âm / MusicXML / SheetMusicView & Nhận diện nhạc cụ (Track 06)
+- **Phục dựng âm thanh**: nâng trần `180s` hỗ trợ stereo WAV, chuỗi DSP (lọc DC, high-pass, notch 50 Hz cho chế độ *Lưu trữ cổ*, khử click/pop theo MAD, giảm nhiễu Wiener mềm theo thống kê cực tiểu, chuẩn hóa mềm + đo nền nhiễu theo khung tĩnh), 3 preset (*Nhẹ*, *Cân bằng*, *Lưu trữ cổ*), sidecar báo cáo nhất quán với tệp WAV, tải/chia sẻ WAV và chế độ so sánh *Chuẩn/Tự do*
+- **Ký âm & SheetMusicView**: sửa MusicXML chuẩn (`<tie>`/`<tied>` qua vạch nhịp, tách trường độ ghép luôn có `<type>`, `<metronome>`/`<sound tempo>`, tự chọn khóa Sol/Fa, `<voice>`/`<backup>` cho đa thanh), bổ sung tự dò BPM, `POST /api/music/transcribe-item/{item_id}`, báo rõ khi dự phòng từ Basic Pitch sang DSP, nghe thử nốt ký âm bằng PCM synth và nâng cấp `SheetMusicView` (chế độ Khuông nhạc / Cuộn nốt, ký âm Tây / Huế, thu phóng & cuộn ngang)
+- **Nhận diện nhạc cụ & Phân tích**: resample 16 kHz, bộ đặc trưng spectral flatness/bandwidth/crest/attack flux/band energy/MFCC, chấm điểm mềm theo họ nhạc cụ Huế kèm `top_k`, tổng hợp tỷ trọng & bộ nhớ đệm SHA-256; `AnalysisScreen` chạy song song F0 & nhạc cụ kèm dự phòng `LocalPitch` ngoại tuyến; `WaveformView` kiểm tra chặt header RIFF/WAVE và hỗ trợ PCM 8/16/24/32-bit + float 32-bit đa kênh
+
+### 4 — Audio Focus, Mini-player, YouTube, Kho di sản & Trang chủ (Track 07)
+- `audio_focus_coordinator.dart`, `mini_player_bar.dart`, `audio_player_bar.dart`: điều phối độc quyền âm thanh toàn app giữa trình phát, mẫu học hát, YouTube và thu âm; bổ sung Mini-player gọn trên `ResponsiveScaffold`; hỗ trợ Blob URL trên Web, hiển thị giờ (`H:MM:SS`), kéo xem mốc giây, `-10s/+10s`, tốc độ, lặp và tự xin lại URL ký khi hết hạn
+- `video_resume.dart`, `youtube_embed_player.dart`: lưu vị trí xem tiếp vào `SharedPreferences`, tạm dừng khi ẩn ứng dụng, đổi tốc độ không dựng lại iframe
+- **Kho di sản & Trang chủ**: SQLite `vi_fold` tìm kiếm tiếng Việt không dấu và lời hát an toàn với wildcard `LIKE`; lọc `category` & sắp xếp `sort` phía server giữ phân trang đầy đủ; bổ sung yêu thích, tìm kiếm debounce + nút xóa, liên kết nhanh *Học hát bài này* / *Cover bằng AI*, `DELETE /api/heritage/{id}` cho chính chủ upload (`is_owner`/`can_delete`); Trang chủ chuyển sang khóa tab động và thêm chấm trạng thái `/health` thật
+
+### 5 — Sửa lỗi UI/Auth, Song ngữ 100%, Tốc độ Web & Đóng gói/CI (Tracks 08–10)
+- Sửa nút *Xóa lịch sử* bị chìm trắng-trên-trắng ở Light Mode (`history_screen.dart`), thêm chip lọc *Nhạc cụ*, *Sáng tác/Cover*, *Đối chiếu* và xóa từng mục; sửa mũi tên *Quay lại* ở `CreationScreen`; sửa `OfflineBanner` ổn định stream & `SafeArea`; sửa Guest mode xóa JWT lưu cũ, thêm `AutofillGroup` và hiển thị thông báo hết hạn phiên trên `LoginScreen`; sửa `RefreshIndicator` & chi tiết lỗi ở `AdminScreen`; giới hạn LRU 100 mục & backoff lỗi tạm ở `AvatarView`
+- Hoàn thiện song ngữ Việt/Anh 100% cho `ApiClient.describe`, `HueIcon`, `HeritageItem.metadataRows`, `AboutCardData.sourceLabelEn`, `LocalCreationsStore` và `flutter_localizations`
+- Tối ưu khởi động Web: chỉ đóng gói `assets/images/app_logo.png` (giữ nguyên `app_logo.jpg` trên kho), thu nhỏ `web/splash/img/dark-4x.png` từ ~1 MB xuống ~82 KB, bỏ fetch cấu hình chặn trước `runApp()` trên Web và tinh gọn `web/index.html`
+- **Android & CI/CD**: hỗ trợ ký phát hành PKCS#12 qua `key.properties` hoặc biến môi trường (bắt buộc fail-fast khi build tag phát hành), bổ sung cờ căn trang **16 KB ELF** (`-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `-Wl,-z,max-page-size=16384`, giữ nguyên `useLegacyPackaging = true` cho `ggml_backend_load_all_from_path`), ưu tiên NDK 28, kiểm tra `DT_NEEDED` + `PT_LOAD` 16 KB trên mọi `.so`, cố định `SPIRV-Headers`, chống xây dựng Web trùng lặp, xuất `SHA256SUMS.txt` và bổ sung bộ kiểm thử toàn diện
+- Nâng phiên bản đồng bộ **`0.0.8+18`** (Flutter) / **`0.0.8`** (FastAPI `/health`)
+
 ## 0.0.7 (2026-12-19)
 
 > Phát hành **0.0.7**: kiểm tra email thật/giả khi đăng ký không cần OTP (chuẩn hóa RFC/IDNA, chặn miền giả/nội bộ, phát hiện gõ sai tên miền phổ biến, chặn danh sách mail tạm/rác và xác minh bản ghi DNS MX thật) · tối ưu hiệu năng & sửa lỗi tồn đọng trên máy chủ FastAPI/SQLite/Demucs và bổ sung `releaseCache` đồng bộ cho plugin Local AI Windows/Linux · thiết kế lại mục **Giới thiệu** 3 chủ đề (6 loại hình âm nhạc, 6 nhạc cụ, 3 nghệ nhân) kèm phát **YouTube ngay trong ứng dụng**, bổ sung mục **Thông tin** ngắn gọn (3 khối) và tinh chỉnh giao diện di động/máy tính.

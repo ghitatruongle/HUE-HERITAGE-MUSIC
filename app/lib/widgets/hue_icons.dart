@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../services/locale_provider.dart';
 
 class HueIcons {
   static const IconData accountCircle = Icons.account_circle_outlined;
   static const IconData addCircle = Icons.add_circle_outlined;
   static const IconData adminPanel = Icons.admin_panel_settings_outlined;
   static const IconData alternateEmail = Icons.alternate_email_outlined;
+  static const IconData arrowBack = Icons.arrow_back_outlined;
   static const IconData arrowDownward = Icons.arrow_downward_outlined;
   static const IconData arrowForward = Icons.arrow_forward;
   static const IconData arrowForwardIos = Icons.arrow_forward_ios;
@@ -23,6 +27,7 @@ class HueIcons {
   static const IconData cleaningServices = Icons.cleaning_services_outlined;
   static const IconData close = Icons.close_outlined;
   static const IconData cloud = Icons.cloud_outlined;
+  static const IconData cloudOff = Icons.cloud_off_outlined;
   static const IconData compareArrows = Icons.compare_arrows_outlined;
   static const IconData computer = Icons.computer_outlined;
   static const IconData confirmationNumber = Icons.confirmation_number_outlined;
@@ -38,9 +43,12 @@ class HueIcons {
   static const IconData edit = Icons.edit_outlined;
   static const IconData error = Icons.error_outlined;
   static const IconData expandMore = Icons.expand_more_outlined;
+  static const IconData favorite = Icons.favorite;
+  static const IconData favoriteBorder = Icons.favorite_border_outlined;
   static const IconData flag = Icons.flag_outlined;
   static const IconData folderOpen = Icons.folder_open_outlined;
   static const IconData formatQuote = Icons.format_quote_outlined;
+  static const IconData forward10 = Icons.forward_10_outlined;
   static const IconData graphicEq = Icons.graphic_eq_outlined;
   static const IconData gridView = Icons.grid_view_outlined;
   static const IconData healing = Icons.healing_outlined;
@@ -83,7 +91,9 @@ class HueIcons {
   static const IconData recordDot = Icons.fiber_manual_record_outlined;
   static const IconData recordVoiceOver = Icons.record_voice_over_outlined;
   static const IconData refresh = Icons.refresh_outlined;
+  static const IconData repeat = Icons.repeat_outlined;
   static const IconData replay = Icons.replay_outlined;
+  static const IconData replay10 = Icons.replay_10_outlined;
   static const IconData schedule = Icons.schedule_outlined;
   static const IconData school = Icons.school_outlined;
   static const IconData search = Icons.search_outlined;
@@ -93,6 +103,7 @@ class HueIcons {
   static const IconData shuffle = Icons.shuffle_outlined;
   static const IconData smartDisplay = Icons.smart_display_outlined;
   static const IconData smartphone = Icons.smartphone_outlined;
+  static const IconData speed = Icons.speed_outlined;
   static const IconData stop = Icons.stop_outlined;
   static const IconData storage = Icons.storage_outlined;
   static const IconData task = Icons.task_outlined;
@@ -111,6 +122,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.addCircle: 'Thêm',
   HueIcons.adminPanel: 'Quản trị',
   HueIcons.alternateEmail: 'Email',
+  HueIcons.arrowBack: 'Quay lại',
   HueIcons.arrowDownward: 'Xuống dưới',
   HueIcons.arrowForward: 'Tiếp theo',
   HueIcons.arrowForwardIos: 'Tiếp theo',
@@ -129,6 +141,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.cleaningServices: 'Dọn dẹp',
   HueIcons.close: 'Đóng',
   HueIcons.cloud: 'API trực tuyến',
+  HueIcons.cloudOff: 'Ngoại tuyến',
   HueIcons.compareArrows: 'So sánh',
   HueIcons.computer: 'Thiết bị',
   HueIcons.confirmationNumber: 'Phiếu',
@@ -144,9 +157,12 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.edit: 'Sửa',
   HueIcons.error: 'Lỗi',
   HueIcons.expandMore: 'Mở rộng',
+  HueIcons.favorite: 'Yêu thích',
+  HueIcons.favoriteBorder: 'Thêm yêu thích',
   HueIcons.flag: 'Đánh dấu',
   HueIcons.folderOpen: 'Mở thư mục',
   HueIcons.formatQuote: 'Trích dẫn',
+  HueIcons.forward10: 'Tới 10 giây',
   HueIcons.graphicEq: 'Dải tần âm',
   HueIcons.gridView: 'Lưới',
   HueIcons.healing: 'Khôi phục',
@@ -189,7 +205,9 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.recordDot: 'Đang ghi',
   HueIcons.recordVoiceOver: 'Thu giọng',
   HueIcons.refresh: 'Làm mới',
+  HueIcons.repeat: 'Lặp lại',
   HueIcons.replay: 'Phát lại',
+  HueIcons.replay10: 'Lùi 10 giây',
   HueIcons.schedule: 'Lịch',
   HueIcons.school: 'Học',
   HueIcons.search: 'Tìm kiếm',
@@ -199,6 +217,7 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.shuffle: 'Ngẫu nhiên',
   HueIcons.smartDisplay: 'YouTube',
   HueIcons.smartphone: 'Thiết bị di động',
+  HueIcons.speed: 'Tốc độ',
   HueIcons.stop: 'Dừng',
   HueIcons.storage: 'Lưu trữ',
   HueIcons.task: 'Tác vụ',
@@ -210,6 +229,120 @@ final Map<IconData, String> hueIconLabels = {
   HueIcons.warning: 'Cảnh báo',
   HueIcons.waves: 'Sóng âm',
   HueIcons.workspacePremium: 'Cao cấp',
+};
+
+final Map<IconData, String> hueIconLabelsEn = {
+  HueIcons.accountCircle: 'Account',
+  HueIcons.addCircle: 'Add',
+  HueIcons.adminPanel: 'Admin',
+  HueIcons.alternateEmail: 'Email',
+  HueIcons.arrowBack: 'Back',
+  HueIcons.arrowDownward: 'Down',
+  HueIcons.arrowForward: 'Next',
+  HueIcons.arrowForwardIos: 'Next',
+  HueIcons.arrowUpward: 'Up',
+  HueIcons.audioFile: 'Audio file',
+  HueIcons.autoAwesome: 'Create',
+  HueIcons.autoFixHigh: 'Auto enhance',
+  HueIcons.block: 'Block',
+  HueIcons.brightness: 'Brightness',
+  HueIcons.bugReport: 'Report bug',
+  HueIcons.build: 'Maintenance',
+  HueIcons.checkCircle: 'Confirmed',
+  HueIcons.check: 'Confirm',
+  HueIcons.chevronLeft: 'Previous',
+  HueIcons.chevronRight: 'Expand',
+  HueIcons.cleaningServices: 'Clean up',
+  HueIcons.close: 'Close',
+  HueIcons.cloud: 'Online API',
+  HueIcons.cloudOff: 'Offline',
+  HueIcons.compareArrows: 'Compare',
+  HueIcons.computer: 'Device',
+  HueIcons.confirmationNumber: 'Ticket',
+  HueIcons.contentCut: 'Cut',
+  HueIcons.copy: 'Copy',
+  HueIcons.darkMode: 'Dark mode',
+  HueIcons.delete: 'Delete',
+  HueIcons.deleteSweep: 'Clear all',
+  HueIcons.dns: 'Server',
+  HueIcons.download: 'Download',
+  HueIcons.draw: 'Draw',
+  HueIcons.engineering: 'Contributor',
+  HueIcons.edit: 'Edit',
+  HueIcons.error: 'Error',
+  HueIcons.expandMore: 'Expand',
+  HueIcons.favorite: 'Favorite',
+  HueIcons.favoriteBorder: 'Add favorite',
+  HueIcons.flag: 'Flag',
+  HueIcons.folderOpen: 'Open folder',
+  HueIcons.formatQuote: 'Quote',
+  HueIcons.forward10: 'Forward 10s',
+  HueIcons.graphicEq: 'Frequency spectrum',
+  HueIcons.gridView: 'Grid',
+  HueIcons.healing: 'Restore',
+  HueIcons.headphones: 'Headphones',
+  HueIcons.help: 'Help',
+  HueIcons.history: 'History',
+  HueIcons.historyToggleOff: 'History',
+  HueIcons.home: 'Home',
+  HueIcons.info: 'Info',
+  HueIcons.keyOff: 'Key disabled',
+  HueIcons.language: 'Language',
+  HueIcons.lightMode: 'Light mode',
+  HueIcons.libraryMusic: 'Music library',
+  HueIcons.lightbulb: 'Tip',
+  HueIcons.link: 'Link',
+  HueIcons.lock: 'Lock',
+  HueIcons.lockReset: 'Reset password',
+  HueIcons.login: 'Sign in',
+  HueIcons.logout: 'Sign out',
+  HueIcons.manageAccounts: 'Manage accounts',
+  HueIcons.memory: 'Hardware',
+  HueIcons.menu: 'Menu',
+  HueIcons.menuBook: 'Guide',
+  HueIcons.menuOpen: 'Open menu',
+  HueIcons.mic: 'Microphone',
+  HueIcons.micOff: 'Mute mic',
+  HueIcons.musicNote: 'Music note',
+  HueIcons.musicOff: 'Audio off',
+  HueIcons.openInNew: 'Open link',
+  HueIcons.pauseCircle: 'Pause',
+  HueIcons.peopleAlt: 'Users',
+  HueIcons.person: 'User',
+  HueIcons.personAdd: 'Add user',
+  HueIcons.personRemove: 'Remove user',
+  HueIcons.phonelinkErase: 'Remove device',
+  HueIcons.piano: 'Piano',
+  HueIcons.playArrow: 'Play',
+  HueIcons.playCircle: 'Play',
+  HueIcons.queryStats: 'Analysis',
+  HueIcons.recordDot: 'Recording',
+  HueIcons.recordVoiceOver: 'Record vocal',
+  HueIcons.refresh: 'Refresh',
+  HueIcons.repeat: 'Loop',
+  HueIcons.replay: 'Replay',
+  HueIcons.replay10: 'Back 10s',
+  HueIcons.schedule: 'Schedule',
+  HueIcons.school: 'Learn',
+  HueIcons.search: 'Search',
+  HueIcons.security: 'Security',
+  HueIcons.settings: 'Settings',
+  HueIcons.settingsSuggest: 'Suggested settings',
+  HueIcons.shuffle: 'Shuffle',
+  HueIcons.smartDisplay: 'YouTube',
+  HueIcons.smartphone: 'Mobile device',
+  HueIcons.speed: 'Speed',
+  HueIcons.stop: 'Stop',
+  HueIcons.storage: 'Storage',
+  HueIcons.task: 'Task',
+  HueIcons.uploadFile: 'Upload',
+  HueIcons.verified: 'Verified',
+  HueIcons.visibility: 'Show',
+  HueIcons.visibilityOff: 'Hide',
+  HueIcons.vpnKey: 'Access key',
+  HueIcons.warning: 'Warning',
+  HueIcons.waves: 'Waveform',
+  HueIcons.workspacePremium: 'Premium',
 };
 
 class HueIcon extends StatelessWidget {
@@ -228,13 +361,25 @@ class HueIcon extends StatelessWidget {
     this.decorative = false,
   });
 
+  String? _resolvedLabel(BuildContext context) {
+    if (decorative) return null;
+    if (semanticLabel != null) return semanticLabel;
+    bool isVi = true;
+    try {
+      isVi = Provider.of<LocaleProvider>(context).isVietnamese;
+    } on ProviderNotFoundException {
+      isVi = true;
+    }
+    return isVi ? hueIconLabels[icon] : (hueIconLabelsEn[icon] ?? hueIconLabels[icon]);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Icon(
       icon,
       size: size,
       color: color,
-      semanticLabel: decorative ? null : (semanticLabel ?? hueIconLabels[icon]),
+      semanticLabel: _resolvedLabel(context),
     );
   }
 }

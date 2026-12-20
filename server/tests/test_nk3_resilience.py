@@ -150,7 +150,7 @@ def test_transcribe_endpoint_503_when_engine_busy(monkeypatch):
     client = TestClient(app)
     r = client.post(
         "/api/music/transcribe",
-        files={"file": ("tone.wav", b"\x00" * 64, "audio/wav")},
+        files={"file": ("tone.wav", b"RIFF\x34\x00\x00\x00WAVEfmt " + b"\x00" * 44, "audio/wav")},
         data={"bpm": "60"},
     )
     assert r.status_code == 503, r.text
@@ -167,7 +167,7 @@ def test_evaluate_endpoint_503_when_engine_busy(monkeypatch):
     client = TestClient(app)
     r = client.post(
         "/api/music/evaluate",
-        files={"file": ("tone.wav", b"\x00" * 64, "audio/wav")},
+        files={"file": ("tone.wav", b"RIFF\x34\x00\x00\x00WAVEfmt " + b"\x00" * 44, "audio/wav")},
         data={"bpm": "60", "truth": "[]"},
     )
     assert r.status_code == 503, r.text

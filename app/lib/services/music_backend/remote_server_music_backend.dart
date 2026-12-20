@@ -40,6 +40,11 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) =>
       _api.singOriginal(
         heritageId: heritageId,
@@ -49,6 +54,11 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
         strength: strength,
         duration: duration,
         seed: seed,
+        styleMode: styleMode,
+        vocalLanguage: vocalLanguage,
+        bpm: bpm,
+        keyscale: keyscale,
+        timesignature: timesignature,
       );
 
   @override
@@ -62,6 +72,11 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) =>
       _api.singNewLyrics(
         heritageId: heritageId,
@@ -73,6 +88,11 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
         strength: strength,
         duration: duration,
         seed: seed,
+        styleMode: styleMode,
+        vocalLanguage: vocalLanguage,
+        bpm: bpm,
+        keyscale: keyscale,
+        timesignature: timesignature,
       );
 
   @override
@@ -86,6 +106,12 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) =>
       _api.coverHeritage(
         heritageId: heritageId,
@@ -97,6 +123,12 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
         lora: lora,
         strength: strength,
         duration: duration,
+        seed: seed,
+        styleMode: styleMode,
+        vocalLanguage: vocalLanguage,
+        bpm: bpm,
+        keyscale: keyscale,
+        timesignature: timesignature,
       );
 
   @override
@@ -113,6 +145,12 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   }) =>
       _api.coverUpload(
         filePath: filePath,
@@ -127,6 +165,12 @@ class RemoteServerMusicBackend implements MusicGenerationBackend {
         lora: lora,
         strength: strength,
         duration: duration,
+        seed: seed,
+        styleMode: styleMode,
+        vocalLanguage: vocalLanguage,
+        bpm: bpm,
+        keyscale: keyscale,
+        timesignature: timesignature,
       );
 
   @override

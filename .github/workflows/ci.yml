@@ -16,6 +16,19 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
+      - name: Check native hygiene and tag version
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cmp -s app/native/acestep_core/acestep_bridge.h app/native/acestep_apple/bridge/acestep_bridge.h
+          ! grep -rU $'\r' app/native/acestep_core/patches/ app/tool/*.sh
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            PUB_VER="$(grep '^version:' app/pubspec.yaml | head -n1 | awk '{print $2}' | cut -d+ -f1)"
+            SRV_VER="$(grep -E 'version="[^"]+"' server/app/main.py | head -n1 | sed -E 's/.*version="([^"]+)".*/\1/')"
+            test "${TAG}" = "${PUB_VER}"
+            test "${TAG}" = "${SRV_VER}"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -24,6 +37,13 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: flutter build web --release
+      - name: Zip web bundle
+        working-directory: app/build
+        run: zip -qr "$GITHUB_WORKSPACE/hue-heritage-music-web.zip" web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-zip
+          path: hue-heritage-music-web.zip
 
   server:
     runs-on: ubuntu-latest
@@ -64,7 +84,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $spirvCfg = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $spirvCfg) {
-            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers-src
+            git clone --depth 1 --branch vulkan-sdk-1.4.309.0 https://github.com/KhronosGroup/SPIRV-Headers.git spirv-headers-src
             if ($LASTEXITCODE -ne 0) { throw "SPIRV-Headers clone failed" }
             cmake -S spirv-headers-src -B build-spirv-headers -DCMAKE_INSTALL_PREFIX="$env:VULKAN_SDK"
             if ($LASTEXITCODE -ne 0) { throw "SPIRV-Headers configure failed" }
@@ -194,14 +214,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/android/app/src/main/jniLibs/arm64-v8a
-          key: acestep-android-v2-${{ hashFiles('app/native/acestep_core/CMakeLists.txt', 'app/native/acestep_core/acestep_bridge.*', 'app/native/acestep_core/patches/*', 'app/android/app/src/main/cpp/acestep_jni.cpp', 'app/tool/build_acestep_android.sh', 'app/tool/prepare_acestep_source.sh') }}
+          key: acestep-android-v3-${{ hashFiles('app/native/acestep_core/CMakeLists.txt', 'app/native/acestep_core/acestep_bridge.*', 'app/native/acestep_core/patches/*', 'app/android/app/src/main/cpp/acestep_jni.cpp', 'app/tool/build_acestep_android.sh', 'app/tool/prepare_acestep_source.sh') }}
       - name: Build Android AceStep JNI libs
         if: steps.cache-acestep-android.outputs.cache-hit != 'true'
         run: |
           set -eo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           NDK_DIR=""
-          for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${SDK_ROOT}/ndk/"27* "${SDK_ROOT}/ndk/"*; do
+          for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${SDK_ROOT}/ndk/"28* "${SDK_ROOT}/ndk/"*; do
             if [ -n "$d" ] && [ -f "$d/build/cmake/android.toolchain.cmake" ]; then
               NDK_DIR="$d"
               break
@@ -209,23 +229,35 @@ jobs:
           done
           if [ -z "${NDK_DIR}" ]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-            yes | "${SDKMANAGER}" "ndk;27.0.12077973" >/dev/null
-            NDK_DIR="${SDK_ROOT}/ndk/27.0.12077973"
+            yes | "${SDKMANAGER}" "ndk;28.2.13676358" >/dev/null
+            NDK_DIR="${SDK_ROOT}/ndk/28.2.13676358"
           fi
           export ANDROID_NDK_HOME="${NDK_DIR}"
           SRC_DIR="$(bash app/tool/prepare_acestep_source.sh | tail -n 1)"
           ACESTEP_SRC="${SRC_DIR}" bash app/tool/build_acestep_android.sh
-      - name: Verify Android JNI libs
+      - name: Verify Android JNI libs and 16 KB alignment
         run: |
+          set -euo pipefail
           JNI_DIR="app/android/app/src/main/jniLibs/arm64-v8a"
           test -f "${JNI_DIR}/libacestep_jni.so"
           test -f "${JNI_DIR}/libggml-vulkan.so"
           ls "${JNI_DIR}"/libggml-cpu*.so >/dev/null
-          for f in "${JNI_DIR}/libacestep_jni.so" "${JNI_DIR}/libggml-vulkan.so" "${JNI_DIR}"/libggml-cpu*.so; do
+          for f in "${JNI_DIR}"/*.so; do
             if readelf -d "$f" | grep -E "NEEDED.*/"; then
               echo "Invalid DT_NEEDED path in $f"
               exit 1
             fi
+            readelf -l "$f" | awk '
+              /LOAD/ { in_load=1; if (NF >= 7) { a=$NF; in_load=0; check(a) } next }
+              in_load { a=$NF; in_load=0; check(a) }
+              function check(val) {
+                if (val == "0x1000" || val == "0x2000" || val == "2**12" || val == "2**13") {
+                  print "Under-aligned LOAD segment (" val ") in '"$f"'"
+                  bad=1
+                }
+              }
+              END { exit bad }
+            '
           done
       - uses: subosito/flutter-action@v2
         with:
@@ -233,8 +265,29 @@ jobs:
           flutter-version: 3.44.8
       - working-directory: app
         run: flutter pub get
-      - working-directory: app
+      - name: Decode Android release keystore
+        id: decode-keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64}" ]; then
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/hhm-release.jks"
+            chmod 600 "${RUNNER_TEMP}/hhm-release.jks"
+            echo "keystore_path=${RUNNER_TEMP}/hhm-release.jks" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build Android release APK
+        working-directory: app
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.decode-keystore.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
         run: flutter build apk --release
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/hhm-release.jks"
       - name: Collect APK
         run: cp app/build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/hue-heritage-music-android.apk"
       - uses: actions/upload-artifact@v4
@@ -250,29 +303,21 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.44.8
-      - working-directory: app
-        run: flutter pub get
-      - working-directory: app
-        run: flutter build web --release
-      - name: Zip web
-        run: |
-          cd app/build
-          zip -qr hue-heritage-music-web.zip web
-          mkdir -p "$GITHUB_WORKSPACE/release-files"
-          mv hue-heritage-music-web.zip "$GITHUB_WORKSPACE/release-files/"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts-dl
-      - name: Collect all installers
+      - name: Collect all installers and checksums
         run: |
-          cp artifacts-dl/windows-zip/hue-heritage-music-windows.zip release-files/ 2>/dev/null || true
-          cp artifacts-dl/linux-zip/hue-heritage-music-linux.zip release-files/ 2>/dev/null || true
-          cp artifacts-dl/android-apk/hue-heritage-music-android.apk release-files/ 2>/dev/null || true
-          ls -la release-files
+          set -euo pipefail
+          mkdir -p release-files
+          cp artifacts-dl/web-zip/hue-heritage-music-web.zip release-files/
+          cp artifacts-dl/windows-zip/hue-heritage-music-windows.zip release-files/
+          cp artifacts-dl/linux-zip/hue-heritage-music-linux.zip release-files/
+          cp artifacts-dl/android-apk/hue-heritage-music-android.apk release-files/
+          cd release-files
+          sha256sum hue-heritage-music-* > SHA256SUMS.txt
+          ls -la
       - uses: softprops/action-gh-release@v2
         with:
+          name: Hue Heritage Music ${{ github.ref_name }}
           files: release-files/*

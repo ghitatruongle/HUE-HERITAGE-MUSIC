@@ -30,6 +30,87 @@ class GenerationCancelled(Exception):
 _avail_lock = threading.Lock()
 _avail_cache = {"ts": 0.0, "ok": False, "backend": "python"}
 
+_ORIG_HTTPX_GET = httpx.get
+_ORIG_HTTPX_POST = httpx.post
+_HTTP_CLIENT_LOCK = threading.Lock()
+_HTTP_CLIENT = None
+
+_LORA_SYNC_LOCK = threading.Lock()
+_LORA_STATE = {"loaded_path": "", "active": False, "scale": None}
+
+
+def _get_client():
+    global _HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+            _HTTP_CLIENT = httpx.Client(
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                timeout=httpx.Timeout(120.0, connect=5.0),
+            )
+        return _HTTP_CLIENT
+
+
+def _http_get(url: str, **kwargs):
+    if httpx.get is not _ORIG_HTTPX_GET:
+        return httpx.get(url, **kwargs)
+    return _get_client().get(url, **kwargs)
+
+
+def _http_post(url: str, **kwargs):
+    if httpx.post is not _ORIG_HTTPX_POST:
+        return httpx.post(url, **kwargs)
+    return _get_client().post(url, **kwargs)
+
+
+def reset_lora_state() -> None:
+    with _LORA_SYNC_LOCK:
+        _LORA_STATE["loaded_path"] = ""
+        _LORA_STATE["active"] = False
+        _LORA_STATE["scale"] = None
+
+
+def _post_lora_endpoint(path: str, payload: dict) -> bool:
+    r = _http_post(_api_url() + path, json=payload, timeout=15.0)
+    if getattr(r, "status_code", 200) in (404, 405):
+        return False
+    r.raise_for_status()
+    return True
+
+
+def _sync_remote_lora(lora: str, strength: float) -> str:
+    resolved = ""
+    if lora:
+        from . import lora_adapter
+        resolved = lora_adapter.resolve(lora) or ""
+    with _LORA_SYNC_LOCK:
+        if resolved:
+            if _LORA_STATE["loaded_path"] != resolved:
+                if _post_lora_endpoint("/v1/lora/load", {"lora_path": resolved}):
+                    _LORA_STATE["loaded_path"] = resolved
+            if _post_lora_endpoint("/v1/lora/toggle", {"use_lora": True}):
+                _LORA_STATE["active"] = True
+            if _post_lora_endpoint("/v1/lora/scale", {"scale": float(strength)}):
+                _LORA_STATE["scale"] = float(strength)
+        elif _LORA_STATE["loaded_path"] or _LORA_STATE["active"]:
+            _post_lora_endpoint("/v1/lora/toggle", {"use_lora": False})
+            _post_lora_endpoint("/v1/lora/unload", {})
+            _LORA_STATE["loaded_path"] = ""
+            _LORA_STATE["active"] = False
+            _LORA_STATE["scale"] = None
+    return resolved
+
+
+def _cancel_remote(task_id: str, backend: str) -> None:
+    if not task_id:
+        return
+    try:
+        if backend == "cpp":
+            _http_post(_api_url() + "/cancel", json={"id": task_id}, timeout=3.0)
+        else:
+            _http_post(_api_url() + "/cancel_task", json={"task_id": task_id}, timeout=3.0)
+    except Exception:
+        pass
+
 
 def _api_url() -> str:
     return settings.acestep_api_url.rstrip("/")
@@ -37,7 +118,7 @@ def _api_url() -> str:
 
 def _probe_cpp(url: str) -> bool:
     try:
-        r = httpx.get(url + "/props", timeout=2.0)
+        r = _http_get(url + "/props", timeout=2.0)
         return r.status_code == 200
     except Exception:
         return False
@@ -58,7 +139,7 @@ def _check_available() -> bool:
             _set_detected_backend("cpp")
             return True
         try:
-            r = httpx.get(url + "/health", timeout=2.0)
+            r = _http_get(url + "/health", timeout=2.0)
             if r.status_code == 200:
                 _set_detected_backend("cpp")
                 return True
@@ -66,7 +147,7 @@ def _check_available() -> bool:
             pass
         return False
     try:
-        r = httpx.get(url + "/health", timeout=2.0)
+        r = _http_get(url + "/health", timeout=2.0)
         if r.status_code == 200:
             detected = "python"
             if mode == "auto":
@@ -115,6 +196,7 @@ def invalidate_availability() -> None:
         _avail_cache["ts"] = 0.0
         _avail_cache["ok"] = False
         _avail_cache["backend"] = "python"
+    reset_lora_state()
 
 
 def base_dir():
@@ -143,10 +225,10 @@ def models_list():
     if not api_available():
         raise EngineUnavailable("engine offline")
     if active_backend() == "cpp":
-        r = httpx.get(url + "/props", timeout=10.0)
+        r = _http_get(url + "/props", timeout=10.0)
         r.raise_for_status()
         return r.json()
-    r = httpx.get(url + "/list_models", timeout=10.0)
+    r = _http_get(url + "/list_models", timeout=10.0)
     r.raise_for_status()
     return r.json()
 
@@ -196,6 +278,22 @@ def _normalize_generation_args(
     }
 
 
+def _apply_metas(payload: dict, bpm=None, keyscale: str = "", timesignature: str = "") -> None:
+    if bpm not in (None, ""):
+        try:
+            bpm_val = int(round(float(bpm)))
+            if bpm_val > 0:
+                payload["bpm"] = bpm_val
+        except (TypeError, ValueError):
+            pass
+    ks = (keyscale or "").strip()
+    if ks:
+        payload["keyscale"] = ks
+    ts = (timesignature or "").strip()
+    if ts:
+        payload["timesignature"] = ts
+
+
 def _release(
     prompt: str,
     duration: int,
@@ -213,6 +311,9 @@ def _release(
     shift: float = DEFAULT_SHIFT,
     cover_noise_strength: float = DEFAULT_COVER_NOISE_STRENGTH,
     audio_cover_strength: float = DEFAULT_AUDIO_COVER_STRENGTH,
+    bpm=None,
+    keyscale: str = "",
+    timesignature: str = "",
 ) -> str:
     norm = _normalize_generation_args(
         lyrics=lyrics,
@@ -223,6 +324,7 @@ def _release(
         cover_noise_strength=cover_noise_strength,
         audio_cover_strength=audio_cover_strength,
     )
+    resolved_lora = _sync_remote_lora(lora, strength)
     payload = {
         "prompt": prompt,
         "lyrics": norm["lyrics"],
@@ -239,16 +341,16 @@ def _release(
     if seed > 0:
         payload["use_random_seed"] = False
         payload["seed"] = seed
-    if lora:
-        from . import lora_adapter
-        payload["lora_path"] = lora_adapter.resolve(lora) or ""
+    if resolved_lora:
+        payload["lora_path"] = resolved_lora
         payload["lora_weight"] = strength
+    _apply_metas(payload, bpm=bpm, keyscale=keyscale, timesignature=timesignature)
     if norm["task_type"] == "cover" and norm["src_audio_path"]:
         payload["task_type"] = "cover"
         payload["src_audio_path"] = norm["src_audio_path"]
         payload["cover_noise_strength"] = norm["cover_noise_strength"]
         payload["audio_cover_strength"] = norm["audio_cover_strength"]
-    r = httpx.post(_api_url() + "/release_task", json=payload, timeout=30.0)
+    r = _http_post(_api_url() + "/release_task", json=payload, timeout=30.0)
     r.raise_for_status()
     body = r.json()
     task_id = (body.get("data") or {}).get("task_id")
@@ -274,6 +376,9 @@ def _build_cpp_payload(
     shift: float = DEFAULT_SHIFT,
     cover_noise_strength: float = DEFAULT_COVER_NOISE_STRENGTH,
     audio_cover_strength: float = DEFAULT_AUDIO_COVER_STRENGTH,
+    bpm=None,
+    keyscale: str = "",
+    timesignature: str = "",
 ) -> dict:
     norm = _normalize_generation_args(
         lyrics=lyrics,
@@ -302,6 +407,7 @@ def _build_cpp_payload(
         from . import lora_adapter
         payload["lora_path"] = lora_adapter.resolve(lora) or ""
         payload["lora_scale"] = float(strength)
+    _apply_metas(payload, bpm=bpm, keyscale=keyscale, timesignature=timesignature)
     if norm["task_type"] == "cover" and norm["src_audio_path"]:
         payload["task_type"] = "cover"
         payload["src_audio_path"] = norm["src_audio_path"]
@@ -327,6 +433,9 @@ def _release_cpp(
     shift: float = DEFAULT_SHIFT,
     cover_noise_strength: float = DEFAULT_COVER_NOISE_STRENGTH,
     audio_cover_strength: float = DEFAULT_AUDIO_COVER_STRENGTH,
+    bpm=None,
+    keyscale: str = "",
+    timesignature: str = "",
 ) -> str:
     payload = _build_cpp_payload(
         prompt=prompt,
@@ -345,8 +454,11 @@ def _release_cpp(
         shift=shift,
         cover_noise_strength=cover_noise_strength,
         audio_cover_strength=audio_cover_strength,
+        bpm=bpm,
+        keyscale=keyscale,
+        timesignature=timesignature,
     )
-    r = httpx.post(_api_url() + "/synth", json=payload, timeout=30.0)
+    r = _http_post(_api_url() + "/synth", json=payload, timeout=30.0)
     r.raise_for_status()
     body = r.json()
     task_id = body.get("id") or body.get("job_id") or body.get("task_id") or (body.get("data") or {}).get("task_id")
@@ -356,7 +468,7 @@ def _release_cpp(
 
 
 def _query(task_id: str):
-    r = httpx.post(
+    r = _http_post(
         _api_url() + "/query_result",
         json={"task_id_list": [task_id]},
         timeout=30.0,
@@ -367,19 +479,19 @@ def _query(task_id: str):
 
 
 def _query_cpp(task_id: str):
-    r = httpx.get(_api_url() + "/job", params={"id": task_id}, timeout=30.0)
+    r = _http_get(_api_url() + "/job", params={"id": task_id}, timeout=30.0)
     r.raise_for_status()
     return r.json()
 
 
 def _download(url_path: str) -> bytes:
-    r = httpx.get(_api_url() + url_path, timeout=120.0)
+    r = _http_get(_api_url() + url_path, timeout=120.0)
     r.raise_for_status()
     return r.content
 
 
 def _download_cpp(task_id: str) -> bytes:
-    r = httpx.get(_api_url() + "/job", params={"id": task_id, "result": "1"}, timeout=120.0)
+    r = _http_get(_api_url() + "/job", params={"id": task_id, "result": "1"}, timeout=120.0)
     r.raise_for_status()
     return r.content
 
@@ -402,6 +514,9 @@ def generate(
     shift=DEFAULT_SHIFT,
     cover_noise_strength=DEFAULT_COVER_NOISE_STRENGTH,
     audio_cover_strength=DEFAULT_AUDIO_COVER_STRENGTH,
+    bpm=None,
+    keyscale="",
+    timesignature="",
 ):
     if not api_available():
         raise EngineUnavailable("engine offline (acestep-api not reachable)")
@@ -424,10 +539,14 @@ def generate(
             shift=shift,
             cover_noise_strength=cover_noise_strength,
             audio_cover_strength=audio_cover_strength,
+            bpm=bpm,
+            keyscale=keyscale,
+            timesignature=timesignature,
         )
         deadline = time.time() + POLL_TIMEOUT
         while time.time() < deadline:
             if should_cancel is not None and should_cancel():
+                _cancel_remote(task_id, "cpp")
                 raise GenerationCancelled("cancelled by user")
             time.sleep(POLL_INTERVAL)
             entry = _query_cpp(task_id)
@@ -464,10 +583,14 @@ def generate(
         shift=shift,
         cover_noise_strength=cover_noise_strength,
         audio_cover_strength=audio_cover_strength,
+        bpm=bpm,
+        keyscale=keyscale,
+        timesignature=timesignature,
     )
     deadline = time.time() + POLL_TIMEOUT
     while time.time() < deadline:
         if should_cancel is not None and should_cancel():
+            _cancel_remote(task_id, "python")
             raise GenerationCancelled("cancelled by user")
         time.sleep(POLL_INTERVAL)
         entry = _query(task_id)

@@ -10,7 +10,7 @@ CORE_DIR="${APP_DIR}/native/acestep_core"
 APPLE_BRIDGE_DIR="${APPLE_DIR}/bridge"
 BUILD_TMP="${APPLE_DIR}/.build"
 XCFRAMEWORK_OUT="${APPLE_DIR}/AceStepCore.xcframework"
-ACESTEP_SRC="${ACESTEP_SRC:-}"
+ACESTEP_SRC="${ACESTEP_SRC:-${CORE_DIR}/acestep_src}"
 
 if [ -z "${ACESTEP_SRC}" ] || [ ! -d "${ACESTEP_SRC}/src" ]; then
   echo "Set ACESTEP_SRC to your local acestep.cpp checkout (missing src/)" >&2

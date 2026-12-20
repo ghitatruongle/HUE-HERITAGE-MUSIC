@@ -16,6 +16,9 @@ if [ ! -d "${TARGET_DIR}/.git" ]; then
   git clone --recursive "${UPSTREAM_URL}" "${TARGET_DIR}"
 fi
 
+if ! git -C "${TARGET_DIR}" cat-file -e "${UPSTREAM_SHA}^{commit}" 2>/dev/null; then
+  git -C "${TARGET_DIR}" fetch --all --tags
+fi
 git -C "${TARGET_DIR}" checkout -f "${UPSTREAM_SHA}"
 git -C "${TARGET_DIR}" reset --hard "${UPSTREAM_SHA}"
 git -C "${TARGET_DIR}" clean -fdx

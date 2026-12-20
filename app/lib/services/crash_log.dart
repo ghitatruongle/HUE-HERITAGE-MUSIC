@@ -13,6 +13,13 @@ class CrashLog {
   static bool _flushed = false;
   static bool _flushing = false;
 
+  @visibleForTesting
+  static void resetForTest() {
+    _pending = null;
+    _flushed = false;
+    _flushing = false;
+  }
+
   static Future<void> write(String message) async {
     if (kIsWeb) {
       return;

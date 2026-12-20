@@ -8,7 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/localization/app_strings.dart';
 import '../../models/heritage_item.dart';
+import '../locale_provider.dart';
 
 class LocalCreationEntry {
   final String id;
@@ -22,6 +24,9 @@ class LocalCreationEntry {
   final int durationSec;
   final DateTime createdAt;
   final int sizeBytes;
+  final String modelId;
+  final String quant;
+  final int seed;
 
   const LocalCreationEntry({
     required this.id,
@@ -35,6 +40,9 @@ class LocalCreationEntry {
     this.durationSec = 0,
     required this.createdAt,
     this.sizeBytes = 0,
+    this.modelId = '',
+    this.quant = '',
+    this.seed = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -49,6 +57,9 @@ class LocalCreationEntry {
         'durationSec': durationSec,
         'createdAt': createdAt.toIso8601String(),
         'sizeBytes': sizeBytes,
+        'modelId': modelId,
+        'quant': quant,
+        'seed': seed,
       };
 
   static LocalCreationEntry fromJson(Map<String, dynamic> j) => LocalCreationEntry(
@@ -63,6 +74,9 @@ class LocalCreationEntry {
         durationSec: (j['durationSec'] as num?)?.toInt() ?? 0,
         createdAt: DateTime.tryParse(j['createdAt']?.toString() ?? '') ?? DateTime.now(),
         sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+        modelId: j['modelId']?.toString() ?? '',
+        quant: j['quant']?.toString() ?? '',
+        seed: (j['seed'] as num?)?.toInt() ?? 0,
       );
 
   HeritageItem toHeritageItem() {
@@ -78,13 +92,24 @@ class LocalCreationEntry {
       if (durationSec > 0) '${durationSec}s',
       if (vocal.trim().isNotEmpty) vocal.trim(),
       if (tempo.trim().isNotEmpty) tempo.trim(),
+      if (quant.trim().isNotEmpty) quant.trim(),
+      if (seed > 0) 'seed $seed',
     ];
+    final modelLabel = modelId.trim().isNotEmpty
+        ? (modelId.trim() == 'ghm_v1'
+            ? 'GHM V1'
+            : (modelId.trim() == 'ghm_v1_preview' ? 'GHM V1 Preview' : modelId.trim()))
+        : 'GHM V1 Preview';
+    final artistLabel = quant.trim().isNotEmpty
+        ? '$modelLabel ${quant.trim()} (Local AI)'
+        : '$modelLabel (Local AI)';
+    final s = AppStrings(LocaleProvider.currentLanguageCode);
     return HeritageItem(
       id: 'local_creation_$id',
       title: displayTitle,
-      type: 'AI sáng tạo trên máy',
-      genre: 'Sáng tạo AI',
-      artist: 'GHM V1 Preview (Local AI)',
+      type: s.localCreationType,
+      genre: s.localCreationGenre,
+      artist: artistLabel,
       lyrics: lyrics,
       recordedTime: '$dd/$mm/$yyyy $hh:$min',
       notes: metaParts.join(' · '),
@@ -199,6 +224,9 @@ class LocalCreationsStore extends ChangeNotifier {
           durationSec: entry.durationSec > 0 ? entry.durationSec : _estimateWavDuration(size),
           createdAt: entry.createdAt,
           sizeBytes: size,
+          modelId: entry.modelId,
+          quant: entry.quant,
+          seed: entry.seed,
         ));
         changed = true;
       } else {
@@ -221,9 +249,10 @@ class LocalCreationsStore extends ChangeNotifier {
           final mm = dt.month.toString().padLeft(2, '0');
           final hh = dt.hour.toString().padLeft(2, '0');
           final min = dt.minute.toString().padLeft(2, '0');
+          final fallbackS = AppStrings(LocaleProvider.currentLanguageCode);
           verified.add(LocalCreationEntry(
             id: stem,
-            title: 'Bản nhạc AI trên máy ($dd/$mm $hh:$min)',
+            title: fallbackS.localCreationFallbackTitle('$dd/$mm $hh:$min'),
             kind: 'sing_original',
             filePath: path,
             durationSec: _estimateWavDuration(stat.size),

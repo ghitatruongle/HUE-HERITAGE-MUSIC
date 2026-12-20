@@ -1,10 +1,11 @@
+import bisect
 import hashlib
 import math
 import threading
 
 from ..audio_dsp import dtw_aligner
 from ..config import settings
-from . import pitch_service, amt_service
+from . import pitch_service, amt_service, freestyle_scorer
 
 MAX_POINTS = 300
 MAX_COMPARE_SECONDS = max(1.0, float(settings.compare_max_seconds))
@@ -96,8 +97,9 @@ def _reference_state(data, key=None):
         samples, sr = pitch_service.read_mono_wav(data, max_seconds=MAX_COMPARE_SECONDS)
         samples, sr = pitch_service.resample_16k(samples, sr)
         times, f0 = pitch_service.estimate_f0(samples, sr, hop=256, fmin=70.0)
+        quality = pitch_service.last_quality()
         if not times:
-            state = {"has_frames": False, "valid": False, "times": [], "f0": [], "onset_a": 0.0}
+            state = {"has_frames": False, "valid": False, "times": [], "f0": [], "onset_a": 0.0, "quality": quality}
         else:
             a, b = onset_trim(samples, sr)
             keep = [i for i, t in enumerate(times) if a - 0.001 <= t <= b + 0.001] if b > a else []
@@ -107,6 +109,7 @@ def _reference_state(data, key=None):
                 "times": [times[i] for i in keep],
                 "f0": [f0[i] for i in keep],
                 "onset_a": a,
+                "quality": quality,
             }
         with _REF_CACHE_LOCK:
             if len(_REF_CACHE) >= REF_CACHE_MAX:
@@ -156,6 +159,8 @@ def verdict_code(err):
 
 
 def onset_trim(samples, sr):
+    if sr <= 0:
+        return 0.0, 0.0
     try:
         import numpy as _np
 
@@ -165,9 +170,23 @@ def onset_trim(samples, sr):
         peak = float(_np.abs(arr).max())
         if peak < 0.005:
             return 0.0, 0.0
-        thr = peak * 0.1
-        if thr < 0.02:
-            thr = 0.02
+        win = max(1, int(sr * 0.02))
+        n_win = arr.size // win
+        if n_win >= 2:
+            framed = arr[: n_win * win].reshape(n_win, win)
+            rms = _np.sqrt(_np.mean(framed * framed, axis=1))
+            active_rms = rms[rms > 0.002]
+            if active_rms.size > 0:
+                ref_rms = float(_np.percentile(active_rms, 95))
+                rms_thr = max(0.008, ref_rms * 0.12)
+                idx = _np.nonzero(rms >= rms_thr)[0]
+                if idx.size > 0:
+                    pad = 0.03
+                    a = max(0.0, int(idx[0]) * win / sr - pad)
+                    b = min(arr.size / sr, (int(idx[-1]) + 1) * win / sr + pad)
+                    if b > a:
+                        return round(a, 3), round(b, 3)
+        thr = max(0.02, peak * 0.1)
         idx = _np.nonzero(_np.abs(arr) >= thr)[0]
         if idx.size == 0:
             return 0.0, 0.0
@@ -185,9 +204,7 @@ def onset_trim(samples, sr):
             peak = v
     if peak < 0.005:
         return 0.0, 0.0
-    thr = peak * 0.1
-    if thr < 0.02:
-        thr = 0.02
+    thr = max(0.02, peak * 0.1)
     n = len(samples)
     a = 0
     while a < n and abs(samples[a]) < thr:
@@ -205,12 +222,20 @@ def _octave_shift_multiplier(s_f0, u_f0):
     u_vals = [v for v in u_f0 if v > 0]
     if not s_vals or not u_vals:
         return 1.0, 0
-    med_s = sorted(s_vals)[len(s_vals) // 2]
-    med_u = sorted(u_vals)[len(u_vals) // 2]
-    if med_s <= 0 or med_u <= 0:
-        return 1.0, 0
-    oct_shift = max(-2, min(2, int(round(math.log2(med_s / med_u)))))
-    return (2.0 ** oct_shift), oct_shift
+    s_cents = sorted(to_cents(v) for v in s_vals)
+    u_cents = sorted(to_cents(v) for v in u_vals)
+    s_mid = len(s_cents) // 2
+    u_mid = len(u_cents) // 2
+    med_s = s_cents[s_mid] if len(s_cents) % 2 else 0.5 * (s_cents[s_mid - 1] + s_cents[s_mid])
+    med_u = u_cents[u_mid] if len(u_cents) % 2 else 0.5 * (u_cents[u_mid - 1] + u_cents[u_mid])
+    best_k = 0
+    best_err = abs(med_s - med_u)
+    for k in (-2, -1, 0, 1, 2):
+        err = abs(med_s - (med_u + k * 1200.0))
+        if err < best_err - 1e-6:
+            best_err = err
+            best_k = k
+    return (2.0 ** best_k), best_k
 
 
 def _fold_octave_cents(raw_err: float):
@@ -363,26 +388,29 @@ def _delta_segment(times, f0):
     step = times[1] - times[0] if len(times) > 1 else 0.0
     start = -1
     frames = []
-    prev_cents = None
+    anchor_cents = None
     for i, f in enumerate(f0):
         if f <= 0:
             if start >= 0:
                 _flush_delta_note(notes, times, frames, start, i, step)
                 start = -1
                 frames = []
-                prev_cents = None
+                anchor_cents = None
             continue
         c = 1200 * math.log2(f / 440.0)
         if start < 0:
             start = i
             frames = [f]
-        elif prev_cents is not None and abs(c - prev_cents) > REF_DELTA_CENTS:
+            anchor_cents = c
+        elif anchor_cents is not None and abs(c - anchor_cents) > REF_DELTA_CENTS:
             _flush_delta_note(notes, times, frames, start, i, step)
             start = i
             frames = [f]
+            anchor_cents = c
         else:
             frames.append(f)
-        prev_cents = c
+            if len(frames) <= 7:
+                anchor_cents = 1200 * math.log2(amt_service.median(frames) / 440.0)
     if start >= 0:
         _flush_delta_note(notes, times, frames, start, len(f0), step)
     return notes
@@ -486,13 +514,102 @@ def _match_note_sequences(ref_notes, user_notes, octave_normalize=True):
     return pairs
 
 
-def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_normalize=True, include_warped_full=False, speed=1.0):
+def _evaluate_quality_gate(ref_quality, user_quality):
+    issues = []
+    if user_quality:
+        if float(user_quality.get("clip_ratio") or 0.0) > 0.025:
+            issues.append("clipped")
+        if float(user_quality.get("voiced_ratio") or 0.0) < 0.15:
+            issues.append("low_voiced_ratio")
+        if float(user_quality.get("mean_clarity") or 0.0) < 0.28:
+            issues.append("low_clarity")
+        ref_iqr = float((ref_quality or {}).get("f0_iqr_cents") or 0.0)
+        usr_iqr = float(user_quality.get("f0_iqr_cents") or 0.0)
+        usr_clarity = float(user_quality.get("mean_clarity") or 0.0)
+        if ref_iqr >= 150.0 and usr_iqr < 20.0 and usr_clarity < 0.4:
+            issues.append("flat_contour_low_clarity")
+    status = "retry_recording" if issues else "ok"
+    return status, issues
+
+
+def _match_note_sequences_shifted(ref_notes, user_notes, shift_cents=0.0):
+    n = len(ref_notes)
+    m = len(user_notes)
+    if n == 0 or m == 0:
+        return []
+    INF = 1e18
+    SKIP_USER = 800.0
+    dp = [[INF] * (m + 1) for _ in range(n + 1)]
+    take = [[False] * (m + 1) for _ in range(n + 1)]
+    skip_user = [[False] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        dp[i][0] = 0.0
+    for j in range(1, m + 1):
+        dp[0][j] = dp[0][j - 1] + SKIP_USER
+        skip_user[0][j] = True
+    for i in range(1, n + 1):
+        rc = to_cents(ref_notes[i - 1]["freq"])
+        for j in range(1, m + 1):
+            best = dp[i - 1][j]
+            if dp[i][j - 1] + SKIP_USER < best:
+                best = dp[i][j - 1] + SKIP_USER
+                skip_user[i][j] = True
+                take[i][j] = False
+            uc = to_cents(user_notes[j - 1]["freq"]) - shift_cents
+            raw_err = abs(uc - rc)
+            if raw_err <= 900.0 and dp[i - 1][j - 1] + raw_err < best:
+                best = dp[i - 1][j - 1] + raw_err
+                take[i][j] = True
+                skip_user[i][j] = False
+            dp[i][j] = best
+    pairs = []
+    i, j = n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and take[i][j]:
+            pairs.append((i - 1, j - 1))
+            i -= 1
+            j -= 1
+        elif j > 0 and (i == 0 or skip_user[i][j]):
+            j -= 1
+        else:
+            i -= 1
+    pairs.reverse()
+    return pairs
+
+
+def compare_contours(
+    s_times,
+    s_f0,
+    u_times,
+    u_f0,
+    start_off_ms=0.0,
+    octave_normalize=True,
+    include_warped_full=False,
+    speed=1.0,
+    mode="standard",
+    ref_quality=None,
+    user_quality=None,
+):
     if not s_times or not u_times:
         raise CompareEmptyError("no_voice", "empty pitch contour")
+    clean_mode = (mode or "standard").strip().lower()
+    is_freestyle = clean_mode == "freestyle"
     s_smooth = pitch_service.smooth_series(s_f0, 7)
     u_smooth = pitch_service.smooth_series(u_f0, 7)
-    mult, raw_oct = _octave_shift_multiplier(s_smooth, u_smooth) if octave_normalize else (1.0, 0)
-    u_dtw = [round(v * mult, 1) if v > 0 else 0.0 for v in u_smooth] if mult != 1.0 else u_smooth
+    key_shift_cents = 0.0
+    if is_freestyle:
+        s_nz = sorted(to_cents(v) for v in s_smooth if v > 0)
+        u_nz = sorted(to_cents(v) for v in u_smooth if v > 0)
+        if not s_nz or not u_nz:
+            return empty_result()
+        key_shift_cents = u_nz[len(u_nz) // 2] - s_nz[len(s_nz) // 2]
+        mult = 2.0 ** (-key_shift_cents / 1200.0)
+        raw_oct = int(round(-key_shift_cents / 1200.0))
+        global_oct_cents = -key_shift_cents
+    else:
+        mult, raw_oct = _octave_shift_multiplier(s_smooth, u_smooth) if octave_normalize else (1.0, 0)
+        global_oct_cents = float(raw_oct * 1200.0)
+    u_dtw = [round(v * mult, 1) if v > 0 else 0.0 for v in u_smooth] if abs(mult - 1.0) > 1e-6 else u_smooth
     path, dist = dtw_aligner.dtw(s_smooth, u_dtw)
     if not path:
         raise CompareEmptyError("align_failed", "dtw produced no path")
@@ -504,9 +621,7 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
         b = u_smooth[j]
         warp.setdefault(i, []).append(u_f0[j])
         if a > 0 and b > 0:
-            raw_diff = to_cents(b) - to_cents(a)
-            if octave_normalize:
-                raw_diff, _ = _fold_octave_cents(raw_diff)
+            raw_diff = (to_cents(b) - to_cents(a)) + global_oct_cents
             errs.append(abs(raw_diff))
             offs.append(abs(u_times[j] - s_times[i]))
     if not errs:
@@ -543,16 +658,39 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
     vibrato_count = 0
     notes_out = []
 
-    seq_pairs = _match_note_sequences(ref_notes, user_notes, octave_normalize=octave_normalize)
+    if is_freestyle:
+        seq_pairs = _match_note_sequences_shifted(ref_notes, user_notes, shift_cents=key_shift_cents)
+    else:
+        seq_pairs = _match_note_sequences(ref_notes, user_notes, octave_normalize=octave_normalize)
     ref_of_user = {}
     for r_idx, u_idx in seq_pairs:
         ref_of_user[u_idx] = r_idx
         used_ref.add(r_idx)
 
+    quality_status, quality_issues = _evaluate_quality_gate(ref_quality, user_quality)
+    freestyle_score = None
+    if is_freestyle:
+        ref_cents_list = [to_cents(rn["freq"]) for rn in ref_notes]
+        take_cents_list = [None] * len(ref_notes)
+        for r_idx, u_idx in seq_pairs:
+            take_cents_list[r_idx] = to_cents(user_notes[u_idx]["freq"])
+        fs_res = freestyle_scorer.score_freestyle_anchors(
+            ref_cents_list,
+            take_cents_list,
+            principal_user_count=len(user_notes),
+        )
+        freestyle_score = fs_res["score"]
+        if fs_res["key_shift_cents"] is not None:
+            key_shift_cents = float(fs_res["key_shift_cents"])
+            global_oct_cents = -key_shift_cents
+        if fs_res["quality_status"] != "ok" and quality_status == "ok":
+            quality_status = fs_res["quality_status"]
+
     for u_idx, nt in enumerate(user_notes):
         r_idx = ref_of_user.get(u_idx, -1)
-        js = [j for j, t in enumerate(u_times) if nt["start"] - 1e-6 <= t <= nt["end"] + 1e-6]
-        ref_window = [s_times[i] for j in js for i in pairs_by_j.get(j, []) if s_f0[i] > 0]
+        lo_j = bisect.bisect_left(u_times, nt["start"] - 1e-6)
+        hi_j = bisect.bisect_right(u_times, nt["end"] + 1e-6)
+        ref_window = [s_times[i] for j in range(lo_j, hi_j) for i in pairs_by_j.get(j, []) if s_f0[i] > 0]
         if r_idx < 0:
             notes_out.append({
                 "midi": nt["midi"],
@@ -572,10 +710,8 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
             continue
         rn = ref_notes[r_idx]
         matched += 1
-        err = round(to_cents(nt["freq"]) - to_cents(rn["freq"]), 1)
-        octave_diff = False
-        if octave_normalize:
-            err, octave_diff = _fold_octave_cents(err)
+        err = round((to_cents(nt["freq"]) - to_cents(rn["freq"])) + global_oct_cents, 1)
+        octave_diff = bool(not is_freestyle and octave_normalize and raw_oct != 0)
         onset_ms = round((nt["start"] - rn["start"]) * 1000.0, 1)
         rel_onset_ms = round((nt["start"] - (start_off_ms / 1000.0) - rn["start"]) * 1000.0, 1)
         onset_errs.append(abs(rel_onset_ms))
@@ -644,7 +780,9 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
     vibrato_rate = round(sum(vibrato_rates) / len(vibrato_rates), 2) if vibrato_rates else 0.0
     ornament_bonus = min(5.0, ornament * 0.1)
 
-    if ref_poor:
+    if is_freestyle and freestyle_score is not None:
+        score = clamp_score(freestyle_score)
+    elif ref_poor:
         score = clamp_score(pitch_score * WEIGHT_PITCH + rhythm_score * WEIGHT_RHYTHM + stability_score * WEIGHT_STABILITY + ornament_bonus)
     else:
         denom = max(1, max(n_user, n_ref))
@@ -718,6 +856,12 @@ def compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=0.0, octave_norm
             "summary_hint": summary_hint,
             "verdict_counts": verdict_counts,
             "summary_codes": summary_codes,
+            "mode": "freestyle" if is_freestyle else "standard",
+            "key_shift_cents": round(key_shift_cents, 1),
+            "freestyle_score": freestyle_score,
+            "quality_status": quality_status,
+            "quality_issues": quality_issues,
+            "scoring_version": "dsp_v2",
         },
         "sample": {"times": st, "f0": sf},
         "user_warped": {"times": st, "f0": wf},
@@ -741,7 +885,7 @@ def wav_duration_seconds(data):
         return None
 
 
-def compare(sample_data, user_data, sample_key=None, include_warped_full=False, speed=1.0):
+def compare(sample_data, user_data, sample_key=None, include_warped_full=False, speed=1.0, mode="standard"):
     try:
         sp = float(speed)
     except (TypeError, ValueError):
@@ -754,6 +898,7 @@ def compare(sample_data, user_data, sample_key=None, include_warped_full=False, 
     u_samples, u_sr = pitch_service.read_mono_wav(user_data, max_seconds=user_max_sec)
     u_samples, u_sr = pitch_service.resample_16k(u_samples, u_sr)
     u_times, u_f0 = pitch_service.estimate_f0(u_samples, u_sr, hop=256, fmin=70.0)
+    u_quality = pitch_service.last_quality()
     if u_sr and len(u_samples) < int(u_sr * 0.05):
         raise CompareEmptyError("too_short", "user audio shorter than 50 ms")
     if not state["has_frames"]:
@@ -779,7 +924,18 @@ def compare(sample_data, user_data, sample_key=None, include_warped_full=False, 
         u_times = [u_times[i] for i in u_keep]
     u_f0 = [u_f0[i] for i in u_keep]
     start_off = round(u_a * sp - state["onset_a"], 3)
-    result = compare_contours(s_times, s_f0, u_times, u_f0, start_off_ms=start_off * 1000.0, include_warped_full=include_warped_full, speed=sp)
+    result = compare_contours(
+        s_times,
+        s_f0,
+        u_times,
+        u_f0,
+        start_off_ms=start_off * 1000.0,
+        include_warped_full=include_warped_full,
+        speed=sp,
+        mode=mode,
+        ref_quality=state.get("quality"),
+        user_quality=u_quality,
+    )
     m = result.get("metrics")
     if m is not None:
         m["uploaded_seconds"] = uploaded_seconds

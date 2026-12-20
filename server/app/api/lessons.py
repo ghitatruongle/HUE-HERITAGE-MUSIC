@@ -279,14 +279,19 @@ async def practice_scale(
     scale_id: str,
     file: UploadFile = File(...),
     transpose: int = 0,
+    octave_normalize: bool = True,
     user_id: Optional[str] = Depends(require_user),
 ):
     if manager.content_length_exceeds(request, MAX_BYTES):
         raise HTTPException(status_code=413, detail="file too large")
     data = await manager.read_upload_limited(file, MAX_BYTES)
+    if not manager.is_valid_audio_magic(data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
     _practice_slot_acquire(user_id)
     try:
-        return await user_inflight.run_dsp(scale_service.practice_scale, scale_id, data, transpose)
+        if octave_normalize:
+            return await user_inflight.run_dsp(scale_service.practice_scale, scale_id, data, transpose)
+        return await user_inflight.run_dsp(scale_service.practice_scale, scale_id, data, transpose, False)
     except ValueError as e:
         msg = str(e)
         if msg == "unknown scale":
@@ -585,6 +590,10 @@ def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result
                 "unmatched_notes": m.get("unmatched_notes"),
                 "missing_notes": m.get("missing_notes"),
                 "summary_hint": m.get("summary_hint"),
+                "mode": m.get("mode", "standard"),
+                "key_shift_cents": m.get("key_shift_cents", 0.0),
+                "quality_status": m.get("quality_status", "ok"),
+                "scoring_version": m.get("scoring_version", "dsp_v2"),
             },
             user_midi=result.get("user_midi", ""),
         )
@@ -598,15 +607,21 @@ async def practice_section(
     lesson_id: str,
     section: int,
     speed: float = 1.0,
+    mode: str = "standard",
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(require_user),
 ):
+    clean_mode = (mode or "standard").strip().lower()
+    if clean_mode not in ("standard", "freestyle"):
+        raise HTTPException(status_code=400, detail="bad mode")
     item = await asyncio.to_thread(_load_practice_item, lesson_id, user_id, section)
     if not item:
         raise HTTPException(status_code=404, detail="lesson not found")
     if manager.content_length_exceeds(request, MAX_BYTES):
         raise HTTPException(status_code=413, detail="file too large")
     data = await manager.read_upload_limited(file, MAX_BYTES)
+    if not manager.is_valid_audio_magic(data):
+        raise HTTPException(status_code=400, detail="invalid audio format")
 
     def _run():
         sha = item.sha256 or item.id
@@ -623,7 +638,7 @@ async def practice_section(
         ref_hash = hashlib.sha256(reference).hexdigest()[:16]
         ref_key = f"lesson:{item.sha256 or item.id}:{section}:{reference_kind}:{ref_hash}"
         try:
-            result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed)
+            result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed, mode=clean_mode)
         except compare_service.CompareEmptyError as exc:
             if reference_kind == "vocal" and exc.code == "reference_invalid":
                 fallback_path = lesson_service.section_wav(item, section)
@@ -633,7 +648,7 @@ async def practice_section(
                 reference_kind = "original"
                 ref_hash = hashlib.sha256(reference).hexdigest()[:16]
                 ref_key = f"lesson:{item.sha256 or item.id}:{section}:{reference_kind}:{ref_hash}"
-                result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed)
+                result = compare_service.compare(reference, data, sample_key=ref_key, include_warped_full=True, speed=speed, mode=clean_mode)
             else:
                 raise
         section_info = None

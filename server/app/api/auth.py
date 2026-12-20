@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..client_ip import request_client_ip
 from ..database.session import acquire_write_slot, get_db, SessionLocal, write_slot
 from ..database import crud
 from .. import rate_limit, security_log
@@ -49,6 +50,7 @@ _identifier_failures: dict = {}
 _IDENTIFIER_FAILURE_LIMIT = 20
 _ADMIN_UNLOCK_FAILURE_LIMIT = 5
 _admin_unlock_failures: dict = {}
+_admin_login_ip_failures: dict = {}
 _register_ip_failures: dict = {}
 _invite_lock = threading.Lock()
 
@@ -106,7 +108,7 @@ def _user_password_ok(pw: str) -> bool:
 
 
 def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return request_client_ip(request)
 
 
 def _attempts_exceeded(key: str) -> bool:
@@ -523,7 +525,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
                     )
                     if res.rowcount == 0:
                         db.rollback()
-                        security_log.security_event("invite_code_conflict", code=c, username=u)
+                        security_log.security_event("invite_code_conflict", code=f"{c[:4]}***", username=u)
                         raise HTTPException(status_code=409, detail="invitation code unavailable")
                 safe_email = e or f"{u}@no-email.local"
                 user = User(
@@ -561,7 +563,8 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     if not login_id or not req.password:
         raise HTTPException(status_code=400, detail="identifier and password required")
 
-    ip_allowed = rate_limit.hit_and_allow(f"login-ip:{_client_ip(request)}", max(1, settings.auth_flood_ip_limit))
+    ip = _client_ip(request)
+    ip_allowed = rate_limit.hit_and_allow(f"login-ip:{ip}", max(1, settings.auth_flood_ip_limit))
     user = crud.get_user_by_identifier(db, login_id)
     is_admin_truong = (
         user is not None
@@ -569,20 +572,35 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         and (user.role or "user") == "admin"
     )
     if not ip_allowed and not is_admin_truong:
-        security_log.security_event("login_ip_flood", ip=_client_ip(request))
+        security_log.security_event("login_ip_flood", ip=ip)
+        raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
+    adm_fail_key = f"admlogin:{ip}"
+    if is_admin_truong and _ip_failures_exceeded(
+        _admin_login_ip_failures, adm_fail_key, max(1, settings.admin_login_fail_ip_limit)
+    ):
+        security_log.security_event("admin_login_ip_limited", ip=ip)
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
     ident_key = str(user.id) if user else login_id.lower()
-    key = f"login:{_client_ip(request)}:{ident_key}"
+    key = f"login:{ip}:{ident_key}"
     password_ok = _uniform_verify(req.password, user.password_hash if user else None)
     if not user or not password_ok:
         _record_failure(key)
         _record_identifier_failure(ident_key)
+        if is_admin_truong:
+            _record_ip_failure(_admin_login_ip_failures, adm_fail_key)
         locked = _attempts_exceeded(key) or _identifier_exceeded(ident_key)
-        security_log.security_event("login_failed", ip=_client_ip(request), identifier=login_id)
+        if is_admin_truong:
+            locked = locked or _ip_failures_exceeded(
+                _admin_login_ip_failures, adm_fail_key, max(1, settings.admin_login_fail_ip_limit)
+            )
+        security_log.security_event("login_failed", ip=ip, identifier=login_id)
         if locked:
-            security_log.security_event("login_rate_limited", ip=_client_ip(request), identifier=login_id)
+            security_log.security_event("login_rate_limited", ip=ip, identifier=login_id)
             raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL, headers=RATE_LIMIT_HEADERS)
         raise HTTPException(status_code=401, detail="wrong credentials")
+    if is_admin_truong:
+        with _auth_failures_lock:
+            _admin_login_ip_failures.pop(adm_fail_key, None)
     if getattr(user, "active", 1) == 0:
         security_log.security_event("login_blocked_disabled", ip=_client_ip(request), identifier=login_id)
         raise HTTPException(status_code=403, detail="account disabled")
@@ -748,7 +766,7 @@ def get_avatar(user_id: str, request: Request, db: Session = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="avatar not found")
     media = "image/png" if path.suffix == ".png" else "image/jpeg"
-    return FileResponse(path, media_type=media)
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=300"})
 
 
 class InviteCreateRequest(BaseModel):
@@ -844,7 +862,7 @@ def create_invite(req: InviteCreateRequest, staff_id: str = Depends(require_staf
     security_log.security_event(
         "invite_created",
         actor=staff_id,
-        code=code,
+        code=f"{code[:4]}***",
         max_uses=req.max_uses,
         expires_at=expires_at.isoformat() if expires_at else "never",
     )

@@ -1,13 +1,14 @@
 import os
+from pathlib import Path
 import json
 import numpy as np
 import soundfile as sf
 import librosa
 from scipy.signal import butter, sosfiltfilt
 
-src_dir = "/Users/songthani/Downloads/GHM1/all_ch"
-dst_dir = "/Users/songthani/hueheritagemusic/datasets/dot2_v2/dot2.3/ca_hue"
-downloads_preview_dir = "/Users/songthani/Downloads/dot2_v2/dot2.3_ca_hue_da_loc_am"
+src_dir = Path.home() / "Downloads" / "GHM1" / "all_ch"
+dst_dir = Path(__file__).resolve().parents[3] / "datasets" / "dot2_v2" / "dot2.3" / "ca_hue"
+downloads_preview_dir = Path.home() / "Downloads" / "dot2_v2" / "dot2.3_ca_hue_da_loc_am"
 
 os.makedirs(dst_dir, exist_ok=True)
 os.makedirs(downloads_preview_dir, exist_ok=True)

@@ -31,8 +31,8 @@ def test_v005_health_reports_official_version(monkeypatch):
     r = client.get("/health")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "0.0.7"
-    assert body["stage"] == "0.0.7"
+    assert body["version"] == "0.0.8"
+    assert body["stage"] == "0.0.8"
 
 
 def test_v005_lora_adapter_discovers_ghm_v1_preview_and_blocks_traversal(monkeypatch, tmp_path):
@@ -72,6 +72,7 @@ def test_v005_ace_step_engine_release_vocal_instrumental_cover_and_cpp(monkeypat
     export_dir.mkdir(parents=True)
     (export_dir / "lokr_weights.safetensors").write_bytes(b"ghm")
     monkeypatch.setattr(httpx, "post", fake_post)
+    ace_step_engine.reset_lora_state()
 
     tid_vocal = ace_step_engine._release(
         "hue_heritage_vocal, authentic Hue dialect singing, Nam Binh",
@@ -84,6 +85,10 @@ def test_v005_ace_step_engine_release_vocal_instrumental_cover_and_cpp(monkeypat
         vocal_language="vi",
     )
     assert tid_vocal == "t-ghm-1"
+    lora_urls = [u for u, _ in captured]
+    assert any(u.endswith("/v1/lora/load") for u in lora_urls)
+    assert any(u.endswith("/v1/lora/toggle") for u in lora_urls)
+    assert any(u.endswith("/v1/lora/scale") for u in lora_urls)
     url_v, body_v = captured[-1]
     assert url_v.endswith("/release_task")
     assert body_v["instrumental"] is False
@@ -99,6 +104,7 @@ def test_v005_ace_step_engine_release_vocal_instrumental_cover_and_cpp(monkeypat
     assert body_v["lora_path"].endswith("lokr_weights.safetensors")
 
     ace_step_engine._release("hue_heritage_solo_instrument, Dan Nguyet", 45, 0, lyrics="", instrumental=None)
+    assert any(u.endswith("/v1/lora/unload") for u, _ in captured)
     _, body_inst = captured[-1]
     assert body_inst["instrumental"] is True
     assert body_inst["lyrics"] == "[Instrumental]"

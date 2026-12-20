@@ -1,33 +1,63 @@
 from __future__ import annotations
 
 import gc
+import logging
 import math
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
 from ..config import settings
 
+logger = logging.getLogger(__name__)
 _MODEL_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
 _CACHED_MODEL_NAME: Optional[str] = None
 _CACHED_MODEL = None
+_LAST_USED_TS: float = 0.0
 
 MIN_AUTO_SECONDS = 8.0
 MIN_VOCAL_RMS_RATIO = 0.03
 
 
+def unload_if_idle(max_idle_seconds: Optional[float] = None) -> bool:
+    global _CACHED_MODEL_NAME, _CACHED_MODEL, _LAST_USED_TS
+    idle_limit = float(
+        getattr(settings, "demucs_idle_unload_seconds", 600.0) if max_idle_seconds is None else max_idle_seconds
+    )
+    if idle_limit <= 0:
+        return False
+    if not _INFERENCE_LOCK.acquire(blocking=False):
+        return False
+    try:
+        with _MODEL_LOCK:
+            if _CACHED_MODEL is None:
+                return False
+            if _LAST_USED_TS > 0 and time.monotonic() - _LAST_USED_TS < idle_limit:
+                return False
+            _CACHED_MODEL = None
+            _CACHED_MODEL_NAME = None
+            _LAST_USED_TS = 0.0
+        gc.collect()
+        return True
+    finally:
+        _INFERENCE_LOCK.release()
+
+
 def _load_model_offline(model_name: str):
-    global _CACHED_MODEL_NAME, _CACHED_MODEL
+    global _CACHED_MODEL_NAME, _CACHED_MODEL, _LAST_USED_TS
     with _MODEL_LOCK:
         if _CACHED_MODEL is not None and _CACHED_MODEL_NAME == model_name:
+            _LAST_USED_TS = time.monotonic()
             return _CACHED_MODEL
         try:
             import yaml
             from huggingface_hub import hf_hub_download
             from demucs.apply import BagOfModels
             from demucs.hf import DEFAULT_NAMESPACE, hf_repo_name, load_safetensors_model
-        except Exception:
+        except Exception as exc:
+            logger.warning("demucs import unavailable: %s", exc)
             return None
         try:
             namespace = DEFAULT_NAMESPACE
@@ -48,10 +78,12 @@ def _load_model_offline(model_name: str):
                 return None
             model = BagOfModels(models, bag.get("weights"), bag.get("segment"))
             model.eval()
-        except Exception:
+        except Exception as exc:
+            logger.warning("demucs offline model load failed (%s): %s", model_name, exc)
             return None
         _CACHED_MODEL_NAME = model_name
         _CACHED_MODEL = model
+        _LAST_USED_TS = time.monotonic()
         return model
 
 
@@ -162,9 +194,12 @@ def separate_vocals_16k(
             sources = sources * std + mean
             vocal_idx = list(model.sources).index("vocals")
             vocals_mono = sources[vocal_idx].mean(0).detach().cpu().numpy()
-        except Exception:
+        except Exception as exc:
+            logger.warning("demucs separation failed: %s", exc)
             return None
         finally:
+            global _LAST_USED_TS
+            _LAST_USED_TS = time.monotonic()
             if sources is not None:
                 del sources
             del wav, ref

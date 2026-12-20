@@ -59,6 +59,38 @@ class _HomeScreenState extends State<HomeScreen> {
   List<HeritageItem> _featured = const [];
   List<HeritageItem> _archive = const [];
   bool _didInitDeps = false;
+  bool? _healthOk;
+  bool _healthSlow = false;
+  bool _checkingHealth = false;
+  String? _healthAttemptedServer;
+
+  Future<void> _checkHealth(ServerConfig server) async {
+    if (!server.hasServer || _checkingHealth) return;
+    final source = server.baseUrl;
+    setState(() => _checkingHealth = true);
+    final sw = Stopwatch()..start();
+    try {
+      final res = await server.api.dio.get('/health');
+      sw.stop();
+      if (mounted && source == server.baseUrl) {
+        setState(() {
+          _healthOk = res.statusCode == 200;
+          _healthSlow = sw.elapsedMilliseconds > 2500;
+        });
+      }
+    } catch (_) {
+      if (mounted && source == server.baseUrl) {
+        setState(() {
+          _healthOk = false;
+          _healthSlow = false;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _checkingHealth = false);
+      }
+    }
+  }
 
   Future<void> _loadFeatured(ServerConfig server) async {
     final source = server.baseUrl;
@@ -136,6 +168,14 @@ class _HomeScreenState extends State<HomeScreen> {
       Future.microtask(() {
         if (mounted) {
           unawaited(_loadFeatured(server));
+        }
+      });
+    }
+    if (server.hasServer && _healthAttemptedServer != server.baseUrl) {
+      _healthAttemptedServer = server.baseUrl;
+      Future.microtask(() {
+        if (mounted) {
+          unawaited(_checkHealth(server));
         }
       });
     }
@@ -251,16 +291,20 @@ class _HomeScreenState extends State<HomeScreen> {
         labelKey: 'home',
         screen: _HomeContent(
           featured: _featured,
+          healthOk: _healthOk,
+          healthSlow: _healthSlow,
+          checkingHealth: _checkingHealth,
+          onCheckHealth: () => unawaited(_checkHealth(server)),
           onOpenAbout: () => select('about'),
-          onSelectTab: (idx) => setState(() => _navIndex = idx),
+          onSelectKey: select,
         ),
         pinnedMobile: true,
       ),
-      const NavigationDestinationItem(
+      NavigationDestinationItem(
         icon: HueIcons.libraryMusic,
         selectedIcon: HueIcons.libraryMusic,
         labelKey: 'heritage',
-        screen: HeritageListScreen(),
+        screen: HeritageListScreen(onNavigateToTab: select),
         group: NavGroup.listenLearn,
         pinnedMobile: true,
       ),
@@ -372,10 +416,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _HomeContent extends StatelessWidget {
   final List<HeritageItem> featured;
+  final bool? healthOk;
+  final bool healthSlow;
+  final bool checkingHealth;
+  final VoidCallback onCheckHealth;
   final VoidCallback onOpenAbout;
-  final void Function(int) onSelectTab;
+  final void Function(String) onSelectKey;
 
-  const _HomeContent({required this.featured, required this.onSelectTab, required this.onOpenAbout});
+  const _HomeContent({
+    required this.featured,
+    required this.onSelectKey,
+    required this.onOpenAbout,
+    this.healthOk,
+    this.healthSlow = false,
+    this.checkingHealth = false,
+    required this.onCheckHealth,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -389,26 +445,26 @@ class _HomeContent extends StatelessWidget {
         icon: HueIcons.libraryMusic,
         color: AppTheme.featureAccent(context, 0),
         label: strings.featHeritageTitle,
-        tabIndex: 1,
+        tabKey: 'heritage',
       ),
       _QuickAction(
         icon: HueIcons.mic,
         color: AppTheme.featureAccent(context, 2),
         label: strings.featLearningTitle,
-        tabIndex: 3,
+        tabKey: 'learning',
       ),
       _QuickAction(
         icon: HueIcons.autoAwesome,
         color: AppTheme.featureAccent(context, 5),
         label: strings.featCreationTitle,
-        tabIndex: 6,
+        tabKey: 'creation',
         maintenance: creationMaintenance,
       ),
       _QuickAction(
         icon: HueIcons.healing,
         color: AppTheme.featureAccent(context, 1),
         label: strings.navRestoration,
-        tabIndex: 2,
+        tabKey: 'restoration',
       ),
     ];
 
@@ -434,7 +490,7 @@ class _HomeContent extends StatelessWidget {
           runSpacing: AppSpacing.xs,
           children: [
             for (final action in quickActions)
-              _QuickActionChip(action: action, onSelect: () => onSelectTab(action.tabIndex)),
+              _QuickActionChip(action: action, onSelect: () => onSelectKey(action.tabKey)),
           ],
         ),
       ],
@@ -444,7 +500,7 @@ class _HomeContent extends StatelessWidget {
             title: resume.title,
             onTap: () {
               PracticeResume.request(resume);
-              onSelectTab(3);
+              onSelectKey('learning');
             },
           )
         : Material(
@@ -455,7 +511,7 @@ class _HomeContent extends StatelessWidget {
               title: Text(strings.navLearning, style: Theme.of(context).textTheme.titleLarge),
               subtitle: Text(strings.practiceTabTitle),
               trailing: const HueIcon(HueIcons.arrowForward, decorative: true),
-              onTap: () => onSelectTab(3),
+              onTap: () => onSelectKey('learning'),
             ),
           );
     return LayoutBuilder(builder: (context, bounds) {
@@ -513,7 +569,7 @@ class _HomeContent extends StatelessWidget {
 
   void _open(HeritageItem item) {
     HeritageListScreen.pendingItemId.value = item.id;
-    onSelectTab(1);
+    onSelectKey('heritage');
   }
 
   Widget _spotlight(BuildContext context, HeritageItem item, dynamic strings) {
@@ -562,7 +618,7 @@ class _HomeContent extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
         Expanded(child: Text(strings.homeFeaturedTitle, style: theme.textTheme.headlineSmall)),
-        TextButton(onPressed: () => onSelectTab(1), child: Text(strings.homeFeaturedViewAll)),
+        TextButton(onPressed: () => onSelectKey('heritage'), child: Text(strings.homeFeaturedViewAll)),
       ]),
       for (final item in items) ...[
         InkWell(
@@ -607,7 +663,7 @@ class _HomeContent extends StatelessWidget {
             )),
             if (entries.isNotEmpty)
               TextButton.icon(
-                onPressed: () => onSelectTab(7),
+                onPressed: () => onSelectKey('history'),
                 icon: const HueIcon(HueIcons.arrowForward, size: 15),
                 label: Text(strings.taskHistoryTitle),
                 style: TextButton.styleFrom(
@@ -628,7 +684,7 @@ class _HomeContent extends StatelessWidget {
                   index: i,
                   child: _RecentTile(
                     entry: recent[i],
-                    onTap: () => onSelectTab(7),
+                    onTap: () => onSelectKey('history'),
                   ),
                 ),
             ],
@@ -640,41 +696,57 @@ class _HomeContent extends StatelessWidget {
   Widget _buildHeroHeader(BuildContext context, dynamic strings, ServerConfig server) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final statusPill = Container(
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-      decoration: BoxDecoration(
-        color: AppTheme.darkBg.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(AppRadius.xl),
-        border: Border.all(
-          color: (server.hasServer ? AppTheme.emeraldBright : AppTheme.statusDangerDark).withValues(alpha: 0.75),
-          width: 0.9,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: server.hasServer ? AppTheme.emeraldBright : AppTheme.statusDangerDark,
-            ),
+    final dotColor = !server.hasServer
+        ? AppTheme.statusDangerDark
+        : (healthOk == false
+            ? AppTheme.statusDangerDark
+            : (healthSlow ? AppTheme.statusWarning : AppTheme.emeraldBright));
+    final statusText = !server.hasServer
+        ? strings.serverOffline
+        : (checkingHealth
+            ? strings.homeHealthChecking
+            : (healthOk == false
+                ? strings.homeHealthDown
+                : (healthSlow ? strings.homeHealthWarn : strings.serverOnline)));
+    final statusPill = InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.xl),
+      onTap: server.hasServer ? onCheckHealth : null,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+        decoration: BoxDecoration(
+          color: AppTheme.darkBg.withValues(alpha: 0.82),
+          borderRadius: BorderRadius.circular(AppRadius.xl),
+          border: Border.all(
+            color: dotColor.withValues(alpha: 0.75),
+            width: 0.9,
           ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              server.hasServer ? strings.serverOnline : strings.serverOffline,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: server.hasServer ? AppTheme.emeraldBright : AppTheme.statusDangerDark,
-                fontSize: AppFontSize.xs,
-                fontWeight: FontWeight.w700,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dotColor,
               ),
             ),
-          ),
-        ],
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                statusText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: dotColor,
+                  fontSize: AppFontSize.xs,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
     final auth = context.watch<AuthService>();
@@ -717,14 +789,14 @@ class _QuickAction {
   final IconData icon;
   final Color color;
   final String label;
-  final int tabIndex;
+  final String tabKey;
   final bool maintenance;
 
   const _QuickAction({
     required this.icon,
     required this.color,
     required this.label,
-    required this.tabIndex,
+    required this.tabKey,
     this.maintenance = false,
   });
 }
@@ -819,7 +891,7 @@ class _RecentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.read<LocaleProvider>();
+    final locale = context.watch<LocaleProvider>();
     final strings = locale.strings;
     final tileTitle = entry.title.isEmpty ? _kindLabel(entry.kind, strings) : entry.title;
     return Padding(
@@ -946,7 +1018,7 @@ class _ResumeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final strings = context.read<LocaleProvider>().strings;
+    final strings = context.watch<LocaleProvider>().strings;
     return Semantics(
       button: true,
       label: '${strings.homeResumeCta}: $title',

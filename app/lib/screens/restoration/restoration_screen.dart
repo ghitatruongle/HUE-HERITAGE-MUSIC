@@ -18,7 +18,9 @@ import '../../models/restore_result.dart';
 import '../../services/history_service.dart';
 import '../../services/locale_provider.dart';
 import '../../services/connectivity_guard.dart';
+import '../../services/download_helper.dart';
 import '../../services/feature_flags_provider.dart';
+import '../../services/file_saver.dart';
 import '../../services/server_config.dart';
 import '../../widgets/audio_player_bar.dart';
 import '../../widgets/empty_state.dart';
@@ -52,6 +54,9 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
   bool _pickingUpload = false;
   bool _pickingCompare = false;
   String? _restoreError;
+  String _preset = 'balanced';
+  String _compareMode = 'standard';
+  final ValueNotifier<bool> _abTab1Pause = ValueNotifier(false);
 
   String? _compareSampleId;
   String? _compareTargetId;
@@ -168,7 +173,7 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
     }
     final logId = _log(history, 'restore', item.title, 'running');
     try {
-      final res = await RestorationApi(dio).restoreItem(item.id);
+      final res = await RestorationApi(dio).restoreItem(item.id, preset: _preset);
       await history.updateStatus(logId, 'done');
       if (mounted) {
         setState(() {
@@ -204,6 +209,15 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
       );
       return;
     }
+    if (!await ConnectivityGuard.instance.isOnline) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(strings.offlineMessage)),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
     setState(() => _pickingUpload = true);
     Uint8List? bytes;
     String fileName = '';
@@ -231,9 +245,10 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
     setState(() => _uploading = true);
 
     try {
-      final res = await RestorationApi(dio).restoreUpload(bytes: bytes, filename: fileName);
+      final res = await RestorationApi(dio).restoreUpload(bytes: bytes, filename: fileName, preset: _preset);
       await history.updateStatus(logId, 'done');
       if (!mounted) return;
+      final restoredUrl = RestorationApi(dio).restoredUrl(res.sha, preset: res.preset);
       showDialog(
         context: context,
         builder: (dialogCtx) => AlertDialog(
@@ -259,10 +274,33 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(res.label, style: const TextStyle(fontWeight: FontWeight.bold)),
+                if (res.truncated) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(strings.restoreTruncatedNotice, style: Theme.of(dialogCtx).textTheme.bodySmall),
+                ],
                 const SizedBox(height: AppSpacing.md),
                 _buildRestoreMetrics(res, strings),
                 const SizedBox(height: AppSpacing.md),
-                AudioPlayerBar(url: RestorationApi(dio).restoredUrl(res.sha), label: strings.restoredAudio, dio: dio),
+                AudioPlayerBar(
+                  key: ValueKey('dlg-orig-${res.sha}'),
+                  bytes: bytes,
+                  label: strings.restoreOriginalLabel,
+                  compact: true,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                AudioPlayerBar(
+                  key: ValueKey('dlg-restored-${res.sha}-${res.preset}'),
+                  url: restoredUrl,
+                  label: strings.restoreProcessedLabel,
+                  dio: dio,
+                  compact: true,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                OutlinedButton.icon(
+                  icon: const HueIcon(HueIcons.download, size: 16),
+                  label: Text(strings.restoreSaveShareBtn),
+                  onPressed: () => _exportRestoredWav(res),
+                ),
               ],
             ),
           ),
@@ -342,6 +380,7 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
         sampleItemId: sample.id,
         userItemId: uploadedBytes == null ? (target?.id ?? '') : '',
         userBytes: uploadedBytes,
+        mode: _compareMode,
       );
       _log(history, 'compare-tune', '${sample.title} vs $targetTitle', 'done');
 
@@ -397,6 +436,7 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
 
   @override
   void dispose() {
+    _abTab1Pause.dispose();
     _abPause.dispose();
     _abPlaySignal.dispose();
     _tabController.dispose();
@@ -710,7 +750,13 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
                 ),
                 const SizedBox(height: 10),
                 if (!kIsWeb && (FeatureFlagsProvider.maybeOf(context)?.heritageAudioPublic ?? true) && item.hasAudio)
-                  AudioPlayerBar(url: originalUrl, label: strings.originalAudio, dio: dio)
+                  AudioPlayerBar(
+                    key: ValueKey('tab1-orig-${item.id}'),
+                    pauseSignal: _abTab1Pause,
+                    url: originalUrl,
+                    label: strings.originalAudio,
+                    dio: dio,
+                  )
                 else
                   Text(
                     strings.youtubeNoAudioYet,
@@ -761,23 +807,25 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
                     ),
                   )
                 else if (_restoreResult != null) ...[
+                  if (_restoreResult!.truncated) ...[
+                    Text(strings.restoreTruncatedNotice, style: Theme.of(context).textTheme.bodySmall),
+                    const SizedBox(height: AppSpacing.xs),
+                  ],
                   AudioPlayerBar(
-                    url: RestorationApi(dio).restoredUrl(_restoreResult!.sha),
+                    key: ValueKey('tab1-restored-${_restoreResult!.sha}-${_restoreResult!.preset}'),
+                    pauseSignal: _abTab1Pause,
+                    url: RestorationApi(dio).restoredUrl(_restoreResult!.sha, preset: _restoreResult!.preset),
                     label: strings.restoredAudio,
                     dio: dio,
                   ),
-                ] else ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                    child: Center(
-                      child: FilledButton.icon(
-                        icon: const HueIcon(HueIcons.autoFixHigh, size: 18),
-                        label: Text(strings.restorationRunBtn),
-                        onPressed: _isRestoring ? null : () => _runDspRestoration(item),
-                      ),
-                    ),
+                  const SizedBox(height: AppSpacing.sm),
+                  OutlinedButton.icon(
+                    icon: const HueIcon(HueIcons.download, size: 16),
+                    label: Text(strings.restoreSaveShareBtn),
+                    onPressed: () => _exportRestoredWav(_restoreResult!),
                   ),
-                ],
+                ] else
+                  const SizedBox.shrink(),
                 if (_restoreError != null) ...[
                   const SizedBox(height: 8),
                   ErrorPanel(message: _restoreError!),
@@ -790,13 +838,35 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
           const SizedBox(height: 18),
           _buildRestoreMetrics(_restoreResult!, strings),
         ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          children: [
+            ChoiceChip(
+              label: Text(strings.restorePresetGentle),
+              selected: _preset == 'gentle',
+              onSelected: (_) => setState(() => _preset = 'gentle'),
+            ),
+            ChoiceChip(
+              label: Text(strings.restorePresetBalanced),
+              selected: _preset == 'balanced',
+              onSelected: (_) => setState(() => _preset = 'balanced'),
+            ),
+            ChoiceChip(
+              label: Text(strings.restorePresetArchival),
+              selected: _preset == 'archival',
+              onSelected: (_) => setState(() => _preset = 'archival'),
+            ),
+          ],
+        ),
         const SizedBox(height: 16),
         Wrap(
           spacing: 12,
           runSpacing: 8,
           children: [
             FilledButton.icon(
-              icon: const HueIcon(HueIcons.refresh, size: 18),
+              icon: HueIcon(_restoreResult != null ? HueIcons.refresh : HueIcons.autoFixHigh, size: 18),
               label: Text(strings.restorationRunBtn),
               onPressed: _isRestoring ? null : () => _runDspRestoration(item),
             ),
@@ -811,7 +881,35 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
     );
   }
 
-  Widget _showDspModalSheet(HeritageItem item, dynamic strings) {
+  Future<void> _exportRestoredWav(RestoreResult res) async {
+    final dio = context.read<ServerConfig>().api.dio;
+    final api = RestorationApi(dio);
+    final url = api.restoredUrl(res.sha, preset: res.preset);
+    final shortSha = res.sha.length >= 8 ? res.sha.substring(0, 8) : res.sha;
+    final name = 'hue_${shortSha}_${res.preset}_restored.wav';
+    try {
+      if (kIsWeb) {
+        triggerDownload(url, name);
+        return;
+      }
+      var savePath = '${Directory.systemTemp.path}/$name';
+      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+        final picked = await FilePicker.platform.saveFile(dialogTitle: name, fileName: name);
+        if (picked == null) return;
+        savePath = picked;
+      }
+      await dio.download(url, savePath);
+      if (Platform.isAndroid || Platform.isIOS) {
+        await shareDownloadedFile(savePath, name);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiClient.describe(e))));
+      }
+    }
+  }
+
+  void _showDspModalSheet(HeritageItem item, dynamic strings) {
     setState(() {
       if (_selectedItem?.id != item.id) {
         _restoreResult = null;
@@ -833,7 +931,6 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
         },
       ),
     ).whenComplete(() => _sheetRefresh = null);
-    return const SizedBox.shrink();
   }
 
   Widget _buildCrossComparisonTab(dynamic strings) {
@@ -1065,6 +1162,24 @@ class _RestorationScreenState extends State<RestorationScreen> with SingleTicker
               ],
             );
           },
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: Wrap(
+            spacing: AppSpacing.sm,
+            children: [
+              ChoiceChip(
+                label: Text(strings.restoreCompareModeStandard),
+                selected: _compareMode == 'standard',
+                onSelected: (_) => setState(() => _compareMode = 'standard'),
+              ),
+              ChoiceChip(
+                label: Text(strings.restoreCompareModeFreestyle),
+                selected: _compareMode == 'freestyle',
+                onSelected: (_) => setState(() => _compareMode = 'freestyle'),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 20),
         Center(

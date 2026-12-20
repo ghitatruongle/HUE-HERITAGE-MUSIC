@@ -1,4 +1,5 @@
 import threading
+import unicodedata
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -18,10 +19,21 @@ engine = create_engine(
 )
 
 
+def _vi_fold(value):
+    if value is None:
+        return ""
+    s = str(value).replace("đ", "d").replace("Đ", "d").lower()
+    return "".join(ch for ch in unicodedata.normalize("NFD", s) if unicodedata.category(ch) != "Mn")
+
+
 @event.listens_for(engine, "connect")
 def _set_sqlite_pragmas(dbapi_connection, connection_record):
     if not settings.database_url.startswith("sqlite"):
         return
+    try:
+        dbapi_connection.create_function("vi_fold", 1, _vi_fold)
+    except Exception:
+        pass
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
@@ -85,6 +97,8 @@ MIGRATION_COLUMNS = {
     },
     "tasks": {
         "user_id": "VARCHAR(64)",
+        "saved": "INTEGER DEFAULT 0 NOT NULL",
+        "saved_title": "VARCHAR(256) DEFAULT '' NOT NULL",
     },
     "invite_codes": {
         "max_uses": "INTEGER DEFAULT 1 NOT NULL",
@@ -129,6 +143,13 @@ def _ensure_indexes():
     with engine.begin() as conn:
         for ddl in PERFORMANCE_INDEXES:
             conn.execute(text(ddl))
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username_lower ON users (lower(username))")
+            )
+    except Exception:
+        pass
 
 
 def init_db():

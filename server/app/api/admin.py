@@ -1,3 +1,4 @@
+import threading
 import time
 from typing import Optional
 from datetime import datetime, timedelta
@@ -20,12 +21,14 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 
 STATS_TTL_SECONDS = 30.0
 GENERATED_TTL_SECONDS = 60.0
+_stats_lock = threading.Lock()
 _stats_cache: dict = {"data": None, "ts": 0.0, "generated": None, "generated_ts": 0.0}
 
 
 def invalidate_stats_cache() -> None:
-    _stats_cache["data"] = None
-    _stats_cache["generated"] = None
+    with _stats_lock:
+        _stats_cache["data"] = None
+        _stats_cache["generated"] = None
 
 
 def _engine_online() -> bool:
@@ -50,8 +53,12 @@ def _scan_generated_bytes() -> int:
 @router.get("/stats")
 def admin_stats(refresh: int = 0, staff_id: str = Depends(require_staff), db: Session = Depends(get_db)):
     now = time.time()
-    cached = _stats_cache["data"]
-    if refresh or cached is None or now - _stats_cache["ts"] >= STATS_TTL_SECONDS:
+    with _stats_lock:
+        cached = _stats_cache["data"]
+        cache_ts = _stats_cache["ts"]
+        cached_generated = _stats_cache["generated"]
+        cached_generated_ts = _stats_cache["generated_ts"]
+    if refresh or cached is None or now - cache_ts >= STATS_TTL_SECONDS:
         invites_total = db.query(InviteCode).count()
         invites_unused = crud.count_active_invites(db)
         items_total = db.query(HeritageItem).count()
@@ -65,11 +72,12 @@ def admin_stats(refresh: int = 0, staff_id: str = Depends(require_staff), db: Se
         )
         tasks_by_status = {row[0] or "unknown": row[1] for row in db.query(Task.status, sqlfunc.count()).group_by(Task.status).all()}
         tasks_by_kind = {row[0] or "unknown": row[1] for row in db.query(Task.kind, sqlfunc.count()).group_by(Task.kind).all()}
-        generated_bytes = _stats_cache["generated"]
-        if generated_bytes is None or now - _stats_cache["generated_ts"] > GENERATED_TTL_SECONDS:
+        generated_bytes = cached_generated
+        if generated_bytes is None or now - cached_generated_ts > GENERATED_TTL_SECONDS:
             generated_bytes = _scan_generated_bytes()
-            _stats_cache["generated"] = generated_bytes
-            _stats_cache["generated_ts"] = now
+            with _stats_lock:
+                _stats_cache["generated"] = generated_bytes
+                _stats_cache["generated_ts"] = now
         cached = {
             "invites": {"total": invites_total, "unused": invites_unused},
             "storage": {
@@ -82,8 +90,9 @@ def admin_stats(refresh: int = 0, staff_id: str = Depends(require_staff), db: Se
             "tasks": {"by_status": tasks_by_status, "by_kind": tasks_by_kind},
             "engine_online": _engine_online(),
         }
-        _stats_cache["data"] = cached
-        _stats_cache["ts"] = now
+        with _stats_lock:
+            _stats_cache["data"] = cached
+            _stats_cache["ts"] = now
     users_total = db.query(User).count()
     users_active = db.query(User).filter(User.active == 1).count()
     workers_active = db.query(User).filter(User.role == "worker", User.active == 1).count()
@@ -191,37 +200,12 @@ def admin_delete_storage_item(
     item = crud.get_item(db, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="item not found")
-    from ..services import lesson_service
+    from ..services import heritage_service
 
-    storage_root = Path(settings.storage_dir).resolve()
-    removed = []
-    files = db.query(AudioFile).filter(AudioFile.item_id == item.id).all()
-    for f in files:
-        p = Path(f.path)
-        try:
-            if p.exists() and p.resolve().is_relative_to(storage_root):
-                p.unlink()
-                removed.append(f.kind)
-        except OSError:
-            pass
-    try:
-        cache_file = lesson_service._lesson_cache_path(item)
-        if cache_file.exists():
-            cache_file.unlink()
-            removed.append("lesson_cache")
-        section_dir = lesson_service.lessons_dir() / (item.sha256 or item.id)
-        if section_dir.exists():
-            import shutil
-
-            shutil.rmtree(section_dir, ignore_errors=True)
-            removed.append("lesson_sections")
-    except Exception:
-        pass
-    db.query(AudioFile).filter(AudioFile.item_id == item.id).delete()
-    crud.delete_heritage_item(db, item_id)
+    item_id, title, removed = heritage_service.delete_heritage_item_and_files(db, item)
     invalidate_stats_cache()
-    security_log.security_event("storage_item_deleted", admin=admin_id, item_id=item_id, title=item.title)
-    return {"deleted": item_id, "title": item.title, "files_removed": removed}
+    security_log.security_event("storage_item_deleted", admin=admin_id, item_id=item_id, title=title)
+    return {"deleted": item_id, "title": title, "files_removed": removed}
 
 
 @router.post("/maintenance/cleanup")

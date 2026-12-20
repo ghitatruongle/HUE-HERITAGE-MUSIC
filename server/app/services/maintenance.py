@@ -12,19 +12,35 @@ from ..database import crud
 from ..database.models import HeritageItem
 
 
-def _cleanup_dir(dir_path: Path, retention_days: int, exclude_subdirs: set | None = None) -> dict:
+def _cleanup_dir(
+    dir_path: Path,
+    retention_days: int,
+    exclude_subdirs: set | None = None,
+    name_prefix: str = "",
+    exclude_prefix: str = "",
+    protected_stems: set[str] | None = None,
+) -> dict:
     freed = 0
     count = 0
     if retention_days <= 0 or not dir_path.exists():
         return {"files": count, "bytes": freed}
     skip = exclude_subdirs or set()
+    protected = protected_stems or set()
     now = time.time()
     for f in dir_path.rglob("*"):
         try:
             rel = f.relative_to(dir_path)
             if skip and len(rel.parts) > 1 and rel.parts[0] in skip:
                 continue
-            if f.is_file() and f.name != ".gitkeep" and now - f.stat().st_mtime > retention_days * 86400:
+            if not f.is_file() or f.name == ".gitkeep":
+                continue
+            if name_prefix and not f.name.startswith(name_prefix):
+                continue
+            if exclude_prefix and f.name.startswith(exclude_prefix):
+                continue
+            if protected and f.stem in protected:
+                continue
+            if now - f.stat().st_mtime > retention_days * 86400:
                 size = f.stat().st_size
                 f.unlink()
                 freed += size
@@ -96,9 +112,23 @@ def _cleanup_lesson_cache(dir_path: Path, retention_days: int) -> dict:
 
 def run_storage_cleanup(db: Session) -> dict:
     storage_root = Path(settings.storage_dir)
+    protected_generated = crud.saved_task_ids(db)
     return {
-        "generated": _cleanup_dir(storage_root / "generated", settings.generated_retention_days),
-        "practice_midi": _cleanup_dir(storage_root / "heritage" / "midi", settings.practice_midi_retention_days),
+        "generated": _cleanup_dir(
+            storage_root / "generated",
+            settings.generated_retention_days,
+            protected_stems=protected_generated,
+        ),
+        "practice_midi": _cleanup_dir(
+            storage_root / "heritage" / "midi",
+            settings.practice_midi_retention_days,
+            name_prefix="practice_",
+        ),
+        "heritage_midi": _cleanup_dir(
+            storage_root / "heritage" / "midi",
+            settings.musicxml_retention_days,
+            exclude_prefix="practice_",
+        ),
         "analysis": _cleanup_dir(
             storage_root / "analysis", settings.analysis_retention_days, exclude_subdirs={"lessons"}
         ),
@@ -135,8 +165,27 @@ def run_db_prune(db: Session) -> dict:
     }
 
 
+def _sqlite_maintenance(db: Session) -> None:
+    if not settings.database_url.startswith("sqlite"):
+        return
+    from sqlalchemy import text
+
+    try:
+        db.execute(text("PRAGMA wal_checkpoint(PASSIVE)"))
+        db.execute(text("PRAGMA optimize"))
+    except Exception:
+        pass
+
+
 def run_maintenance(db: Session) -> dict:
     details = run_storage_cleanup(db)
     details.update(run_db_prune(db))
+    _sqlite_maintenance(db)
+    try:
+        from . import vocal_separator
+
+        vocal_separator.unload_if_idle()
+    except Exception:
+        pass
     freed_bytes = sum(v.get("bytes", 0) for v in details.values() if isinstance(v, dict))
     return {"freed_bytes": freed_bytes, "details": details}

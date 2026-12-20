@@ -1,4 +1,6 @@
+import '../core/localization/app_strings.dart';
 import '../core/youtube_source.dart';
+import '../services/locale_provider.dart';
 
 class HeritageItem {
   final String id;
@@ -29,6 +31,8 @@ class HeritageItem {
   final String youtubeUrl;
   final String youtubeId;
   final bool hasAudio;
+  final bool isOwner;
+  final bool canDelete;
   final String localAudioPath;
   final double? bpm;
   final String sha256;
@@ -67,6 +71,8 @@ class HeritageItem {
     this.youtubeUrl = '',
     this.youtubeId = '',
     this.hasAudio = true,
+    this.isOwner = false,
+    this.canDelete = false,
     this.localAudioPath = '',
     this.bpm,
   });
@@ -143,6 +149,8 @@ class HeritageItem {
       youtubeUrl: ytUrl,
       youtubeId: YoutubeSource.resolve(json['youtube_id']?.toString() ?? '', ytUrl),
       hasAudio: hasLocal,
+      isOwner: _parseBool(json['is_owner'], fallback: false),
+      canDelete: _parseBool(json['can_delete'], fallback: false),
       bpm: (json['bpm'] as num?)?.toDouble(),
       sha256: json['sha256']?.toString() ?? '',
       size: sz,
@@ -150,20 +158,21 @@ class HeritageItem {
     );
   }
 
-  Map<String, String> metadataRows() {
+  Map<String, String> metadataRows([AppStrings? strings]) {
+    final s = strings ?? AppStrings(LocaleProvider.currentLanguageCode);
     final rows = <String, String>{
-      'Loại hình': type,
-      'Thể loại': genre,
-      'Hơi / Điệu thức': modeSystem.isNotEmpty ? modeSystem : tonal,
-      'Cấu trúc thể thơ': verseStructure,
-      'Nghệ nhân / Nghệ sĩ': artist,
-      'Tác giả': composer,
-      'Người biểu diễn': performers,
-      'Nhạc cụ': instruments,
-      'Thời gian thu': recordedTime,
-      'Địa điểm': location,
-      'Nguồn': source,
-      'Quyền sử dụng': license,
+      s.heritageMetaType: type,
+      s.heritageMetaGenre: genre,
+      s.heritageMetaMode: modeSystem.isNotEmpty ? modeSystem : tonal,
+      s.heritageMetaVerse: verseStructure,
+      s.heritageMetaArtist: artist,
+      s.heritageMetaComposer: composer,
+      s.heritageMetaPerformers: performers,
+      s.heritageMetaInstruments: instruments,
+      s.heritageMetaRecorded: recordedTime,
+      s.heritageMetaLocation: location,
+      s.heritageMetaSource: source,
+      s.heritageMetaLicense: license,
       if (bpm != null) 'BPM': bpm!.toStringAsFixed(0),
     };
     rows.removeWhere((_, v) => v.isEmpty);

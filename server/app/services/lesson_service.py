@@ -793,10 +793,14 @@ def save_manual_sections(
 
 _LESSON_BUILD_LOCKS: dict = {}
 _LESSON_LOCKS_GUARD = threading.Lock()
+_LESSON_LOCKS_MAX = 128
 
 
 def _lesson_lock(sha: str) -> threading.RLock:
     with _LESSON_LOCKS_GUARD:
+        if len(_LESSON_BUILD_LOCKS) >= _LESSON_LOCKS_MAX and sha not in _LESSON_BUILD_LOCKS:
+            for stale in list(_LESSON_BUILD_LOCKS)[: _LESSON_LOCKS_MAX // 2]:
+                _LESSON_BUILD_LOCKS.pop(stale, None)
         return _LESSON_BUILD_LOCKS.setdefault(sha, threading.RLock())
 
 
@@ -841,7 +845,14 @@ def lyrics_only_duration(item: HeritageItem) -> Optional[float]:
             duration = round(audio.getnframes() / audio.getframerate(), 2)
         return duration if duration < SECTION_MIN_SECONDS else None
     except (wave.Error, EOFError, OSError, ZeroDivisionError):
-        return None
+        try:
+            import soundfile as sf
+
+            info = sf.info(str(path))
+            duration = round(float(info.duration), 2)
+            return duration if duration < SECTION_MIN_SECONDS else None
+        except Exception:
+            return None
 
 
 def lesson_summary(item: HeritageItem) -> Optional[dict]:
@@ -908,6 +919,21 @@ def _word_windows(a, b, words):
     return spans
 
 
+_INLINE_SPEAKER_RE = re.compile(r"^(?:\([^()]{1,24}\)|\[[^\[\]]{1,24}\]):?$")
+
+
+def _strip_speaker_tokens(tokens: list[str]) -> list[str]:
+    cleaned = []
+    for tok in tokens:
+        t = tok.strip()
+        if not t or t in ("—", "–", "-", "…"):
+            continue
+        if _INLINE_SPEAKER_RE.fullmatch(t):
+            continue
+        cleaned.append(t)
+    return cleaned
+
+
 def word_feedback(section, result, octave_normalize=True):
     import bisect
 
@@ -934,7 +960,7 @@ def word_feedback(section, result, octave_normalize=True):
         lt = line_times[li]
         a = float(lt.get("start", 0.0))
         b = float(lt.get("end", 0.0))
-        words = line.split()
+        words = _strip_speaker_tokens(line.split())
         if not words or b <= a:
             continue
         for wi, (rwa, rwb) in enumerate(_word_windows(a - sec_start, b - sec_start, words)):

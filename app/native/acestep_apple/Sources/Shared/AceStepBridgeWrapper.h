@@ -10,6 +10,7 @@ typedef BOOL (^GhmAceStepCancelBlock)(void);
 + (BOOL)isNativeAvailable;
 + (uint64_t)availableMemoryBytes;
 + (void)releaseCache;
++ (NSDictionary<NSString *, id> *)probeBackend;
 + (NSInteger)runWithConfig:(NSDictionary<NSString *, id> *)config
                   progress:(GhmAceStepProgressBlock _Nullable)progressBlock
               shouldCancel:(GhmAceStepCancelBlock _Nullable)cancelBlock

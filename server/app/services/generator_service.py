@@ -1,5 +1,9 @@
+import collections
 import threading
 import time
+import uuid
+from pathlib import Path
+from typing import Optional
 
 from ..ai import ace_step_engine, lora_adapter
 from ..audio_access import sign_path
@@ -20,7 +24,105 @@ MAX_TASKS = 200
 
 _GENERATION_SEMAPHORE = threading.Semaphore(max(1, settings.generation_concurrency))
 _QUEUE_LOCK = threading.Lock()
-_QUEUE_WAITING = 0
+_QUEUE_COND = threading.Condition(_QUEUE_LOCK)
+_FIFO_QUEUE: collections.deque = collections.deque()
+_ACTIVE_WORKERS = 0
+_WORKERS_STARTED = 0
+
+_WAITERS_LOCK = threading.Lock()
+_TASK_WAITERS: dict = {}
+
+
+def register_task_waiter(task_id: str, loop, event) -> None:
+    with _WAITERS_LOCK:
+        _TASK_WAITERS.setdefault(task_id, []).append((loop, event))
+
+
+def unregister_task_waiter(task_id: str, event) -> None:
+    with _WAITERS_LOCK:
+        entries = _TASK_WAITERS.get(task_id)
+        if not entries:
+            return
+        remaining = [(lp, ev) for lp, ev in entries if ev is not event]
+        if remaining:
+            _TASK_WAITERS[task_id] = remaining
+        else:
+            _TASK_WAITERS.pop(task_id, None)
+
+
+def _notify_task_update(task_id: str) -> None:
+    with _WAITERS_LOCK:
+        entries = list(_TASK_WAITERS.get(task_id) or ())
+    for loop, event in entries:
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except Exception:
+            pass
+
+
+def _update_queue_positions_locked() -> list[str]:
+    changed = []
+    with TASKS_LOCK:
+        for idx, entry in enumerate(_FIFO_QUEUE):
+            tid = entry[0]
+            task = TASKS.get(tid)
+            if task is not None and task.get("status") == "queued":
+                new_pos = idx + 1
+                if task.get("queue_position") != new_pos:
+                    task["queue_position"] = new_pos
+                    changed.append(tid)
+    return changed
+
+
+def _unlink_temp_if_safe(raw_path: str) -> None:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        return
+    try:
+        temp_root = manager.temp_dir().resolve()
+        cand = Path(cleaned).resolve()
+        if cand.is_relative_to(temp_root) and cand.is_file():
+            cand.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _ensure_workers_locked() -> None:
+    global _WORKERS_STARTED
+    target = max(1, int(settings.generation_concurrency))
+    while _WORKERS_STARTED < target:
+        _WORKERS_STARTED += 1
+        t = threading.Thread(target=_fifo_worker_loop, name=f"hhm-gen-{_WORKERS_STARTED}", daemon=True)
+        t.start()
+
+
+def _fifo_worker_loop() -> None:
+    global _ACTIVE_WORKERS
+    while True:
+        with _QUEUE_COND:
+            while not _FIFO_QUEUE:
+                _QUEUE_COND.wait()
+        sem = _GENERATION_SEMAPHORE
+        sem.acquire()
+        entry = None
+        changed = []
+        with _QUEUE_COND:
+            if _FIFO_QUEUE:
+                entry = _FIFO_QUEUE.popleft()
+                _ACTIVE_WORKERS += 1
+                changed = _update_queue_positions_locked()
+        if entry is None:
+            sem.release()
+            continue
+        for ctid in changed:
+            _notify_task_update(ctid)
+        tid, db_task_id, prompt, duration, seed, lora, strength, extra, kind = entry
+        try:
+            _run_generation_core(tid, db_task_id, prompt, duration, seed, lora, strength, extra, kind)
+        finally:
+            with _QUEUE_COND:
+                _ACTIVE_WORKERS = max(0, _ACTIVE_WORKERS - 1)
+            sem.release()
 
 
 def models_info():
@@ -43,7 +145,7 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
         status = "blocked"
         reason = "engine offline (acestep-api not reachable)"
     else:
-        status = "running"
+        status = "queued"
     params = {"prompt": prompt, "duration": duration, "lora": lora, "strength": strength, "seed": seed, **extra}
     db = SessionLocal()
     try:
@@ -52,7 +154,7 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
         if reason:
             crud.update_task(db, saved.id, status=status, error=reason, finished=True)
         else:
-            crud.update_task(db, saved.id, status="running")
+            crud.update_task(db, saved.id, status="queued")
     finally:
         db.close()
     task = {"id": tid, "kind": kind, "status": status, "created_at": time.time(), "user_id": user_id}
@@ -70,12 +172,20 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
                 TASKS.pop(k, None)
         TASKS[tid] = task
         snapshot = dict(task)
-    if status == "running":
-        from ..workers.pool import get_pool
-
-        get_pool("generation", max(2, settings.generation_concurrency + 1)).submit(
-            lambda: _run_generation(tid, tid, prompt, duration, seed, lora, strength, extra, kind)
-        )
+    if status == "queued":
+        changed = []
+        with _QUEUE_COND:
+            _FIFO_QUEUE.append((tid, tid, prompt, duration, seed, lora, strength, dict(extra), kind))
+            if _ACTIVE_WORKERS < max(1, int(settings.generation_concurrency)):
+                pass
+            changed = _update_queue_positions_locked()
+            _ensure_workers_locked()
+            _QUEUE_COND.notify()
+        for ctid in changed:
+            _notify_task_update(ctid)
+        with TASKS_LOCK:
+            snapshot = dict(TASKS.get(tid, snapshot))
+    _notify_task_update(tid)
     return snapshot
 
 
@@ -99,6 +209,9 @@ def _is_instrumental_request(extra: dict, lyrics_text: str) -> bool:
 
 
 def _prepend_trigger_tag(prompt: str, extra: dict, instrumental: bool) -> str:
+    style_mode = str((extra or {}).get("style_mode") or "hue").strip().lower()
+    if style_mode == "neutral":
+        return (prompt or "").strip()
     low = (prompt or "").lower()
     if any(tag in low for tag in _TRIGGER_PREFIXES):
         return prompt
@@ -125,6 +238,8 @@ def _prepend_trigger_tag(prompt: str, extra: dict, instrumental: bool) -> str:
             "dai nhac",
             "tiểu nhạc",
             "tieu nhac",
+            "ngũ tuyệt",
+            "ngu tuyet",
         )
         if any(m in haystack for m in nha_nhac_markers):
             tag = TRIGGER_NHA_NHAC
@@ -140,8 +255,6 @@ def _resolve_cover_source(db, kind: str, extra: dict) -> tuple[str, str]:
     uploaded_raw = str((extra or {}).get("uploaded_src_path") or "").strip()
     if uploaded_raw:
         try:
-            from pathlib import Path
-
             temp_root = manager.temp_dir().resolve()
             cand = Path(uploaded_raw).resolve()
             if cand.is_relative_to(temp_root) and cand.is_file():
@@ -159,31 +272,43 @@ def _resolve_cover_source(db, kind: str, extra: dict) -> tuple[str, str]:
     return "cover", str((manager.original_dir() / item.filename).resolve())
 
 
-def _enter_generation_queue(tid, db, db_task_id):
-    global _QUEUE_WAITING
-    with _QUEUE_LOCK:
-        _QUEUE_WAITING += 1
-        position = _QUEUE_WAITING
-    with TASKS_LOCK:
-        task = TASKS.get(tid)
-        if task is not None:
-            task["status"] = "queued"
-            if position > 1:
-                task["queue_position"] = position - 1
+def _trim_cover_source_if_needed(src_path: str, tid: str) -> tuple[str, Optional[Path]]:
+    if not src_path:
+        return "", None
+    max_sec = float(getattr(settings, "acestep_cover_max_src_seconds", 78.0) or 78.0)
+    if max_sec <= 0:
+        return src_path, None
     try:
-        crud.update_task(db, db_task_id, status="queued")
-        _GENERATION_SEMAPHORE.acquire()
-    finally:
-        with _QUEUE_LOCK:
-            _QUEUE_WAITING -= 1
-    with TASKS_LOCK:
-        task = TASKS.get(tid)
-        if task is not None:
-            task["status"] = "running"
-            task.pop("queue_position", None)
+        import soundfile as sf
+
+        info = sf.info(src_path)
+        if info.duration <= max_sec:
+            return src_path, None
+        max_frames = max(1, int(round(info.samplerate * max_sec)))
+        data, sr = sf.read(src_path, frames=max_frames, always_2d=True, dtype="float32")
+        trimmed = manager.temp_dir() / f"cover_trim_{tid}_{uuid.uuid4().hex[:8]}.wav"
+        trimmed.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(trimmed), data, sr, subtype="PCM_16")
+        return str(trimmed.resolve()), trimmed
+    except Exception:
+        try:
+            import librosa
+            import soundfile as sf
+
+            dur = float(librosa.get_duration(path=src_path))
+            if dur <= max_sec:
+                return src_path, None
+            y, sr = librosa.load(src_path, sr=None, mono=False, duration=max_sec)
+            data = y.T if getattr(y, "ndim", 1) == 2 else y
+            trimmed = manager.temp_dir() / f"cover_trim_{tid}_{uuid.uuid4().hex[:8]}.wav"
+            trimmed.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(str(trimmed), data, sr, subtype="PCM_16")
+            return str(trimmed.resolve()), trimmed
+        except Exception:
+            return src_path, None
 
 
-def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None, kind="generate"):
+def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None, kind="generate"):
     def _cancelled():
         with TASKS_LOCK:
             task = TASKS.get(tid)
@@ -197,12 +322,16 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
             db_check.close()
 
     db = SessionLocal()
-    entered = False
+    trimmed_path: Optional[Path] = None
     try:
-        _enter_generation_queue(tid, db, db_task_id)
-        entered = True
         if _cancelled():
             raise ace_step_engine.GenerationCancelled("cancelled while queued")
+        with TASKS_LOCK:
+            task = TASKS.get(tid)
+            if task is not None:
+                task["status"] = "running"
+                task.pop("queue_position", None)
+        _notify_task_update(tid)
         crud.update_task(db, db_task_id, status="running")
         extra_data = extra or {}
         lyrics_text = str(extra_data.get("lyrics") or "")
@@ -211,31 +340,47 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
         folded = _fold_extra(prompt, prompt_extra)
         engine_prompt = _prepend_trigger_tag(folded, extra_data, is_inst)
         task_type, src_audio_path = _resolve_cover_source(db, kind, extra_data)
-        result = ace_step_engine.generate(
-            engine_prompt,
-            duration,
-            seed,
-            lora=lora,
-            strength=strength,
-            should_cancel=_cancelled,
-            lyrics="" if is_inst else lyrics_text,
-            instrumental=is_inst,
-            vocal_language="vi",
-            task_type=task_type,
-            src_audio_path=src_audio_path,
-            cover_noise_strength=ace_step_engine.DEFAULT_COVER_NOISE_STRENGTH,
-            audio_cover_strength=ace_step_engine.DEFAULT_AUDIO_COVER_STRENGTH,
-        )
-        dest = manager.generated_dir() / f"{tid}.mp3"
-        dest.write_bytes(result["audio"])
-        audio_url = f"/api/music/generated/{tid}.mp3"
+        if task_type == "cover" and src_audio_path:
+            src_audio_path, trimmed_path = _trim_cover_source_if_needed(src_audio_path, tid)
+        vocal_language = str(extra_data.get("vocal_language") or "vi").strip() or "vi"
+        gen_kwargs = {
+            "lora": lora,
+            "strength": strength,
+            "should_cancel": _cancelled,
+            "lyrics": "" if is_inst else lyrics_text,
+            "instrumental": is_inst,
+            "vocal_language": vocal_language,
+            "task_type": task_type,
+            "src_audio_path": src_audio_path,
+            "cover_noise_strength": ace_step_engine.DEFAULT_COVER_NOISE_STRENGTH,
+            "audio_cover_strength": ace_step_engine.DEFAULT_AUDIO_COVER_STRENGTH,
+        }
+        if extra_data.get("bpm") not in (None, ""):
+            gen_kwargs["bpm"] = extra_data.get("bpm")
+        if extra_data.get("keyscale") not in (None, ""):
+            gen_kwargs["keyscale"] = str(extra_data.get("keyscale"))
+        if extra_data.get("timesignature") not in (None, ""):
+            gen_kwargs["timesignature"] = str(extra_data.get("timesignature"))
+        result = ace_step_engine.generate(engine_prompt, duration, seed, **gen_kwargs)
+        audio_bytes = result["audio"]
+        ext = "wav" if len(audio_bytes) >= 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE" else "mp3"
+        dest = manager.generated_dir() / f"{tid}.{ext}"
+        dest.write_bytes(audio_bytes)
+        audio_url = f"/api/music/generated/{tid}.{ext}"
         with TASKS_LOCK:
             task = TASKS.get(tid)
             if task is not None:
                 task["status"] = "done"
                 task["audio_url"] = audio_url
                 task["info"] = result.get("info", "")
-        crud.update_task(db, db_task_id, status="done", result={"audio_url": audio_url, "info": result.get("info", "")}, finished=True)
+        crud.update_task(
+            db,
+            db_task_id,
+            status="done",
+            result={"audio_url": audio_url, "info": result.get("info", "")},
+            finished=True,
+        )
+        _notify_task_update(tid)
     except ace_step_engine.GenerationCancelled:
         with TASKS_LOCK:
             task = TASKS.get(tid)
@@ -243,7 +388,9 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
                 task["status"] = "cancelled"
                 task["reason"] = "cancelled by user"
                 task.pop("cancel_requested", None)
+                task.pop("queue_position", None)
         crud.update_task(db, db_task_id, status="cancelled", error="cancelled by user", finished=True)
+        _notify_task_update(tid)
     except Exception as e:
         from ..services.task_error import safe_task_error
 
@@ -254,33 +401,70 @@ def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0
             if task is not None:
                 task["status"] = "error"
                 task["reason"] = safe_err
+                task.pop("queue_position", None)
 
         db.rollback()
         crud.update_task(db, db_task_id, status="error", error=safe_err, finished=True)
+        _notify_task_update(tid)
     finally:
-        uploaded_raw = str((extra or {}).get("uploaded_src_path") or "").strip()
-        if uploaded_raw:
-            try:
-                from pathlib import Path
-
-                temp_root = manager.temp_dir().resolve()
-                cand = Path(uploaded_raw).resolve()
-                if cand.is_relative_to(temp_root) and cand.is_file():
-                    cand.unlink(missing_ok=True)
-            except Exception:
-                pass
-        if entered:
-            _GENERATION_SEMAPHORE.release()
+        if trimmed_path is not None:
+            _unlink_temp_if_safe(str(trimmed_path))
+        _unlink_temp_if_safe(str((extra or {}).get("uploaded_src_path") or ""))
         db.close()
 
 
+def _run_generation(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None, kind="generate"):
+    _run_generation_core(tid, db_task_id, prompt, duration, seed, lora=lora, strength=strength, extra=extra, kind=kind)
+
+
 def cancel_task(task_id):
+    removed_entry = None
+    changed_positions = []
+    with _QUEUE_COND:
+        for entry in list(_FIFO_QUEUE):
+            if entry[0] == task_id:
+                _FIFO_QUEUE.remove(entry)
+                removed_entry = entry
+                break
+        if removed_entry is not None:
+            changed_positions = _update_queue_positions_locked()
+    if removed_entry is not None:
+        _, db_task_id, _, _, _, _, _, extra, _ = removed_entry
+        _unlink_temp_if_safe(str((extra or {}).get("uploaded_src_path") or ""))
+        with TASKS_LOCK:
+            task = TASKS.get(task_id)
+            if task is not None:
+                task["status"] = "cancelled"
+                task["reason"] = "cancelled by user"
+                task.pop("cancel_requested", None)
+                task.pop("queue_position", None)
+                snap = dict(task)
+            else:
+                snap = None
+        db = SessionLocal()
+        try:
+            crud.update_task(db, db_task_id, status="cancelled", error="cancelled by user", finished=True)
+            if snap is None:
+                row = crud.get_task(db, db_task_id)
+                if row:
+                    snap = crud.task_to_dict(row)
+        finally:
+            db.close()
+        for ctid in changed_positions:
+            _notify_task_update(ctid)
+        _notify_task_update(task_id)
+        return snap
     with TASKS_LOCK:
         task = TASKS.get(task_id)
         if task is not None:
             if task.get("status") in ("running", "pending", "queued"):
                 task["cancel_requested"] = True
-            return dict(task)
+            snap = dict(task)
+        else:
+            snap = None
+    if snap is not None:
+        _notify_task_update(task_id)
+        return snap
     db = SessionLocal()
     try:
         row = crud.get_task(db, task_id)
@@ -297,13 +481,14 @@ def cancel_task(task_id):
         db.close()
 
 
-def _signed_audio_url(audio_url):
+def _signed_audio_url(audio_url, user_id=None):
     if not audio_url:
         return audio_url
     if not settings.auth_required:
         return audio_url
     path = audio_url.split("?")[0]
-    return sign_path(path)["url"]
+    scope = f"gen:{user_id}" if user_id else ""
+    return sign_path(path, scope=scope)["url"]
 
 
 def get_task(task_id):
@@ -312,7 +497,7 @@ def get_task(task_id):
         if cached:
             payload = dict(cached)
             if payload.get("audio_url"):
-                payload["audio_url"] = _signed_audio_url(payload["audio_url"])
+                payload["audio_url"] = _signed_audio_url(payload["audio_url"], user_id=payload.get("user_id"))
             return payload
     db = SessionLocal()
     try:
@@ -326,7 +511,7 @@ def get_task(task_id):
             result = payload.get("result") or {}
             audio_url = result.get("audio_url")
             if audio_url:
-                payload["audio_url"] = _signed_audio_url(audio_url)
+                payload["audio_url"] = _signed_audio_url(audio_url, user_id=task.user_id)
             if result.get("info"):
                 payload["info"] = result.get("info")
         return payload

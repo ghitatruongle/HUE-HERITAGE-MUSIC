@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
@@ -11,12 +12,14 @@ import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/home/home_screen.dart';
+import 'services/audio_focus_coordinator.dart';
 import 'services/auth_service.dart';
 import 'services/crash_log.dart';
 import 'services/feature_flags_provider.dart';
 import 'services/history_service.dart';
 import 'services/linux_audio_init.dart';
 import 'services/local_ai/local_ai_controller.dart';
+import 'services/local_ai/local_ai_native_channel.dart';
 import 'services/local_ai/local_creations_store.dart';
 import 'services/locale_provider.dart';
 import 'services/music_backend/local_on_device_music_backend.dart';
@@ -24,6 +27,7 @@ import 'services/music_backend/music_generation_backend.dart';
 import 'services/server_config.dart';
 import 'services/session_media.dart';
 import 'services/theme_provider.dart';
+import 'services/video_resume.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -52,6 +56,7 @@ Future<void> main() async {
     auth.load(),
     localAi.load(),
     localCreations.load(),
+    VideoResume.load(),
   ]);
   final localBackend = LocalOnDeviceMusicBackend(
     localAi,
@@ -139,23 +144,71 @@ class HueHeritageApp extends StatelessWidget {
             dispose: (_, b) => unawaited(b.dispose()),
           ),
         ChangeNotifierProvider<SessionMedia>(create: (_) => SessionMedia()),
+        ChangeNotifierProvider<AudioFocusCoordinator>.value(value: AudioFocusCoordinator.instance),
       ],
-      child: Consumer3<ThemeProvider, LocaleProvider, AuthService>(
-        builder: (context, themeProvider, localeProvider, authService, _) {
-          return MaterialApp(
-            title: localeProvider.strings.appTitle,
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: themeProvider.mode,
-            locale: localeProvider.currentLocale,
-            home: authService.needsEntryChoice
-                ? const OfflineBanner(child: LoginScreen(entryGate: true))
-                : const OfflineBanner(child: HomeScreen()),
-          );
-        },
+      child: _LocalAiLifecycleObserver(
+        child: Consumer3<ThemeProvider, LocaleProvider, AuthService>(
+          builder: (context, themeProvider, localeProvider, authService, _) {
+            return MaterialApp(
+              title: localeProvider.strings.appTitle,
+              theme: AppTheme.lightTheme,
+              darkTheme: AppTheme.darkTheme,
+              themeMode: themeProvider.mode,
+              locale: localeProvider.currentLocale,
+              supportedLocales: const [Locale('vi'), Locale('en')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: authService.needsEntryChoice
+                  ? const OfflineBanner(child: LoginScreen(entryGate: true))
+                  : const OfflineBanner(child: HomeScreen()),
+            );
+          },
+        ),
       ),
     );
   }
+}
+
+class _LocalAiLifecycleObserver extends StatefulWidget {
+  final Widget child;
+
+  const _LocalAiLifecycleObserver({required this.child});
+
+  @override
+  State<_LocalAiLifecycleObserver> createState() => _LocalAiLifecycleObserverState();
+}
+
+class _LocalAiLifecycleObserverState extends State<_LocalAiLifecycleObserver>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (kIsWeb) return;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      LocalOnDeviceMusicBackend? backend;
+      try {
+        backend = Provider.of<LocalOnDeviceMusicBackend>(context, listen: false);
+      } on ProviderNotFoundException {
+        backend = null;
+      }
+      if (backend?.hasActiveTask != true) {
+        unawaited(LocalAiNativeChannel.instance.releaseCache());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class OfflineBanner extends StatefulWidget {
@@ -169,12 +222,31 @@ class OfflineBanner extends StatefulWidget {
 
 class _OfflineBannerState extends State<OfflineBanner> {
   final Connectivity _connectivity = Connectivity();
+  StreamSubscription<List<ConnectivityResult>>? _connSub;
   bool _offline = false;
+
+  bool _isOfflineList(List<ConnectivityResult> result) =>
+      result.isEmpty || result.every((r) => r == ConnectivityResult.none);
 
   @override
   void initState() {
     super.initState();
     _check();
+    try {
+      _connSub = _connectivity.onConnectivityChanged.listen((result) {
+        if (!mounted) return;
+        final next = _isOfflineList(result);
+        if (next != _offline) {
+          setState(() => _offline = next);
+        }
+      });
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    unawaited(_connSub?.cancel());
+    super.dispose();
   }
 
   Future<void> _check() async {
@@ -182,7 +254,7 @@ class _OfflineBannerState extends State<OfflineBanner> {
       final result = await _connectivity.checkConnectivity();
       if (!mounted) return;
       setState(() {
-        _offline = result.contains(ConnectivityResult.none) || result.isEmpty;
+        _offline = _isOfflineList(result);
       });
     } catch (_) {}
   }
@@ -193,18 +265,15 @@ class _OfflineBannerState extends State<OfflineBanner> {
     final localAi = LocalAiController.maybeOf(context);
     final suppressOffline =
         localAi != null && localAi.mode == MusicBackendKind.localOnDevice && localAi.isLocalModeReady;
-    return StreamBuilder<List<ConnectivityResult>>(
-      stream: _connectivity.onConnectivityChanged,
-      builder: (context, snapshot) {
-        final data = snapshot.data;
-        final offline = data != null
-            ? (data.contains(ConnectivityResult.none) || data.isEmpty)
-            : _offline;
-        return Column(
-          children: [
-            if (offline && !suppressOffline)
-              Material(
-                color: Theme.of(context).colorScheme.errorContainer,
+    return Column(
+      children: [
+        if (_offline && !suppressOffline)
+          Semantics(
+            liveRegion: true,
+            child: Material(
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: SafeArea(
+                bottom: false,
                 child: SizedBox(
                   width: double.infinity,
                   child: Padding(
@@ -219,10 +288,10 @@ class _OfflineBannerState extends State<OfflineBanner> {
                   ),
                 ),
               ),
-            Expanded(child: widget.child),
-          ],
-        );
-      },
+            ),
+          ),
+        Expanded(child: widget.child),
+      ],
     );
   }
 }

@@ -245,8 +245,9 @@ def test_instruments_per_user_cap_429(heavy_env):
     key = f"instruments:{uid}"
     assert user_inflight.try_acquire(key) is True
     assert user_inflight.try_acquire(key) is True
-    r = client.post("/api/music/instruments", headers=headers, files={"file": ("a.wav", b"RIFFdummy", "audio/wav")})
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 28
+    r = client.post("/api/music/instruments", headers=headers, files={"file": ("a.wav", fake_wav, "audio/wav")})
     assert r.status_code == 429, r.text
     user_inflight.release(key)
-    r = client.post("/api/music/instruments", headers=headers, files={"file": ("a.wav", b"RIFFdummy", "audio/wav")})
+    r = client.post("/api/music/instruments", headers=headers, files={"file": ("a.wav", fake_wav, "audio/wav")})
     assert r.status_code in (200, 400)

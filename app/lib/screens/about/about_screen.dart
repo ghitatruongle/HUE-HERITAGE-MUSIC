@@ -360,7 +360,7 @@ class _GuideReaderState extends State<_GuideReader> {
           TextButton.icon(
             onPressed: () => _openSource(card.source!),
             icon: const HueIcon(HueIcons.openInNew, size: 18, decorative: true),
-            label: Text(card.sourceLabel!),
+            label: Text(widget.strings.isVi ? card.sourceLabel! : (card.sourceLabelEn ?? card.sourceLabel!)),
           ),
         ],
         if (recordings.isNotEmpty) ...[

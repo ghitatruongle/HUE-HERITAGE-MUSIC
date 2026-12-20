@@ -16,6 +16,7 @@ class AboutCardData {
   final GuideMotif motif;
   final String? source;
   final String? sourceLabel;
+  final String? sourceLabelEn;
   final int accentIndex;
 
   const AboutCardData({
@@ -34,6 +35,7 @@ class AboutCardData {
     required this.motif,
     this.source,
     this.sourceLabel,
+    this.sourceLabelEn,
     required this.accentIndex,
   });
 
@@ -174,6 +176,7 @@ const List<AboutCardData> kAboutCards = [
 const _ensembleSource =
     'https://vienamnhac.vn/khong-gian-nhac-viet/bao-tang/dan-nhac/dan-nhac-thinh-phong-hue';
 const _ensembleName = 'Viện Âm nhạc · Dàn nhạc thính phòng Huế';
+const _ensembleNameEn = 'Vietnam Institute of Musicology · Huế Chamber Ensemble';
 
 const kAboutInstruments = [
   AboutCardData(
@@ -191,6 +194,7 @@ const kAboutInstruments = [
     accentIndex: 0,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
   AboutCardData(
     id: 'fiddle',
@@ -207,6 +211,7 @@ const kAboutInstruments = [
     accentIndex: 1,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
   AboutCardData(
     id: 'zither',
@@ -223,6 +228,7 @@ const kAboutInstruments = [
     accentIndex: 2,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
   AboutCardData(
     id: 'pear',
@@ -239,6 +245,7 @@ const kAboutInstruments = [
     accentIndex: 3,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
   AboutCardData(
     id: 'mono',
@@ -255,6 +262,7 @@ const kAboutInstruments = [
     accentIndex: 4,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
   AboutCardData(
     id: 'flute',
@@ -271,6 +279,7 @@ const kAboutInstruments = [
     accentIndex: 5,
     source: _ensembleSource,
     sourceLabel: _ensembleName,
+    sourceLabelEn: _ensembleNameEn,
   ),
 ];
 
@@ -291,6 +300,7 @@ const kAboutArtisans = [
     source:
         'https://huengaynay.vn/van-hoa-nghe-thuat/van-nghe-am-nhac/nghe-nhan-minh-man-va-hanh-trinh-den-voi-ca-hue-54178.html',
     sourceLabel: 'Huế Ngày Nay · Nghệ nhân Minh Mẫn và hành trình đến với ca Huế',
+    sourceLabelEn: 'Huế Ngày Nay · Artisan Minh Mẫn and her journey into Ca Huế',
   ),
   AboutCardData(
     id: 'lu-huu-thi',
@@ -307,6 +317,7 @@ const kAboutArtisans = [
     accentIndex: 1,
     source: 'https://huengaynay.vn/thua-thien-hue-cuoi-tuan/dien-dan/nghe-nhan-xu-hue-1739.html',
     sourceLabel: 'Huế Ngày Nay · Nghệ nhân xứ Huế',
+    sourceLabelEn: 'Huế Ngày Nay · Artisans of Huế',
   ),
   AboutCardData(
     id: 'thanh-huong',
@@ -324,6 +335,7 @@ const kAboutArtisans = [
     source:
         'https://huengaynay.vn/van-hoa-nghe-thuat/thong-tin-van-hoa/nghe-nhan-nhan-dan-thanh-huong-giong-ca-dong-dieu-tai-danh-da-di-90346.html',
     sourceLabel: 'Huế Ngày Nay · Nghệ nhân Nhân dân Thanh Hương',
+    sourceLabelEn: 'Huế Ngày Nay · People\'s Artisan Thanh Hương',
   ),
 ];
 

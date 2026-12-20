@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart';
 
 class LocalAiNativeChannel {
@@ -8,6 +8,12 @@ class LocalAiNativeChannel {
 
   static const MethodChannel _method = MethodChannel('com.ghita.hueheritagemusic/local_ai');
   static const EventChannel _events = EventChannel('com.ghita.hueheritagemusic/local_ai_events');
+  int _idleLockCount = 0;
+
+  @visibleForTesting
+  void resetIdleLockCount() {
+    _idleLockCount = 0;
+  }
 
   Future<Map<String, dynamic>?> probeHardware() async {
     if (kIsWeb) return null;
@@ -46,6 +52,17 @@ class LocalAiNativeChannel {
 
   Future<void> setIdleTimerDisabled(bool disabled) async {
     if (kIsWeb) return;
+    if (disabled) {
+      _idleLockCount++;
+      if (_idleLockCount > 1) return;
+    } else {
+      if (_idleLockCount <= 0) {
+        _idleLockCount = 0;
+        return;
+      }
+      _idleLockCount--;
+      if (_idleLockCount > 0) return;
+    }
     try {
       await _method.invokeMethod<bool>('setIdleTimerDisabled', {'disabled': disabled});
     } catch (_) {}

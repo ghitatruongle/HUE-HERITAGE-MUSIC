@@ -77,8 +77,8 @@ void main() {
     );
   });
 
-  test('AppConstants version bumped to 0.0.7', () {
-    expect(AppConstants.appVersion, '0.0.7');
+  test('AppConstants version bumped to 0.0.8', () {
+    expect(AppConstants.appVersion, '0.0.8');
   });
 
   test('LocalPitch live helpers detect 440Hz, label A4 and fold octaves', () {

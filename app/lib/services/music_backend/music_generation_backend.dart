@@ -33,6 +33,11 @@ abstract class MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   });
 
   Future<MusicTask> singNewLyrics({
@@ -45,6 +50,11 @@ abstract class MusicGenerationBackend {
     double strength = 0.8,
     int duration = 60,
     int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   });
 
   Future<MusicTask> coverHeritage({
@@ -57,6 +67,12 @@ abstract class MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   });
 
   Future<MusicTask> coverAudio({
@@ -72,6 +88,12 @@ abstract class MusicGenerationBackend {
     String lora = '',
     double strength = 0.8,
     int duration = 60,
+    int seed = 0,
+    String styleMode = 'hue',
+    String vocalLanguage = 'vi',
+    int? bpm,
+    String keyscale = '',
+    String timesignature = '',
   });
 
   Future<MusicTask> getTask(String id);

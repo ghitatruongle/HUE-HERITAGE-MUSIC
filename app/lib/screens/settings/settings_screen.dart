@@ -8,6 +8,7 @@ import '../../api/endpoints/auth_endpoints.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/connectivity_guard.dart';
 import '../../services/local_ai/hardware_probe_service.dart';
 import '../../services/local_ai/local_ai_controller.dart';
 import '../../services/local_ai/local_model_manager.dart';
@@ -669,6 +670,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             strings: strings,
             localAi: localAi,
             bundle: bundle,
+            showModelFamily: localAi.availableModelIds.length > 1,
             status: localAi.bundleStatuses[bundle.id],
             isRecommended: bundle.id == recommendedBundleId,
             isSelected: bundle.id == localAi.selectedBundleId,
@@ -681,11 +683,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _startBundleDownload(
+    BuildContext context,
+    dynamic strings,
+    LocalAiController localAi,
+    LocalBundleSpec bundle,
+  ) async {
+    final cellular = await ConnectivityGuard.instance.isCellular;
+    if (cellular && context.mounted) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(strings.localAiCellularTitle),
+          content: Text(strings.localAiCellularConfirm(bundle.totalGib)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(strings.cancelBtn),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(strings.localAiCellularContinueBtn),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    await localAi.downloadBundle(bundle.id);
+  }
+
+  String _formatEta(int seconds) {
+    final s = seconds < 0 ? 0 : seconds;
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final rem = s % 60;
+    if (h > 0) {
+      return '${h}h${m.toString().padLeft(2, '0')}m';
+    }
+    return '${m.toString().padLeft(2, '0')}:${rem.toString().padLeft(2, '0')}';
+  }
+
   Widget _buildBundleCard({
     required BuildContext context,
     required dynamic strings,
     required LocalAiController localAi,
     required LocalBundleSpec bundle,
+    bool showModelFamily = false,
     required LocalBundleStatus? status,
     required bool isRecommended,
     required bool isSelected,
@@ -741,6 +785,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _miniTag(context, strings.localAiPartialBadge, warnColor),
               if (isSelected && isInstalled)
                 _miniTag(context, strings.localAiActiveBadge, scheme.primary),
+              if (showModelFamily)
+                _miniTag(context, bundle.modelName, scheme.secondary),
             ],
           ),
           const SizedBox(height: AppSpacing.xs),
@@ -750,11 +796,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           if (activeProgress != null) ...[
             const SizedBox(height: AppSpacing.sm),
-            LinearProgressIndicator(value: activeProgress.fraction),
+            LinearProgressIndicator(
+              value: activeProgress.verifyingChecksum && activeProgress.verifyFraction > 0
+                  ? activeProgress.verifyFraction
+                  : activeProgress.fraction,
+            ),
             const SizedBox(height: AppSpacing.xs),
             Text(
               activeProgress.verifyingChecksum
-                  ? strings.localAiVerifyingSha
+                  ? (activeProgress.verifyFraction > 0
+                      ? strings.localAiVerifyingShaProgress(
+                          (activeProgress.verifyFraction * 100).round(),
+                        )
+                      : strings.localAiVerifyingSha)
                   : strings.localAiDownloadProgressText(
                       activeProgress.currentFileName,
                       activeProgress.fileIndex,
@@ -764,6 +818,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
               style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
             ),
+            if (!activeProgress.verifyingChecksum && activeProgress.bytesPerSecond > 1024)
+              Text(
+                strings.localAiDownloadSpeedMeta(
+                  activeProgress.bytesPerSecond / (1024 * 1024),
+                  activeProgress.etaSeconds != null ? _formatEta(activeProgress.etaSeconds!) : '',
+                ),
+                style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+              ),
           ],
           const SizedBox(height: AppSpacing.sm),
           Wrap(
@@ -786,7 +848,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   size: HueButtonSize.small,
                   onPressed: (localAi.downloading || !localAi.canUseLocalAi)
                       ? null
-                      : () => unawaited(localAi.downloadBundle(bundle.id)),
+                      : () => unawaited(_startBundleDownload(context, strings, localAi, bundle)),
                 ),
               if (isInstalled && !isSelected)
                 HueButton(

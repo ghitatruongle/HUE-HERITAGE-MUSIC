@@ -189,7 +189,7 @@ def _reference_contour(freqs):
     return times, f0
 
 
-def practice_scale(scale_id: str, data: bytes, transpose: int = 0) -> dict:
+def practice_scale(scale_id: str, data: bytes, transpose: int = 0, octave_normalize: bool = True) -> dict:
     cfg = get_scale(scale_id)
     if cfg is None:
         raise ValueError("unknown scale")
@@ -229,7 +229,7 @@ def practice_scale(scale_id: str, data: bytes, transpose: int = 0) -> dict:
     first_voiced = next((t for t, f in zip(u_times, u_f0) if f > 0), u_times[0])
     shift = LEAD_IN_SECONDS - first_voiced
     aligned_u_times = [round(t + shift, 3) for t in u_times]
-    result = compare_service.compare_contours(s_times, s_f0, aligned_u_times, u_f0, octave_normalize=False)
+    result = compare_service.compare_contours(s_times, s_f0, aligned_u_times, u_f0, octave_normalize=octave_normalize)
     metrics = result["metrics"]
 
     names = cfg["note_names"]
@@ -260,6 +260,7 @@ def practice_scale(scale_id: str, data: bytes, transpose: int = 0) -> dict:
         "scale_name": cfg["name"],
         "transpose": transpose,
         "score": metrics["score"],
+        "octave_shift": metrics.get("octave_shift", 0),
         "pitch_score": metrics["pitch_score"],
         "rhythm_score": metrics["rhythm_score"],
         "stability_score": metrics["stability_score"],
