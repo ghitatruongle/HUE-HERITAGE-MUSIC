@@ -430,6 +430,23 @@ class LocalModelManager {
     return remaining;
   }
 
+  final _verified = <String,(int,DateTime,DateTime,String)>{};
+
+  Future<bool> _matches(File file, int length, String digest, {CancelToken? cancelToken}) async {
+    final stat = await file.stat();
+    if(stat.type != FileSystemEntityType.file || stat.size != length) return false;
+    if(digest.length != 64) return true;
+    final signature = (length,stat.modified,stat.changed,digest);
+    if(_verified[file.path] == signature) return true;
+    final actual = await _computeSha256(file,cancelToken:cancelToken);
+    if(actual != digest) {
+      _verified.remove(file.path);
+      return false;
+    }
+    _verified[file.path] = signature;
+    return true;
+  }
+
   Future<LocalBundlePaths?> resolveInstalledPaths(LocalModelManifest manifest, String bundleId) async {
     if (kIsWeb) return null;
     final bundle = manifest.bundleById(bundleId);
@@ -441,7 +458,7 @@ class LocalModelManager {
     final allPaths = <String>[];
     for (final spec in specs) {
       final f = _artifactFile(root, spec, modelId: bundle.modelId, manifest: manifest);
-      if (!f.existsSync() || f.lengthSync() != spec.bytes) {
+      if (!await _matches(f,spec.bytes,spec.sha256)) {
         return null;
       }
       allPaths.add(f.path);
@@ -502,7 +519,7 @@ class LocalModelManager {
       );
       final fileName = spec.repoPath.split('/').last;
 
-      if (finalFile.existsSync() && finalFile.lengthSync() == spec.bytes) {
+      if (await _matches(finalFile,spec.bytes,spec.sha256,cancelToken:cancelToken)) {
         completedBaseBytes += spec.bytes;
         onProgress(
           LocalDownloadProgress(
@@ -855,6 +872,10 @@ class LocalModelManager {
         finalFile.deleteSync();
       }
       partFile.renameSync(finalFile.path);
+      if (spec.sha256.length == 64) {
+        final stat = finalFile.statSync();
+        _verified[finalFile.path] = (stat.size,stat.modified,stat.changed,spec.sha256);
+      }
       _deleteEtag(partFile);
       return;
     }

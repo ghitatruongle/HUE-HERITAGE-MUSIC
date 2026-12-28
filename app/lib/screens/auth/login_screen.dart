@@ -8,7 +8,6 @@ import '../../api/endpoints/auth_endpoints.dart';
 import '../../core/localization/app_strings.dart';
 import '../../services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../../services/history_service.dart';
 import '../../services/local_ai/local_ai_controller.dart';
 import '../../services/locale_provider.dart';
 import '../../services/music_backend/music_generation_backend.dart';
@@ -133,7 +132,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     });
 
     try {
-      final dio = context.read<ServerConfig>().api.dio;
+      final server = context.read<ServerConfig>();
+      final dio = server.api.dio;
       final api = AuthEndpoints(dio);
       final auth = context.read<AuthService>();
       final user = await api.login(identifier: identifier, password: password);
@@ -144,6 +144,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         role: user.role,
         mustChangePassword: user.mustChangePassword,
         avatar: user.avatar,
+        serverUrl: server.baseUrl,
       );
       if (mounted) {
         Navigator.of(context).maybePop();
@@ -172,9 +173,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     if (!mounted) return;
     try {
       context.read<SessionMedia>().clearRecording();
-    } catch (_) {}
-    try {
-      unawaited(context.read<HistoryService>().clear());
     } catch (_) {}
   }
 
@@ -213,7 +211,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     });
 
     try {
-      final dio = context.read<ServerConfig>().api.dio;
+      final server = context.read<ServerConfig>();
+      final dio = server.api.dio;
       final api = AuthEndpoints(dio);
       final auth = context.read<AuthService>();
       final user = await api.register(
@@ -229,6 +228,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         role: user.role,
         mustChangePassword: user.mustChangePassword,
         avatar: user.avatar,
+        serverUrl: server.baseUrl,
       );
       if (mounted) {
         Navigator.of(context).maybePop();
@@ -597,7 +597,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         return;
       }
       setState(() => _busy = true);
-      final dio = context.read<ServerConfig>().api.dio;
+      final server = context.read<ServerConfig>();
+      final dio = server.api.dio;
       final auth = context.read<AuthService>();
       try {
         final newToken = await AuthEndpoints(dio).changePassword(
@@ -605,7 +606,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           newPassword: newCtrl.text,
         );
         if (newToken.isNotEmpty) {
-          await auth.save(token: newToken, username: auth.username ?? '', email: auth.email, role: auth.role, avatar: auth.avatar);
+          await auth.save(token: newToken, username: auth.username ?? '', email: auth.email, role: auth.role, avatar: auth.avatar, serverUrl: server.baseUrl);
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(strings.changePasswordDone)));

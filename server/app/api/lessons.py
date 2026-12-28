@@ -10,7 +10,10 @@ import time
 
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from datetime import datetime, timezone, timedelta
+from pydantic import BaseModel, ConfigDict, Field, AwareDatetime
+from sqlalchemy.dialects.sqlite import insert
+from ..database.models import OfflineProgress, PracticeSession
 from sqlalchemy.orm import Session
 from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 
@@ -358,6 +361,55 @@ def download_practice_midi(
     return FileResponse(path, media_type="audio/midi")
 
 
+class OfflineScore(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    take_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{12,64}$")
+    lesson_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    section: int = Field(ge=0, le=9999)
+    score: float = Field(ge=0, le=100)
+    pitch_score: float = Field(ge=0, le=100)
+    rhythm_score: float = Field(ge=0, le=100)
+    stability_score: float = Field(ge=0, le=100)
+    created_at: AwareDatetime
+
+
+@router.post("/offline-progress")
+def sync_offline_progress(
+    entries: List[OfflineScore],
+    user_id: Optional[str] = Depends(require_user),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    if not user_id:
+        raise HTTPException(status_code=401, detail="authentication required")
+    if not 1 <= len(entries) <= 120:
+        raise HTTPException(status_code=422, detail="invalid batch size")
+    viewer = crud.get_user_by_id(db, user_id)
+    allowed = set()
+    for lesson_id in {e.lesson_id for e in entries}:
+        item = crud.get_item(db, lesson_id)
+        if item and (crud.can_view_item(item, viewer) or _shared_lesson(item)):
+            allowed.add(lesson_id)
+    accepted = []
+    now = datetime.now(timezone.utc)
+    for entry in entries:
+        if entry.lesson_id not in allowed or entry.created_at > now + timedelta(minutes=5):
+            continue
+        if db.get(PracticeSession, crud.practice_take_id(user_id, entry.take_id)):
+            accepted.append(entry.take_id)
+            continue
+        values = entry.model_dump()
+        values["created_at"] = entry.created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        db.execute(insert(OfflineProgress).values(user_id=user_id, **values).on_conflict_do_nothing())
+        accepted.append(entry.take_id)
+    rows = db.query(OfflineProgress).filter_by(user_id=user_id)
+    stale = rows.order_by(OfflineProgress.created_at.desc(), OfflineProgress.take_id.desc()).offset(500).all()
+    for row in stale:
+        db.delete(row)
+    db.commit()
+    return {"accepted": accepted}
+
+
 @router.get("/my-progress")
 def my_progress(
     lesson_id: str = "",
@@ -371,8 +423,26 @@ def my_progress(
     if not user_id:
         return {"items": [], "server_history": False, "server_today": utc_today, "server_utc_now": utc_iso}
     rows = crud.list_practice_sessions(db, user_id, lesson_id or None, limit=limit)
+    limit = max(1, min(limit, 500))
+    offline = db.query(OfflineProgress).filter_by(user_id=user_id)
+    if lesson_id:
+        offline = offline.filter_by(lesson_id=lesson_id)
+    items = [crud.practice_session_to_dict(r) for r in rows]
+    ps_ids = {r.id for r in rows}
+    seen_take_ids = set()
+    for row in offline.order_by(OfflineProgress.created_at.desc(), OfflineProgress.take_id.desc()).limit(limit):
+        if row.take_id in seen_take_ids or crud.practice_take_id(user_id, row.take_id) in ps_ids:
+            continue
+        seen_take_ids.add(row.take_id)
+        items.append({
+            "take_id": row.take_id, "lesson_id": row.lesson_id, "section": row.section,
+            "score": row.score, "pitch_score": row.pitch_score, "rhythm_score": row.rhythm_score,
+            "stability_score": row.stability_score, "created_at": str(row.created_at),
+            "reference": "local_offline",
+        })
+    items.sort(key=lambda entry: entry["created_at"], reverse=True)
     return {
-        "items": [crud.practice_session_to_dict(r) for r in rows],
+        "items": items[:limit],
         "server_history": True,
         "server_today": utc_today,
         "server_utc_now": utc_iso,
@@ -410,6 +480,7 @@ def _enrich_lesson_detail(lesson: dict, item, db: Session, *, admin_playback: bo
             f"/api/lessons/{lesson_id}/sections/{s['index']}/practice.wav"
             if not has_sample and str(s["index"]) in approved else ""
         )
+        s["practice_sha256"] = approved.get(str(s["index"]), "") if s["practice_url"] else ""
         if admin_playback and has_audio and not has_sample and not s["practice_url"]:
             s["practice_url"] = f"/api/lessons/{lesson_id}/sections/{s['index']}/admin-audio.wav"
         s["audio_url"] = (
@@ -450,8 +521,10 @@ def lesson_detail(request: Request, lesson_id: str, db: Session = Depends(get_db
         lesson = _shared_lesson(item)
         if not lesson:
             raise HTTPException(status_code=404, detail="lesson not found")
+        approved = _approved_clips(item)
         sections = [
             {
+                "practice_sha256": approved.get(str(s["index"]), ""),
                 **{key: s[key] for key in ("index", "start", "end", "duration", "lyrics", "line_times") if key in s},
                 "practice_url": f"/api/lessons/{lesson_id}/sections/{s['index']}/practice.wav",
             }
@@ -567,7 +640,7 @@ def _load_practice_item(lesson_id: str, user_id: Optional[str], section: int):
         db.close()
 
 
-def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result: dict) -> None:
+def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result: dict, take_id: str = "") -> None:
     from ..database.session import SessionLocal
 
     m = result["metrics"]
@@ -594,8 +667,10 @@ def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result
                 "key_shift_cents": m.get("key_shift_cents", 0.0),
                 "quality_status": m.get("quality_status", "ok"),
                 "scoring_version": m.get("scoring_version", "dsp_v2"),
+                **({"take_id": take_id} if take_id else {}),
             },
             user_midi=result.get("user_midi", ""),
+            take_id=take_id,
         )
     finally:
         db2.close()
@@ -607,10 +682,15 @@ async def practice_section(
     lesson_id: str,
     section: int,
     speed: float = 1.0,
+    take_id: str = "",
     mode: str = "standard",
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(require_user),
 ):
+    if take_id and not re.fullmatch(r"[a-zA-Z0-9_-]{12,64}", take_id):
+        raise HTTPException(status_code=400, detail="bad take id")
+    if not 0.4 <= speed <= 1.5:
+        raise HTTPException(status_code=400, detail="bad speed")
     clean_mode = (mode or "standard").strip().lower()
     if clean_mode not in ("standard", "freestyle"):
         raise HTTPException(status_code=400, detail="bad mode")
@@ -709,9 +789,13 @@ async def practice_section(
         _practice_slot_release(user_id)
     if result is None:
         raise HTTPException(status_code=404, detail="section not found")
+    result["take_id"] = take_id
+    result["progress_saved"] = True
     if user_id and result.get("metrics"):
         try:
-            await asyncio.to_thread(_save_practice_session_db, user_id, lesson_id, section, result)
+            await asyncio.to_thread(_save_practice_session_db, user_id, lesson_id, section, result, take_id)
+            result["progress_saved"] = True
         except Exception:
+            result["progress_saved"] = False
             logging.getLogger(__name__).warning("practice session save failed", exc_info=True)
     return result

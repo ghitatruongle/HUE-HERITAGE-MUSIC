@@ -1,5 +1,33 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.9 (2026-12-28)
+
+> Phát hành **0.0.9**: chỉnh sửa mục **Giới thiệu** trực tiếp cho Admin và Cộng tác viên (gộp thay đổi theo phiên bản, báo xung đột, lịch sử chỉnh sửa) · tạo nhạc/Cover qua **Colab theo lô** có lịch phân việc, chống gửi trùng và trả lại hàng đợi khi lỗi · Lịch sử phân trang gọn nhẹ · web **ngoại tuyến cập nhật nguyên tử** · tách dữ liệu theo tài khoản/máy chủ, nhập dữ liệu cũ `0.0.8` có xác nhận chủ sở hữu · đồng bộ điểm luyện hát ngoại tuyến không trùng · hàng loạt bản vá độ tin cậy sau kiểm tra độc lập.
+
+### 1 — Giới thiệu: Admin và Cộng tác viên chỉnh sửa
+- `server/app/api/about.py`, `about_service.py`, `seed_about.py`, `about_api.dart`, `about_content_provider.dart`, `about_editor_dialog.dart`, `about_screen.dart`: Cộng tác viên và Admin sửa nội dung cả ba nhóm; chỉ **Nghệ nhân** và **Nhạc cụ** được thêm mục mới, **Loại hình âm nhạc** giữ danh sách cố định và chỉ sửa nội dung; tải/xóa ảnh có giới hạn dung lượng; chỉ Admin xem lịch sử chỉnh sửa; Khách và người dùng thường chỉ đọc
+- Khóa phiên bản `about_entries.content_version`: tự gộp trường không chồng lấn, trả `409 about_conflict` khi trùng trường kèm bản mới nhất, từ chối `428 about_version_required` đối với máy khách cũ không gửi `expected_version`; hộp thoại giữ bản nháp, có nút *Tải bản mới* / *Ghi đè bằng bản của tôi* và không ghi đè trường người khác đã sửa
+- Cửa sổ đọc cập nhật bút chì theo quyền theo thời gian thực, hiện trạng thái chờ đồng bộ và nút thử lại khi lưu thành công nhưng đọc lại thất bại
+
+### 2 — Tạo nhạc & Cover qua Colab theo lô
+- `server/app/api/colab.py`, `music_dispatch.py`, `colab_screen.dart`, `music_api.dart`, `task_result_card.dart`: hàng đợi lô tối đa 5 bài hợp lệ, xét theo đồng hồ mỗi 5 phút, xử lý trọn hàng ở mốc 00/15/30/45, hàng rỗng không gọi GPU; bài Cover thiếu WAV chuyển sang lỗi có lý do và trả lại chỗ trong hàng
+- `Idempotency-Key` được tra cứu trước khi kiểm tra đóng hàng đợi/đầy hàng nên gửi lại cùng mã và nội dung luôn trả đúng việc cũ; nút Mac/thử lại hợp nhất, trả `503` khi AI Mac tắt và `409` khi đã xếp việc
+- Tải kết quả kiểm tra hạn liên kết, tự xin ký lại và thử lại một lần khi gặp 401/403; `download=1` trả `Content-Disposition: attachment`; trình phát giữ trạng thái và vị trí qua mỗi chu kỳ cập nhật 15 giây, ký lại trước khi hết hạn
+
+### 3 — Lịch sử gọn nhẹ & Học hát đồng bộ không trùng
+- `GET /api/music/creations` hỗ trợ `limit`, `offset`, `ids`, `compact=true` (lược `lyrics`, chỉ ký URL bài hoàn tất) cùng chỉ mục `ix_tasks_user_kind_created`; Lịch sử chỉ hỏi trạng thái các việc đang chờ (chia nhóm tối đa 50 mã), dừng khi ẩn tab/nền, hủy lượt cũ khi làm mới, phân biệt tải/trống/lỗi và giữ trang đã tải khi quay lại
+- `lessons.py`, `progress_sync.dart`, `practice_audio.dart`, `v009 offline store`: chấm điểm trả `take_id` và `progress_saved`, ghi `take_id` vào `metrics_json`, đồng bộ `POST /api/lessons/offline-progress` khử trùng theo `take_id`, tự xếp hàng điểm khi ghi lỗi để gửi lại không cần tải lại âm thanh
+
+### 4 — Tài khoản, phiên & dữ liệu cũ `0.0.8`
+- Gắn phiên với nơi cấp (`scheme://host:port`), tách phiên cũ khi đổi máy chủ, hủy yêu cầu đang bay và chặn gửi lại chéo máy chủ; chuẩn hóa địa chỉ máy chủ (kể cả `Https://` tự viết hoa trên iOS) và báo lỗi inline khi URL sai
+- `legacy_import.dart`, `history_service.dart`, `local_creations_store.dart`: giữ lịch sử/Kho Local AI riêng từng tài khoản và máy chủ (`A → B → A` không mất dữ liệu); nhập dữ liệu cũ `0.0.8` chỉ cho đúng chủ sở hữu đã xác thực, giữ bản gốc, không nhập trùng, giới hạn 200 mục và lưu phần còn lại để nhập tiếp
+
+### 5 — Web ngoại tuyến & Triển khai
+- `app/web/practice_worker.js`, `index.html`, `server/app/main.py`: service worker lưu từng phản hồi vào bộ đệm riêng theo bản dựng (tối đa 4 tệp song song), chỉ chuyển bản khi đã ghi đủ dấu hoàn tất và dọn bản cũ sau khi bản mới kích hoạt; mã bản dựng sinh động từ máy chủ (SHA-256 tệp web), `CI` thay `__HHM_BUILD_ID__` khi đóng gói web; mở `B` ngoại tuyến sau nâng cấp, `B` thiếu tệp thì vẫn mở `A`
+- `app_theme.dart`: gắn `fontFamily` cho mọi component theme để Flutter Web ngoại tuyến không lặp tải phông dự phòng làm nghẽn cập nhật service worker; thêm `offline_lesson_store_web.dart` (IndexedDB an toàn)
+- `.github/workflows/ci.yml`: bổ sung kiểm thử Node cho bộ nhớ đệm ngoại tuyến và hai nhóm Chrome (thực hành/lưu trữ ngoại tuyến, Giới thiệu/Lịch sử từ xa)
+- Công cụ vận hành: `app/tool/check_ios_profile.py`, `server/tools/audit_practice.py`, `training/HHM_Colab_Inference.ipynb`; nâng phiên bản đồng bộ **`0.0.9+19`** (Flutter) / **`0.0.9`** (FastAPI `/health`)
+
 ## 0.0.8 (2026-12-20)
 
 > Phát hành **0.0.8**: vá triệt để luyện hát Ca Huế và tải câu mẫu ngoại tuyến trên iPhone/native · nâng cấp lớn thuật toán DSP học hát, Local AI đa mô hình, Phục dựng âm thanh stereo 180s theo preset, Ký âm MusicXML/SheetMusicView & Nhận diện nhạc cụ Huế · bổ sung `AudioFocusCoordinator` + Mini-player toàn app, nâng cấp YouTube, Kho di sản (tìm kiếm tiếng Việt không dấu & lời hát, yêu thích, lọc/phân trang phía server, liên kết nhanh học hát/cover, xóa bản tải lên của mình), sửa tương phản Light Mode màn Lịch sử, hoàn thiện song ngữ Việt/Anh 100%, tăng tốc khởi động Web & siết CI/CD (ký phát hành Android Release PKCS#12, kiểm tra ELF 16 KB Android 15+, `SHA256SUMS.txt`).

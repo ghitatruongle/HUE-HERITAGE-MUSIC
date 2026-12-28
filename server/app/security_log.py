@@ -91,7 +91,7 @@ def _iter_lines_reverse(path: Path, chunk_size: int = 65536):
             yield rem.decode("utf-8", errors="replace")
 
 
-def read_events(limit: int = 100, offset: int = 0, event: str = "", q: str = "") -> dict:
+def read_events(limit: int = 100, offset: int = 0, event: str = "", q: str = "", *, allowed_events: frozenset[str] | None = None) -> dict:
     matched = []
     scanned = 0
     truncated = False
@@ -111,6 +111,8 @@ def read_events(limit: int = 100, offset: int = 0, event: str = "", q: str = "")
                     continue
                 rec = _parse_line(line)
                 if rec is None:
+                    continue
+                if allowed_events is not None and rec["event"] not in allowed_events:
                     continue
                 if event and rec["event"] != event:
                     continue

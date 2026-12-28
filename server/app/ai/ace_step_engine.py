@@ -35,6 +35,7 @@ _ORIG_HTTPX_POST = httpx.post
 _HTTP_CLIENT_LOCK = threading.Lock()
 _HTTP_CLIENT = None
 
+_INIT_LOCK = threading.Lock()
 _LORA_SYNC_LOCK = threading.Lock()
 _LORA_STATE = {"loaded_path": "", "active": False, "scale": None}
 
@@ -67,6 +68,22 @@ def reset_lora_state() -> None:
         _LORA_STATE["loaded_path"] = ""
         _LORA_STATE["active"] = False
         _LORA_STATE["scale"] = None
+
+
+def _ensure_initialized():
+    with _INIT_LOCK:
+        health = _http_get(_api_url() + "/health", timeout=5.0)
+        health.raise_for_status()
+        data = health.json().get("data")
+        if not isinstance(data, dict) or data.get("models_initialized") is not False:
+            return
+        reset_lora_state()
+        response = _http_post(_api_url() + "/v1/init", timeout=240.0,
+                              json={"model": "acestep-v15-base", "init_llm": False})
+        response.raise_for_status()
+        ready = _http_get(_api_url() + "/health", timeout=5.0).json()
+        if not ready.get("data", {}).get("models_initialized"):
+            raise EngineUnavailable("model initialization failed")
 
 
 def _post_lora_endpoint(path: str, payload: dict) -> bool:
@@ -566,6 +583,10 @@ def generate(
                 }
         raise EngineUnavailable("generation timed out")
 
+    if _api_url():
+        _ensure_initialized()
+        if should_cancel and should_cancel():
+            raise GenerationCancelled("cancelled")
     task_id = _release(
         prompt,
         duration,

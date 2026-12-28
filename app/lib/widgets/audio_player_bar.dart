@@ -60,6 +60,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
   String? _error;
   String? _lastTempPlayPath;
   String? _lastBlobUrl;
+  Duration _lastKnownPosition = Duration.zero;
 
   @override
   void initState() {
@@ -72,6 +73,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       if (state.playing) {
         _claimFocus();
         _posSub ??= _player.positionStream.listen((pos) {
+          if (pos > Duration.zero) _lastKnownPosition = pos;
           if (!mounted || !_player.playing) return;
           AudioFocusCoordinator.instance.updatePlayback(
             _focusId,
@@ -156,6 +158,7 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
 
   Future<void> _replayFromStart() async {
     try {
+      _lastKnownPosition = Duration.zero;
       _claimFocus();
       await _player.seek(Duration.zero);
       await _player.play();
@@ -167,7 +170,9 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       final total = _player.duration ?? Duration.zero;
       final targetMs = (_player.position.inMilliseconds + deltaSeconds * 1000)
           .clamp(0, total.inMilliseconds > 0 ? total.inMilliseconds : 1 << 30);
-      await _player.seek(Duration(milliseconds: targetMs));
+      final target = Duration(milliseconds: targetMs);
+      _lastKnownPosition = target;
+      await _player.seek(target);
     } catch (_) {}
   }
 
@@ -198,6 +203,22 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     }
   }
 
+  static String _canonicalUrl(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final parsed = Uri.tryParse(raw);
+    if (parsed == null) return raw;
+    if (!parsed.queryParameters.containsKey('e') && !parsed.queryParameters.containsKey('s')) {
+      return raw;
+    }
+    final kept = Map<String, String>.from(parsed.queryParameters)
+      ..remove('e')
+      ..remove('s');
+    if (kept.isEmpty) {
+      return parsed.replace(query: '').toString().replaceFirst(RegExp(r'\?$'), '');
+    }
+    return parsed.replace(queryParameters: kept).toString();
+  }
+
   @override
   void didUpdateWidget(covariant AudioPlayerBar oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -209,10 +230,13 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       oldWidget.playSignal?.removeListener(_onPlaySignal);
       widget.playSignal?.addListener(_onPlaySignal);
     }
-    if (oldWidget.url != widget.url ||
-        oldWidget.filePath != widget.filePath ||
-        oldWidget.bytes != widget.bytes) {
+    final sourceChanged = oldWidget.filePath != widget.filePath ||
+        oldWidget.bytes != widget.bytes ||
+        (oldWidget.url != widget.url &&
+            (_canonicalUrl(oldWidget.url) != _canonicalUrl(widget.url) || !_ready || _error != null));
+    if (sourceChanged) {
       _resignedOnPlaybackError = false;
+      _lastKnownPosition = Duration.zero;
       unawaited(_cleanupTempPlayFile());
       _revokeBlob();
       _load();
@@ -242,9 +266,13 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
       return null;
     }
     final parsedRaw = Uri.tryParse(rawUrl);
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final exp = int.tryParse(parsedRaw?.queryParameters['e'] ?? '');
     final alreadySigned = parsedRaw != null &&
         parsedRaw.queryParameters.containsKey('e') &&
-        parsedRaw.queryParameters.containsKey('s');
+        parsedRaw.queryParameters.containsKey('s') &&
+        exp != null &&
+        exp > nowSec + 60;
     if (alreadySigned && !forceResign) {
       return null;
     }
@@ -256,11 +284,11 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
     final qIdx = pathAndQuery.indexOf('?');
     final path = qIdx >= 0 ? pathAndQuery.substring(0, qIdx) : pathAndQuery;
     var query = qIdx >= 0 ? pathAndQuery.substring(qIdx + 1) : '';
-    if (forceResign && query.isNotEmpty) {
+    if (query.isNotEmpty) {
       final kept = <String>[];
       for (final part in query.split('&')) {
         final key = part.split('=').first;
-        if (key == 'e' || key == 's') continue;
+        if (key == 'e' || key == 's' || key.isEmpty) continue;
         kept.add(part);
       }
       query = kept.join('&');
@@ -282,6 +310,11 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
 
   Future<void> _load({bool forceResign = false}) async {
     final gen = ++_loadGen;
+    final currentPos = _player.position;
+    final resumePosition = forceResign
+        ? (currentPos > Duration.zero ? currentPos : _lastKnownPosition)
+        : Duration.zero;
+    final resumePlaying = forceResign && _player.playing;
     try {
       if (mounted) {
         setState(() {
@@ -300,7 +333,17 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
         if (signed != null) {
           finalUrl = _normalizeUrl(signed);
         }
-        await _player.setUrl(finalUrl);
+        try {
+          await _player.setUrl(finalUrl);
+        } catch (_) {
+          if (forceResign || widget.dio == null || !finalUrl.contains('/api/')) {
+            rethrow;
+          }
+          final retrySigned = await _signedUrl(finalUrl, forceResign: true);
+          if (gen != _loadGen || !mounted) return;
+          if (retrySigned == null) rethrow;
+          await _player.setUrl(_normalizeUrl(retrySigned));
+        }
       } else if (widget.filePath != null && widget.filePath!.isNotEmpty) {
         await _player.setFilePath(widget.filePath!);
       } else if (widget.bytes != null) {
@@ -315,9 +358,26 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
         throw StateError('no audio source');
       }
       if (gen != _loadGen || !mounted) return;
+      if ((_speed - 1.0).abs() > 0.01) {
+        try {
+          await _player.setSpeed(_speed);
+        } catch (_) {}
+      }
+      if (_loop) {
+        try {
+          await _player.setLoopMode(LoopMode.one);
+        } catch (_) {}
+      }
+      if (resumePosition > Duration.zero) {
+        try {
+          await _player.seek(resumePosition);
+        } catch (_) {}
+      }
+      if (gen != _loadGen || !mounted) return;
       setState(() => _ready = true);
+      final allowResume = resumePlaying && MediaVisibility.of(context);
       final allowAutoPlay = widget.autoPlay && MediaVisibility.of(context);
-      if (allowAutoPlay) {
+      if (allowResume || allowAutoPlay) {
         _claimFocus();
         await _player.play();
       }
@@ -515,7 +575,9 @@ class _AudioPlayerBarState extends State<AudioPlayerBar> with WidgetsBindingObse
                   setState(() => _dragValue = v);
                 },
                 onChangeEnd: (v) {
-                  _player.seek(Duration(milliseconds: v.toInt()));
+                  final target = Duration(milliseconds: v.toInt());
+                  _lastKnownPosition = target;
+                  _player.seek(target);
                   setState(() => _dragging = false);
                 },
               ),

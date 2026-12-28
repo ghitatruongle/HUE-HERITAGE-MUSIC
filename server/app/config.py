@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     pbkdf2_iterations: int = 600_000
     avatar_max_bytes: int = 2 * 1024 * 1024
     avatar_max_pixels: int = 40_000_000
+    about_image_max_bytes: int = 1 * 1024 * 1024
+    about_image_max_pixels: int = 25_000_000
     compare_max_seconds: float = 35.0
     large_body_limit: int = 15 * 1024 * 1024
     signed_url_ttl_seconds: int = 6 * 3600

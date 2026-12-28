@@ -15,7 +15,9 @@ Future<Uint8List> readRecordingWav(String? path) async {
   if (raw.isEmpty) throw const FormatException('empty file');
   final wav = AudioWavUtils.ensureWavBytes(raw);
   if (wav.length <= 44) throw const FormatException('empty file');
-  if (!kIsWeb && wav.length != raw.length) await File(path).writeAsBytes(wav, flush: true);
+  if (!kIsWeb && wav.length != raw.length) {
+    await File(path).writeAsBytes(wav, flush: true);
+  }
   return wav;
 }
 
@@ -42,12 +44,22 @@ class RecordingController {
     _instances.add(this);
   }
 
-  static bool get anyBusy => _instances.any((c) => c._active != null || c.arming || c._stopLock != null);
+  static bool get anyBusy => _instances.any((c) =>
+      c._active != null || c._starting || c.arming || c._stopLock != null);
 
   final AudioRecorder _recorder;
   int epoch = 0;
   int _beginSeq = 0;
   bool _disposed = false;
+  bool _starting = false;
+  String? _sourcePath;
+
+  static bool shouldStopAfterRest(
+          int quietMs, double elapsed, double duration, double speed) =>
+      quietMs > 3800 &&
+      speed.isFinite &&
+      speed > 0 &&
+      elapsed >= duration / speed;
   bool arming = false;
   RecordingMode? _active;
   int _activeSection = -1;
@@ -68,7 +80,8 @@ class RecordingController {
 
   Future<double> currentAmplitude() async {
     try {
-      return (await _recorder.getAmplitude()).current;
+      final level = (await _recorder.getAmplitude()).current;
+      return level.isFinite ? level.clamp(-90.0, 0.0) : -90;
     } catch (_) {
       return -60;
     }
@@ -80,33 +93,40 @@ class RecordingController {
     int sectionIndex = -1,
     bool permissionGranted = false,
   }) async {
-    if (_disposed) return false;
-    final seq = ++_beginSeq;
-    if (!permissionGranted && !(await hasPermission())) {
-      return false;
-    }
-    if (_disposed || seq != _beginSeq) {
-      return false;
-    }
-    AudioFocusCoordinator.instance.pauseAll();
+    if (_disposed || _active != null || _starting || stopping) return false;
+    _starting = true;
     try {
-      await _recorder.start(
-        const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1),
-        path: path,
-      );
-    } catch (_) {
-      return false;
-    }
-    if (_disposed || seq != _beginSeq) {
+      final seq = ++_beginSeq;
+      if (!permissionGranted && !(await hasPermission())) {
+        return false;
+      }
+      if (_disposed || seq != _beginSeq) {
+        return false;
+      }
+      AudioFocusCoordinator.instance.pauseAll();
       try {
-        await _recorder.stop();
-      } catch (_) {}
-      return false;
+        await _recorder.start(
+          const RecordConfig(
+              encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1),
+          path: path,
+        );
+      } catch (_) {
+        return false;
+      }
+      if (_disposed || seq != _beginSeq) {
+        try {
+          await _recorder.stop();
+        } catch (_) {}
+        return false;
+      }
+      epoch++;
+      _sourcePath = path;
+      _active = mode;
+      _activeSection = sectionIndex;
+      return true;
+    } finally {
+      _starting = false;
     }
-    epoch++;
-    _active = mode;
-    _activeSection = sectionIndex;
-    return true;
   }
 
   Future<RecordingStopResult> stop() {
@@ -122,6 +142,8 @@ class RecordingController {
     final mode = _active ?? RecordingMode.section;
     final section = _activeSection;
     final wasActive = _active != null;
+    final source = _sourcePath;
+    _sourcePath = null;
     _active = null;
     _activeSection = -1;
     unawaited(Future<void>(() async {
@@ -132,6 +154,11 @@ class RecordingController {
         } catch (_) {
           p = null;
         }
+      }
+      if (wasActive && !kIsWeb && (p == null || p.isEmpty) && source != null) {
+        try {
+          if (await File(source).length() > 44) p = source;
+        } catch (_) {}
       }
       _stopLock = null;
       done.complete(RecordingStopResult(

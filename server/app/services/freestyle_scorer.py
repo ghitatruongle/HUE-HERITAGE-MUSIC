@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import statistics
+import math
 from typing import Optional
 
 TOLERANCE_CENTS = 35.0
@@ -33,7 +34,7 @@ def score_freestyle_anchors(
     matched = [
         (idx, float(r), float(u))
         for idx, (r, u) in enumerate(zip(ref_cents, take_cents))
-        if r is not None and u is not None
+        if r is not None and u is not None and math.isfinite(r) and math.isfinite(u)
     ]
     adjacent = []
     for pos in range(1, len(matched)):
@@ -44,7 +45,7 @@ def score_freestyle_anchors(
 
     n_ref = len(ref_cents)
     n_matched = len(matched)
-    principal_user = n_matched if principal_user_count is None else max(0, int(principal_user_count))
+    principal_user = n_matched if principal_user_count is None else max(n_matched, int(principal_user_count))
     denom = n_ref + principal_user
     coverage = (2.0 * n_matched / denom) if denom > 0 else 0.0
 

@@ -616,6 +616,7 @@ def build_lesson(item: HeritageItem, force_auto: bool = False) -> dict:
             "clean_lyrics_v": CLEAN_LYRICS_VERSION,
             "lyrics_hash": lyrics_fingerprint(item),
             "alignment_mode": alignment_mode,
+            "pitch_source": "vocal" if vocal_samples is not None else "mix",
             "manual_aligned": False,
         }
         _write_lesson_cache(item, payload)
@@ -783,6 +784,10 @@ def save_manual_sections(
             "clean_lyrics_v": CLEAN_LYRICS_VERSION,
             "lyrics_hash": lyrics_fingerprint(item),
             "alignment_mode": "manual",
+            "pitch_source": (
+                (old_data or {}).get("pitch_source", "unknown") if full_times is None
+                else "vocal" if vocal_samples is not None else "mix"
+            ),
             "manual_aligned": True,
             "practice_video_id": (old_data or {}).get("practice_video_id", "") if practice_video_id is None else practice_video_id,
         }

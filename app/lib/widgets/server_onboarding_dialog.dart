@@ -34,13 +34,21 @@ class _ServerOnboardingDialogState extends State<ServerOnboardingDialog> {
       setState(() => _error = strings.onboardingEnterUrl);
       return;
     }
+    if (ServerConfig.normalize(url).isEmpty) {
+      setState(() => _error = strings.onboardingInvalidUrl);
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
-      await context.read<ServerConfig>().saveServerUrl(url);
+      final saved = await context.read<ServerConfig>().saveServerUrl(url);
       if (!mounted) return;
+      if (!saved) {
+        setState(() => _error = strings.onboardingInvalidUrl);
+        return;
+      }
       Navigator.of(context).pop(true);
     } catch (_) {
       if (mounted) {
@@ -67,6 +75,9 @@ class _ServerOnboardingDialogState extends State<ServerOnboardingDialog> {
           TextField(
             controller: _ctrl,
             enabled: !_saving,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
             decoration: InputDecoration(
               labelText: strings.onboardingUrlLabel,
               hintText: 'http://192.0.2.10:8000',

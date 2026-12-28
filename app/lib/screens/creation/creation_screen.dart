@@ -25,6 +25,7 @@ import '../../services/local_ai/local_ai_controller.dart';
 import '../../services/local_ai/local_creations_store.dart';
 import '../../services/local_ai/local_heritage_presets.dart';
 import '../../services/locale_provider.dart';
+import 'colab_screen.dart';
 import '../../services/music_backend/local_on_device_music_backend.dart';
 import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/music_backend/remote_server_music_backend.dart';
@@ -54,7 +55,7 @@ class CreationScreen extends StatefulWidget {
   State<CreationScreen> createState() => _CreationScreenState();
 }
 
-class _CreationScreenState extends State<CreationScreen> with SingleTickerProviderStateMixin {
+class _CreationScreenState extends State<CreationScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
 
   Color get _surface => Theme.of(context).colorScheme.surface;
   Color get _surfaceVariant => Theme.of(context).colorScheme.surfaceContainerHighest;
@@ -147,6 +148,8 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       vsync: this,
       initialIndex: widget.initialTabIndex.clamp(0, 1),
     );
+    WidgetsBinding.instance.addObserver(this);
+    ConnectivityGuard.instance.reconnected.addListener(_restoreMusic);
     CreationScreen.pendingTuneId.addListener(_consumePendingTune);
     _loadInitialData();
   }
@@ -203,6 +206,11 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     };
   }
 
+  OfflineLessonStore get _sourceStore {
+    final auth = context.read<AuthService?>();
+    return OfflineLessonStore.scoped(context.read<ServerConfig>().baseUrl, auth?.isGuest == true ? null : auth?.username);
+  }
+
   Future<void> _refreshTuneSourceCache() async {
     final tune = _selectedTune;
     if (kIsWeb || tune == null) {
@@ -211,7 +219,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       }
       return;
     }
-    final cached = await OfflineLessonStore().hasFullAudio(tune.id);
+    final cached = await _sourceStore.hasFullAudio(tune.id);
     if (!mounted || _selectedTune?.id != tune.id) return;
     if (_tuneSourceCached != cached) {
       setState(() => _tuneSourceCached = cached);
@@ -225,10 +233,11 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     final strings = context.read<LocaleProvider>().strings;
     setState(() => _downloadingTuneSource = true);
     var saved = false;
+    final store = _sourceStore;
     try {
       final bytes = await _remoteSourceFetcher(server)(tune.id);
       if (bytes != null && bytes.isNotEmpty) {
-        saved = await OfflineLessonStore().saveFullAudio(tune.id, bytes);
+        saved = await store.saveFullAudio(tune.id, bytes);
       }
     } catch (_) {
       saved = false;
@@ -256,6 +265,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     final fetcher = _remoteSourceFetcher(context.read<ServerConfig>());
     try {
       final shared = Provider.of<LocalOnDeviceMusicBackend>(context, listen: false);
+      shared.sourceStore = _sourceStore;
       shared.bindResolvers(
         tuneResolver: _resolveTuneById,
         srcAudioResolver: () => _tabController.index == 1 ? _tab2CoverAudioPath : '',
@@ -274,6 +284,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           creationsStore: LocalCreationsStore.maybeOf(context, listen: false),
         );
       }
+      _ownedLocalBackend!.sourceStore = _sourceStore;
       return _ownedLocalBackend!;
     }
   }
@@ -297,6 +308,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     final dio = server.api.dio;
     final backend = _backend(server, localAi: localAi);
     final musicApi = MusicApi(dio);
+    if (!isLocal && server.hasServer) unawaited(_restoreMusic());
 
     try {
       final models = await backend.listAdapters();
@@ -410,6 +422,9 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ConnectivityGuard.instance.reconnected.removeListener(_restoreMusic);
+    _restoreTimer?.cancel();
     CreationScreen.pendingTuneId.removeListener(_consumePendingTune);
     for (var i = 0; i < 2; i++) {
       _cancelTabWatcher(i);
@@ -468,7 +483,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         return;
       }
     }
-    _cancelTabWatcher(0);
+    final submitEpoch = _cancelTabWatcher(0);
     setState(() {
       _busyTab1 = true;
       _tabErrors[0] = null;
@@ -540,6 +555,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         );
       }
 
+      if (!mounted || submitEpoch != _watchEpochs[0]) return;
       final entryKind = task.kind.isNotEmpty
           ? task.kind
           : ((_coverUseFile || customStyle.isNotEmpty) ? 'cover' : 'sing_original');
@@ -601,7 +617,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
       }
     }
 
-    _cancelTabWatcher(1);
+    final submitEpoch = _cancelTabWatcher(1);
     setState(() {
       _busyTab2 = true;
       _tabErrors[1] = null;
@@ -634,6 +650,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         vocalLanguage: _vocalLanguage,
       );
 
+      if (!mounted || submitEpoch != _watchEpochs[1]) return;
       final entryKind = task.kind.isNotEmpty ? task.kind : 'sing_new_lyrics';
       history.add(
         HistoryEntry(
@@ -663,6 +680,60 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
         setState(() => _busyTab2 = false);
       }
     }
+  }
+
+  Timer? _restoreTimer;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_restoreMusic());
+  }
+
+  Future<void> _restoreMusic() async {
+    if (!mounted || LocalAiController.maybeOf(context, listen: false)?.mode == MusicBackendKind.localOnDevice) return;
+    final auth = context.read<AuthService?>();
+    final server = context.read<ServerConfig>();
+    if (auth?.isLoggedIn != true || !server.hasServer) return;
+    final owner = auth!.username;
+    final client = server.api.dio;
+    final epochs = List<int>.of(_watchEpochs);
+    final history = context.read<HistoryService>();
+    final pending = history.entries.where((entry) =>
+        const ['sing_original', 'sing_new_lyrics', 'cover', 'generate'].contains(entry.kind) &&
+        const ['pending', 'queued', 'running'].contains(entry.status)).map((e) => e.id).toSet();
+    if (pending.isEmpty && _tabTasks.every((task) => task == null)) return;
+    try {
+      final rows = await MusicApi(client).creations();
+      if (!mounted || auth.username != owner || !auth.isLoggedIn || server.api.dio != client) return;
+      for (final row in rows) {
+        final task = MusicTask.fromJson(row);
+        final index = task.kind == 'sing_new_lyrics' ? 1 : 0;
+        if (_watchEpochs[index] != epochs[index]) continue;
+        final current = _tabTasks[index];
+        if (current == null ? !pending.contains(task.id) : current.id != task.id) continue;
+        if (index == 0 ? _busyTab1 : _busyTab2) continue;
+        _cancelTabWatcher(index);
+        final running = const ['pending', 'queued', 'running'].contains(task.status);
+        setState(() {
+          _tabTasks[index] = task;
+          _tabErrors[index] = null;
+          _tabPolling[index] = running;
+        });
+        unawaited(history.updateStatus(task.id, task.status));
+        if (running) {
+          final params = row['params'];
+          final seconds = params is Map ? int.tryParse('${params['duration']}') : null;
+          unawaited(_watchTask(task.id, tabIndex: index, durationSeconds: seconds ?? 60));
+        }
+      }
+    } on DioException {
+      if (mounted && server.api.dio == client && auth.username == owner) _scheduleRestore();
+    }
+  }
+
+  void _scheduleRestore() {
+    _restoreTimer?.cancel();
+    _restoreTimer = Timer(const Duration(seconds: 15), _restoreMusic);
   }
 
   Future<void> _watchTask(
@@ -799,6 +870,9 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
     }
 
     if (isCurrent()) {
+      if (!isLocal && const ['running', 'pending', 'queued'].contains(_tabTasks[tabIndex]?.status)) {
+        _scheduleRestore();
+      }
       setState(() {
         _tabPolling[tabIndex] = false;
       });
@@ -967,6 +1041,9 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
             if (localAi != null &&
                 (localAi.canUseLocalAi || localAi.mode == MusicBackendKind.localOnDevice))
               _buildLocalModeBar(context, localAi, strings),
+            if (localAi?.mode != MusicBackendKind.localOnDevice &&
+                context.watch<AuthService?>()?.isLoggedIn == true)
+              const ColabEntry(),
             _buildTabBar(context),
             Expanded(
               child: _loadingTunes

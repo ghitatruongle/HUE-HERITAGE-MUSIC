@@ -54,6 +54,7 @@ class LessonSection {
   final String sampleUrl;
   final String audioUrl;
   final String practiceUrl;
+  final String practiceSha256;
   final List<SectionLine> lineTimes;
 
   LessonSection({
@@ -67,6 +68,7 @@ class LessonSection {
     this.sampleUrl = '',
     this.audioUrl = '',
     this.practiceUrl = '',
+    this.practiceSha256 = '',
     this.lineTimes = const [],
   });
 
@@ -80,6 +82,7 @@ class LessonSection {
         sampleRev: int.tryParse(j['sample_rev']?.toString() ?? '0') ?? 0,
         sampleUrl: j['sample_url']?.toString() ?? '',
         audioUrl: j['audio_url']?.toString() ?? '',
+        practiceSha256: j['practice_sha256']?.toString() ?? '',
         practiceUrl: j['practice_url']?.toString() ?? '',
         lineTimes: _lineTimes(j['line_times']),
       );
@@ -113,6 +116,7 @@ class LessonDetail {
   final List<double> contourTimes;
   final List<double> contourF0;
   final String alignmentMode;
+  final String pitchSource;
   final bool manualAligned;
   final double audioDuration;
   final String lyricsHash;
@@ -131,6 +135,7 @@ class LessonDetail {
     required this.contourF0,
     this.bpm,
     this.alignmentMode = 'auto_dsp',
+    this.pitchSource = '',
     this.manualAligned = false,
     this.audioDuration = 0,
     this.lyricsHash = '',
@@ -166,6 +171,7 @@ class LessonDetail {
       sections: sections,
       contourTimes: times,
       contourF0: f0,
+      pitchSource: j['pitch_source']?.toString() ?? '',
       alignmentMode: j['alignment_mode']?.toString() ?? 'auto_dsp',
       manualAligned: j['manual_aligned'] == true,
       audioDuration: double.tryParse(j['audio_duration']?.toString() ?? '0') ?? 0,
@@ -478,6 +484,7 @@ class PracticeResult {
   final String lessonTitle;
   final String userMidi;
   final String reference;
+  final bool progressSaved;
 
   PracticeResult({
     required this.metrics,
@@ -491,6 +498,7 @@ class PracticeResult {
     required this.lessonTitle,
     this.userMidi = '',
     this.reference = '',
+    this.progressSaved = true,
   });
 
   static List<String> _codeList(raw) {
@@ -620,6 +628,7 @@ class PracticeResult {
       lessonTitle: j['lesson_title']?.toString() ?? '',
       userMidi: j['user_midi']?.toString() ?? '',
       reference: j['reference']?.toString() ?? '',
+      progressSaved: j['progress_saved'] != false,
     );
   }
 }
@@ -633,6 +642,14 @@ class ProgressPage {
 }
 
 class ProgressEntry {
+  final String takeId;
+  final bool pending;
+  Map<String, dynamic> toJson() => {
+    'take_id':takeId, 'lesson_id':lessonId,'section':section,
+    'score':score,'pitch_score':pitchScore,'rhythm_score':rhythmScore,
+    'stability_score':stabilityScore,'created_at':createdAt,
+  };
+
   final String lessonId;
   final int section;
   final double score;
@@ -642,6 +659,8 @@ class ProgressEntry {
   final String createdAt;
 
   ProgressEntry({
+    this.takeId = '',
+    this.pending = false,
     required this.lessonId,
     required this.section,
     required this.score,
@@ -652,6 +671,8 @@ class ProgressEntry {
   });
 
   static ProgressEntry fromJson(Map<String, dynamic> j) => ProgressEntry(
+        takeId: j['take_id']?.toString() ?? '',
+        pending: j['pending'] == true,
         lessonId: j['lesson_id']?.toString() ?? '',
         section: int.tryParse(j['section']?.toString() ?? '0') ?? 0,
         score: double.tryParse(j['score']?.toString() ?? '0') ?? 0,

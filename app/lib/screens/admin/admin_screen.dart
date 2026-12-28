@@ -29,6 +29,7 @@ import '../../widgets/skeleton_loader.dart';
 import '../auth/account_manager_section.dart';
 import '../auth/invite_manager_section.dart';
 import 'security_section.dart';
+import '../creation/colab_screen.dart';
 import '../../widgets/hue_icons.dart';
 
 bool _isAdminViewer(BuildContext context, {bool listen = true}) {
@@ -272,6 +273,7 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
     return ListView(
       padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
+        if (_isAdminViewer(context)) const ColabEntry(admin: true),
         Card(
           color: (s.engineOnline
                   ? AppTheme.emeraldReadable(context)

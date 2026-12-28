@@ -27,6 +27,8 @@ import '../../services/file_saver.dart';
 import '../../services/learning/local_lesson_engine.dart';
 import '../../services/learning/local_scale_engine.dart';
 import '../../services/learning/offline_lesson_store.dart';
+import '../../services/learning/practice_audio.dart';
+import '../../services/learning/progress_sync.dart';
 import '../../services/local_pitch.dart';
 import '../../services/practice_resume.dart';
 import '../../services/teaching_utils.dart';
@@ -40,6 +42,7 @@ import '../../services/auth_service.dart';
 import '../../widgets/media_visibility.dart';
 import '../../widgets/youtube_embed_player.dart';
 import '../../widgets/audio_player_bar.dart';
+import '../../widgets/audio_blob_stub.dart' if (dart.library.js_interop) '../../widgets/audio_blob_web.dart';
 import '../../widgets/common_button.dart';
 import '../../widgets/chart_palette.dart';
 import '../../widgets/empty_state.dart';
@@ -48,21 +51,33 @@ import '../../widgets/overlay_pitch_chart.dart';
 import '../../widgets/skeleton_loader.dart';
 import '../../widgets/hue_icons.dart';
 
-class LessonPracticeView extends StatefulWidget {
+class LessonPracticeView extends StatelessWidget {
   const LessonPracticeView({super.key});
 
   @override
-  State<LessonPracticeView> createState() => _LessonPracticeViewState();
+  Widget build(BuildContext context) {
+    final host = context.select<ServerConfig,String>((c) => c.baseUrl);
+    final user = context.select<AuthService?,String?>((a) => a?.isGuest == true ? null : a?.username);
+    return _PracticeSession(key: ValueKey((host,user)),store:OfflineLessonStore.scoped(host,user));
+  }
+}
+
+class _PracticeSession extends StatefulWidget {
+  final OfflineLessonStore store;
+  const _PracticeSession({super.key, required this.store});
+  @override
+  State<_PracticeSession> createState() => _LessonPracticeViewState();
 }
 
 class _TakeRec {
   final Uint8List bytes;
   final int no;
   final double speed;
-  const _TakeRec(this.bytes, this.no, {this.speed = 1.0});
+  final String id = ProgressSync.takeId();
+  _TakeRec(this.bytes, this.no, {this.speed = 1.0});
 }
 
-class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticKeepAliveClientMixin {
+class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
 
@@ -101,7 +116,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   int _offlineDownDone = 0;
   int _offlineDownTotal = 0;
   int _offlineCachedSections = 0;
-  final OfflineLessonStore _offlineStore = OfflineLessonStore();
+  bool _needsUpdate = false;
+  late final OfflineLessonStore _offlineStore = widget.store;
   late AppStrings strings;
 
   String _practiceMode = 'standard';
@@ -110,7 +126,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   int? _practicingSection;
   int? _countInSection;
   int _detailEpoch = 0;
-  Future<void>? _detailCacheWrite;
+  Future<bool>? _detailCacheWrite;
   int _cacheCheck = 0;
   Timer? _countInBeatTimer;
   Completer<void>? _countInDone;
@@ -122,6 +138,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   Future<void>? _stopUiLock;
 
   double _speed = 1.0;
+  double _recordSpeed = 1.0;
   int _playGen = 0;
   String? _signedRefUrl;
   final Map<int, String> _signedSampleUrls = {};
@@ -165,6 +182,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   String? _offlineScaleCacheKey;
   Uint8List? _offlineScaleRefBytes;
   StreamSubscription? _sampleSub;
+  late final ProgressSync _sync = ProgressSync(_offlineStore);
   StreamSubscription<Duration>? _samplePosSub;
   int? _activePlaySection;
 
@@ -172,9 +190,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   void initState() {
     super.initState();
     _loadLessons();
+    ConnectivityGuard.instance.reconnected.addListener(_reconnected);
+    unawaited(_syncScores());
     PracticeResume.lessonId.addListener(_flushPendingResume);
     _sampleSub = _samplePlayer.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed && mounted) {
+        _releaseSampleBlob();
         _activePlaySection = null;
         _samplePos.value = 0;
         setState(() {
@@ -190,7 +211,12 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     });
     _lifecycleHooks = AppLifecycleHooks(
       onPause: () {
-        unawaited(_stopEverything());
+        final interrupted = _rec.isSectionRecording || _rec.isScaleRecording;
+        unawaited(_stopEverything().then((_) {
+          if (interrupted && mounted && _error == null) {
+            setState(() => _error = strings.takeInterrupted);
+          }
+        }));
       },
     );
     AppLifecycleService.instance.register(_lifecycleHooks);
@@ -198,6 +224,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
 
   @override
   void dispose() {
+    ConnectivityGuard.instance.reconnected.removeListener(_reconnected);
     PracticeResume.lessonId.removeListener(_flushPendingResume);
     AppLifecycleService.instance.unregister(_lifecycleHooks);
     _vuTimer?.cancel();
@@ -249,11 +276,34 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       }
     });
     _samplePlayer.dispose();
+    _releaseSampleBlob();
     super.dispose();
+  }
+
+  String? _sampleBlob;
+
+  void _releaseSampleBlob() {
+    revokeAudioBlobUrl(_sampleBlob);
+    _sampleBlob = null;
+  }
+
+  Future<void> _stopSampleSource() async {
+    final previous = _sampleBlob;
+    try {
+      await _samplePlayer.stop();
+    } finally {
+      if (_sampleBlob == previous) _releaseSampleBlob();
+    }
   }
 
   Future<AudioSource> _bytesSource(Uint8List bytes, {bool isSample = false}) async {
     if (kIsWeb) {
+      if (isSample && mounted) {
+        _releaseSampleBlob();
+        final url = createAudioBlobUrl(bytes, 'audio/wav');
+        _sampleBlob = url;
+        if (url != null) return AudioSource.uri(Uri.parse(url));
+      }
       return AudioSource.uri(Uri.dataFromBytes(bytes, mimeType: 'audio/wav'));
     }
     final prefix = isSample ? 'hue_sample' : 'hue_beep';
@@ -277,7 +327,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   }
 
   Future<List<Lesson>> _offlineLessonCatalog() async {
-    final cached = context.read<AuthService?>()?.isGuest == true ? <Lesson>[] : await _offlineStore.loadCachedLessons();
+    final cached = await _offlineStore.loadCachedLessons();
     final builtIn = LocalLessonEngine.builtInLessons();
     final seen = <String>{};
     final merged = <Lesson>[];
@@ -299,14 +349,13 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final server = context.read<ServerConfig>();
     final dio = server.api.dio;
     final api = LessonApi(dio);
-    final guest = context.read<AuthService?>()?.isGuest == true;
     try {
       final scaleRequest = api.scales().catchError((_) => LocalScaleEngine.listScales());
       final lessons = await api.list();
       final scales = await scaleRequest;
       if (!mounted) return;
       final useBuiltIn = lessons.isEmpty;
-      if (!guest && !useBuiltIn) unawaited(_offlineStore.saveLessons(lessons));
+      if (!useBuiltIn) unawaited(_offlineStore.saveLessons(lessons));
       final resolvedScales = scales.isNotEmpty ? scales : LocalScaleEngine.listScales();
       setState(() {
         _lessons = useBuiltIn ? LocalLessonEngine.builtInLessons() : lessons;
@@ -373,6 +422,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   String _localizedError(Object e) {
     if (e is FormatException) {
       if (e.message == 'too_short') return strings.practiceErrTooShort;
+      if (e.message == 'reference_invalid') return strings.practiceErrRefInvalid;
       if (e.message.contains('empty pitch contour')) return strings.practiceErrNoVoice;
     }
     final code = ApiClient.errorCode(e);
@@ -405,7 +455,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       await _metronomePlayer.stop();
     } catch (_) {}
     try {
-      await _samplePlayer.stop();
+      await _stopSampleSource();
     } catch (_) {}
     if (!mounted) return;
     _vuLevel.value = -60;
@@ -426,7 +476,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     _activePlaySection = null;
     _samplePos.value = 0;
     try {
-      await _samplePlayer.stop();
+      await _stopSampleSource();
     } catch (_) {}
     if (!mounted) return;
     if (_looping.isNotEmpty || _playingSample.isNotEmpty) {
@@ -442,7 +492,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     if (existing != null) {
       return existing;
     }
-    final recordedSpeed = _speed;
+    final recordedSpeed = _recordSpeed;
     final done = Completer<void>();
     _stopUiLock = done.future;
     _vuTimer?.cancel();
@@ -642,6 +692,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       _offlineDownDone = 0;
       _offlineDownTotal = 0;
       _offlineCachedSections = 0;
+      _needsUpdate = false;
     });
     final server = context.read<ServerConfig>();
     final dio = server.api.dio;
@@ -650,7 +701,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final guest = context.read<AuthService?>()?.isGuest == true;
 
     Future<void> applyOfflineDetail() async {
-      final cached = guest ? null : await _offlineStore.loadLessonDetail(lesson.id);
+      final cached = await _offlineStore.loadLessonDetail(lesson.id);
       final localDetail = cached ?? LocalLessonEngine.builtInDetail(lesson.id);
       if (localDetail == null) {
         if (mounted && epoch == _detailEpoch) {
@@ -669,7 +720,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         _allProgress = offlineAll;
         _serverProgressAvailable = offlineAll.isNotEmpty;
       });
-      if (!guest) unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
+      unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
     }
 
     if (isBuiltIn) {
@@ -694,7 +745,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       if (!guest && detail.sections.isNotEmpty) {
         unawaited(_loadProgress(api, lesson.id, epoch));
       }
-      if (!guest) {
+      {
         final write = _offlineStore.saveLessonDetail(detail);
         _detailCacheWrite = write;
         unawaited(
@@ -729,7 +780,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
           }
         } catch (_) {}
       }
-      final cached = guest ? null : await _offlineStore.loadLessonDetail(lesson.id);
+      final cached = await _offlineStore.loadLessonDetail(lesson.id);
       if (cached != null || LocalLessonEngine.isBuiltInLesson(lesson.id)) {
         await applyOfflineDetail();
       } else if (mounted && epoch == _detailEpoch) {
@@ -740,16 +791,41 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     }
   }
 
+  void _reconnected() {
+    if (!mounted) return;
+      final detail = _detail;
+      if (detail != null && !LocalLessonEngine.isBuiltInLesson(detail.id)) {
+        unawaited(_loadProgress(LessonApi(context.read<ServerConfig>().api.dio),detail.id,_detailEpoch));
+      } else {
+        unawaited(_syncScores());
+      }
+  }
+
+  Future<void> _syncScores() async {
+    if(!mounted) return;
+    final auth = context.read<AuthService?>();
+    if(auth?.isLoggedIn != true) return;
+    final server = context.read<ServerConfig>();
+    final host = server.baseUrl;
+    final revision = AuthService.sessionRevision;
+    await _sync.flush(LessonApi(server.api.dio).sendOfflineScores,
+      active:()=> mounted && auth!.isLoggedIn && revision == AuthService.sessionRevision && host == server.baseUrl);
+  }
+
   int _progressRequest = 0;
 
   Future<void> _loadProgress(LessonApi api, String lessonId, int epoch) async {
     final request = ++_progressRequest;
     try {
+      await _syncScores();
+      if (!mounted || request != _progressRequest || epoch != _detailEpoch) return;
       final page = await api.myProgress(limit: 400);
-      if (!mounted || epoch != _detailEpoch || request != _progressRequest || _offlineMode) return;
+      final merged = ProgressSync.merge(page.items,await _offlineStore.loadProgress());
+      if (!mounted || epoch != _detailEpoch || request != _progressRequest) return;
       setState(() {
-        _allProgress = page.items;
-        _serverProgress = page.items.where((e) => e.lessonId == lessonId).toList();
+        _offlineMode = false;
+        _allProgress = merged;
+        _serverProgress = merged.where((e) => e.lessonId == lessonId).toList();
         _serverToday = parsePracticeDate(
           page.serverUtcNow.isNotEmpty ? page.serverUtcNow : page.serverToday,
           utcOffset: page.serverUtcNow.isNotEmpty ? DateTime.now().timeZoneOffset : null,
@@ -760,33 +836,51 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   }
 
   Future<void> _refreshOfflineAudioStatus(LessonDetail detail, int epoch) async {
-    if (kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id) || detail.sections.isEmpty) {
+    if (LocalLessonEngine.isBuiltInLesson(detail.id) || detail.sections.isEmpty) {
       return;
     }
     if (_downloadingOffline) return;
     final check = ++_cacheCheck;
     final count = await _offlineStore.cachedSectionAudioCount(
       detail.id,
-      detail.sections.map((s) => s.index),
+      detail.sections.map((s) => s.index), expected:detail,
     );
     if (!mounted || epoch != _detailEpoch) return;
     if (check != _cacheCheck || _downloadingOffline) return;
-    if (_offlineCachedSections != count) {
-      setState(() => _offlineCachedSections = count);
+    final needsUpdate = _offlineStore.needsUpdate && count < detail.sections.length;
+    if (_offlineCachedSections != count || _needsUpdate != needsUpdate) {
+      setState(() { _offlineCachedSections = count; _needsUpdate = needsUpdate; });
     }
   }
 
   bool _hasPublicPracticeClip(LessonSection section) =>
-      section.practiceUrl.endsWith('/practice.wav') || (section.hasSample && section.sampleUrl.isNotEmpty);
+      _detail != null && PracticeAudio.publicClip(_detail!.id,section);
+
+  Future<void> _removeDownload(LessonDetail detail) async {
+    final ok = await showDialog<bool>(context:context,builder:(ctx) => AlertDialog(
+      title:Text(detail.title),
+      content: Text(strings.removeSavedPhrases),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(strings.cancelBtn)),
+        TextButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(strings.deleteBtn)),
+      ],
+    ));
+    if(ok != true || !mounted || _detail != detail) return;
+    await _offlineStore.removeLesson(detail.id);
+    if(!mounted || _detail != detail) return;
+    _detailCacheWrite = null;
+    await _refreshOfflineAudioStatus(detail,_detailEpoch);
+  }
 
   Future<void> _downloadLessonOffline() async {
     final detail = _detail;
-    if (detail == null || _downloadingOffline || kIsWeb || LocalLessonEngine.isBuiltInLesson(detail.id)) {
+    if (detail == null || _downloadingOffline || LocalLessonEngine.isBuiltInLesson(detail.id)) {
       return;
     }
     final guest = context.read<AuthService?>()?.isGuest == true;
     final guestCanDownload = detail.sections.isNotEmpty && detail.sections.every(_hasPublicPracticeClip);
-    if (guest && !guestCanDownload) return;
+    if ((guest || kIsWeb) && !guestCanDownload) return;
+    final epoch = _detailEpoch;
     final dio = context.read<ServerConfig>().api.dio;
     final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
     if (flags != null && !flags.isLoaded) {
@@ -795,7 +889,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       } catch (_) {}
     }
     final allowRefAudio = flags?.heritageAudioPublic ?? true;
-    final epoch = _detailEpoch;
+    if (!mounted || epoch != _detailEpoch || _downloadingOffline) return;
     final total = detail.sections.length;
     if (total == 0) return;
 
@@ -810,17 +904,20 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     var failed = false;
     var lastError = '';
     try {
-      await _detailCacheWrite;
+      if (await _detailCacheWrite != true) {
+        _detailCacheWrite = _offlineStore.saveLessonDetail(detail);
+        if (await _detailCacheWrite != true) { failed = true; return; }
+      }
       for (final section in detail.sections) {
         if (!mounted || epoch != _detailEpoch) return;
-        if (await _offlineStore.hasSectionAudio(detail.id, section.index)) {
+        if (await _offlineStore.hasSectionAudio(detail.id, section.index,expected:detail)) {
           saved++;
           if (mounted && epoch == _detailEpoch) {
             setState(() => _offlineDownDone = saved);
           }
           continue;
         }
-        final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
+        final useSample = !guest && !kIsWeb && section.hasSample && section.sampleUrl.isNotEmpty;
         final usePractice = !useSample && section.practiceUrl.isNotEmpty;
         final localAudioPath = '/api/lessons/${detail.id}/sections/${section.index}/local-audio.wav';
         final useNativeDirect = !useSample && !usePractice && !allowRefAudio;
@@ -873,7 +970,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
             }
           }
           if (data != null && data.isNotEmpty) {
-            final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, Uint8List.fromList(data));
+            if(!mounted || epoch != _detailEpoch) return;
+            final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, Uint8List.fromList(data),expected:detail);
             if (wrote) {
               saved++;
             } else {
@@ -895,6 +993,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         setState(() {
           _downloadingOffline = false;
           _offlineCachedSections = saved;
+          if (saved == total) _needsUpdate = false;
         });
         final msg = failed
             ? (lastError.isNotEmpty
@@ -915,14 +1014,14 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final isGuest = context.read<AuthService?>()?.isGuest == true;
     await _detailCacheWrite;
     if (!mounted || epoch != _detailEpoch) return null;
-    final localWav = await _offlineStore.loadSectionAudio(detail.id, section.index);
+    final localWav = await _offlineStore.loadSectionAudio(detail.id, section.index,expected:detail);
     if (localWav != null && localWav.isNotEmpty) {
       return localWav;
     }
     if (kIsWeb || _offlineMode) {
       return null;
     }
-    if (section.practiceUrl.isNotEmpty) {
+    if (PracticeAudio.publicClip(detail.id,section)) {
       try {
         final url = section.practiceUrl.startsWith('http')
             ? section.practiceUrl
@@ -931,7 +1030,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         final data = res.data;
         if (data != null && data.isNotEmpty) {
           final bytes = Uint8List.fromList(data);
-          final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes);
+          if (!PracticeAudio.valid(bytes, section.practiceSha256)) return null;
+          final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes, expected:detail);
           if (wrote && mounted && epoch == _detailEpoch) {
             unawaited(_refreshOfflineAudioStatus(detail, epoch));
           }
@@ -939,7 +1039,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         }
       } catch (_) {}
     }
-    if (isGuest) {
+    if (isGuest || section.practiceSha256.isNotEmpty) {
       return null;
     }
     try {
@@ -953,7 +1053,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final data = res.data;
       if (data != null && data.isNotEmpty) {
         final bytes = Uint8List.fromList(data);
-        final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes);
+        final wrote = await _offlineStore.saveSectionAudio(detail.id, section.index, bytes, expected:detail);
         if (wrote && mounted && epoch == _detailEpoch) {
           unawaited(_refreshOfflineAudioStatus(detail, epoch));
         }
@@ -982,7 +1082,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     double? clipStartSec,
     double? clipEndSec,
   }) async {
-    await _samplePlayer.stop();
+    await _stopSampleSource();
     if (gen != null && gen != _playGen) return;
     AudioFocusCoordinator.instance.pauseAll();
     final effectiveBytes = (clipStartSec != null && clipEndSec != null && clipEndSec > clipStartSec)
@@ -999,7 +1099,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   }
 
   Future<void> _playSegment(String url, {Duration? clipStart, Duration? clipEnd, required bool loop, int? gen}) async {
-    await _samplePlayer.stop();
+    await _stopSampleSource();
     if (gen != null && gen != _playGen) return;
     AudioFocusCoordinator.instance.pauseAll();
     if (clipStart != null && clipEnd != null) {
@@ -1021,7 +1121,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
   }
 
   bool _needsVideoFor(LessonSection section) {
-    if (kIsWeb || _offlineMode || context.read<AuthService?>()?.isGuest != true) {
+    if (kIsWeb || _offlineMode || _offlineCachedSections == _detail?.sections.length || LocalLessonEngine.isBuiltInLesson(_detail?.id ?? "") || context.read<AuthService?>()?.isGuest != true) {
       return false;
     }
     final detail = _detail;
@@ -1041,14 +1141,19 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     return enabled ? section.audioUrl : '';
   }
 
-  Future<Uint8List?> _webPhraseAudio(Dio dio, LessonSection section) async {
+  Future<Uint8List?> _phraseAudio(Dio dio,LessonDetail detail, LessonSection section) async {
+    if(LocalLessonEngine.isBuiltInLesson(detail.id)) return LocalLessonEngine.synthesizeSectionWav(detail,section);
+    await _detailCacheWrite;
+    if (!mounted || _detail != detail) return null;
+    final cached = await _offlineStore.loadSectionAudio(detail.id,section.index,expected:detail);
+    if(cached != null || !kIsWeb || _offlineMode || !mounted || _detail != detail) return cached;
     final path = _webPhrasePath(section);
     if (path.isEmpty) return null;
     final response = await dio.get<List<int>>(path, options: Options(responseType: ResponseType.bytes));
     final data = response.data;
     if (data == null || data.isEmpty) return null;
     final bytes = Uint8List.fromList(data);
-    return AudioWavUtils.isRiffWav(bytes) ? bytes : null;
+    return PracticeAudio.valid(bytes, section.practiceSha256) ? bytes : null;
   }
 
   void _missingPhrase() {
@@ -1112,7 +1217,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final looping = _looping[section.index] ?? false;
     try {
       if (looping) {
-        await _samplePlayer.stop();
+        await _stopSampleSource();
         if (gen != _playGen || !mounted) return;
         _activePlaySection = null;
         _samplePos.value = 0;
@@ -1125,9 +1230,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
       final usePractice = !useSample && section.practiceUrl.isNotEmpty;
       if (kIsWeb || _offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id) || (guest && !usePractice)) {
-        final wavBytes = kIsWeb
-            ? await _webPhraseAudio(dio, section)
-            : guest ? null : await _offlineStore.loadSectionAudio(detail.id, section.index);
+        final wavBytes = await _phraseAudio(dio, detail, section);
         if (gen != _playGen || !mounted) return;
         if (wavBytes == null) return _missingPhrase();
         _activePlaySection = section.index;
@@ -1221,7 +1324,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final gen = ++_playGen;
     try {
       if (playing) {
-        await _samplePlayer.stop();
+        await _stopSampleSource();
         if (gen != _playGen || !mounted) return;
         _activePlaySection = null;
         _samplePos.value = 0;
@@ -1301,9 +1404,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final useSample = section.hasSample && section.sampleUrl.isNotEmpty;
       final usePractice = !useSample && section.practiceUrl.isNotEmpty;
       if (kIsWeb || _offlineMode || LocalLessonEngine.isBuiltInLesson(detail.id) || (guest && !usePractice)) {
-        final wavBytes = kIsWeb
-            ? await _webPhraseAudio(dio, section)
-            : guest ? null : await _offlineStore.loadSectionAudio(detail.id, section.index);
+        final wavBytes = await _phraseAudio(dio, detail, section);
         if (gen != _playGen || !mounted) return;
         if (wavBytes == null) return _missingPhrase();
         await _playLocalWav(
@@ -1525,7 +1626,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
           final hz = await _readLiveTailF0(_activeRecordPath!);
           if (!mounted || epoch != _rec.epoch) return;
           if (hz != null && hz > 0) {
-            final refHz = _refF0AtElapsed(section, _recElapsed.value * _speed);
+            final refHz = _refF0AtElapsed(section, _recElapsed.value * _recordSpeed);
             final note = LocalPitch.noteLabel(hz);
             final delta = refHz > 0 ? LocalPitch.foldOctaveDiffCents(hz, refHz)?.round() : null;
             _livePitch.value = (hz: hz, note: note, centsDelta: delta);
@@ -1540,7 +1641,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
           _lastVoiceAt = DateTime.now();
         } else if (_heardVoice && _lastVoiceAt != null && _recElapsed.value >= 1.2) {
           final quietFor = DateTime.now().difference(_lastVoiceAt!).inMilliseconds;
-          if (quietFor > 3800 && mounted && _rec.isSectionRecording && epoch == _rec.epoch) {
+          if (RecordingController.shouldStopAfterRest(quietFor, _recElapsed.value, section?.duration ?? 0, _recordSpeed) && mounted && _rec.isSectionRecording && epoch == _rec.epoch) {
             _vuTimer?.cancel();
             _livePitch.value = null;
             _activeRecordPath = null;
@@ -1653,7 +1754,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       if (mounted) setState(() => _countInSection = null);
       return;
     }
-    final bpmVal = (((_detail?.bpm ?? 60) * _speed).round()).clamp(30, 200);
+    _recordSpeed = _speed;
+    final bpmVal = (((_detail?.bpm ?? 60) * _recordSpeed).round()).clamp(30, 200);
     final ok = await _runCountIn(bpmVal: bpmVal, epochAtStart: epochAtStart, lessonAtStart: lessonAtStart);
     if (epochAtStart != _rec.epoch || !mounted || !_activeTab) return;
     if (!ok) {
@@ -1690,7 +1792,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     _recStartAt = DateTime.now();
     _recElapsed.value = 0;
     _startVuPolling(section);
-    final waitSeconds = (section.duration / _speed) + 12.0;
+    final waitSeconds = (section.duration / _recordSpeed) + 12.0;
     final epochForTimer = _rec.epoch;
     _autoStopTimer?.cancel();
     _autoStopTimer = Timer(Duration(seconds: waitSeconds.ceil()), () {
@@ -1716,6 +1818,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final guest = context.read<AuthService?>()?.isGuest == true;
     final history = context.read<HistoryService>();
     final server = context.read<ServerConfig>();
+    final takeId = selectedTake?.id ?? ProgressSync.takeId();
     final rawTakeBytes = selectedTake?.bytes;
     final takeNo = selectedTake?.no;
     final path = _recordPaths[section.index];
@@ -1737,7 +1840,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final dio = server.api.dio;
       final api = LessonApi(dio);
       final isBuiltIn = LocalLessonEngine.isBuiltInLesson(detail.id);
-      final useOnline = !_offlineMode && !guest &&
+      final useOnline = !guest &&
           !isBuiltIn &&
           await ConnectivityGuard.instance.isOnline;
 
@@ -1762,6 +1865,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
             bytes,
             speed: effectiveSpeed,
             mode: _practiceMode,
+            takeId: takeId,
             onProgress: (sent, total) {
               if (!mounted || epoch != _detailEpoch) return;
               if (total > 0) _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
@@ -1785,7 +1889,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       if (!mounted || epoch != _detailEpoch) return;
       final stillSelectedTake = _selectedTakeRec(section.index)?.no == takeNo;
       setState(() {
-        if (gradedOffline && !guest) _offlineMode = true;
+        if (!gradedOffline) _offlineMode = false;
         if (takeNo != null) {
           final m = _takeResults[section.index] ?? <int, PracticeResult>{};
           m[takeNo] = result;
@@ -1795,10 +1899,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
           _results[section.index] = result;
         }
       });
-      if (guest) return;
+      if (guest || isBuiltIn) return;
       history.add(
             HistoryEntry(
-              id: HistoryService.newId(),
+              id: takeId,
               kind: 'practice',
               title: strings.practiceHistoryPhrase(detail.title, section.index + 1),
               status: 'done',
@@ -1808,9 +1912,10 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
               detail: detail.id,
             ),
           );
-      if (gradedOffline) {
-        final nowIso = DateTime.now().toIso8601String();
+      if (gradedOffline || !result.progressSaved) {
+        final nowIso = DateTime.now().toUtc().toIso8601String();
         await _offlineStore.appendProgress(ProgressEntry(
+          takeId:takeId, pending:true,
           lessonId: detail.id,
           section: section.index,
           score: result.metrics.score,
@@ -1821,11 +1926,17 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         ));
         final offlineAll = await _offlineStore.loadProgress();
         if (mounted && epoch == _detailEpoch) {
+          final merged = ProgressSync.merge(_allProgress, offlineAll);
           setState(() {
-            _allProgress = offlineAll;
-            _serverProgress = offlineAll.where((e) => e.lessonId == detail.id).toList();
-            _serverProgressAvailable = offlineAll.isNotEmpty;
+            _allProgress = merged;
+            _serverProgress = merged.where((e) => e.lessonId == detail.id).toList();
+            _serverProgressAvailable = merged.isNotEmpty;
           });
+          if (!gradedOffline && !result.progressSaved) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(strings.practiceGradedNotSaved)),
+            );
+          }
         }
       } else {
         await _loadProgress(api, detail.id, epoch);
@@ -1990,7 +2101,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final bytes = AudioWavUtils.ensureWavBytes(rawBytes);
       final dio = server.api.dio;
       final api = LessonApi(dio);
-      final useOnline = !_offlineMode && !guest &&
+      final useOnline = !guest &&
           await ConnectivityGuard.instance.isOnline;
 
       if (!mounted || epoch != _detailEpoch) return;
@@ -2014,7 +2125,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
             bytes,
             transpose: _scaleTranspose,
           );
-          if (mounted && epoch == _detailEpoch) setState(() => _offlineMode = true);
+
         }
       }
       if (!mounted || epoch != _detailEpoch) return;
@@ -2080,6 +2191,16 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
               if (l != null) _openLesson(l);
             },
           ),
+          if (_selected == null) ...[
+            const SizedBox(height:AppSpacing.sm),
+            Text(strings.learningTip),
+            for(final candidate in _lessons.where((lesson)=>!lesson.lyricsOnly).take(1))
+              Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+                icon:const HueIcon(HueIcons.headphones,size:18),
+                label:Text('${strings.startFirstPhrase} · ${candidate.title}',maxLines:2,overflow:TextOverflow.ellipsis),
+                onPressed:_phraseLocked ? null : ()=>_listenFirst(candidate),
+              )),
+          ],
           if (_offlineMode)
             Padding(
               padding: const EdgeInsets.only(top: AppSpacing.xs),
@@ -2233,18 +2354,26 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     );
   }
 
+  Future<void> _listenFirst(Lesson lesson) async {
+    if (_phraseLocked || _loadingDetail) return;
+    await _openLesson(lesson);
+    final d = _detail;
+    if (!mounted || d == null || d.id != lesson.id || d.sections.isEmpty || _phraseLocked || !_activeTab) return;
+    await _toggleSample(d.sections.first);
+  }
+
   Widget _buildLessonHeader() {
     final d = _detail;
     final sel = _selected!;
     final guest = context.read<AuthService?>()?.isGuest == true;
     final guestCanDownload =
         d != null && d.sections.isNotEmpty && d.sections.every(_hasPublicPracticeClip);
-    final canDownloadOffline = !kIsWeb &&
+    final canDownloadOffline = (!kIsWeb || guestCanDownload) &&
         d != null &&
         !LocalLessonEngine.isBuiltInLesson(d.id) &&
         !_offlineMode &&
         d.sections.isNotEmpty;
-    final allCached = !kIsWeb &&
+    final allCached =
         d != null &&
         !LocalLessonEngine.isBuiltInLesson(d.id) &&
         d.sections.isNotEmpty &&
@@ -2260,7 +2389,18 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
           if (sel.modeSystem.isNotEmpty) Chip(label: Text(strings.lessonModeChip(sel.modeSystem), style: const TextStyle(fontSize: AppFontSize.xs))),
           if (sel.bpm != null) Chip(label: Text('${sel.bpm!.toStringAsFixed(0)} BPM', style: const TextStyle(fontSize: AppFontSize.xs))),
           if (d != null && d.sections.isNotEmpty) Chip(label: Text(strings.lessonSectionCount(d.sections.length), style: const TextStyle(fontSize: AppFontSize.xs))),
-          if (!kIsWeb && d != null && !LocalLessonEngine.isBuiltInLesson(d.id))
+          if (d != null && d.sections.isNotEmpty) Text(sel.hasOrnaments ? strings.ornamentSkill : strings.pitchBasics),
+          if (d != null && LocalLessonEngine.isBuiltInLesson(d.id))
+            Text(strings.simulatedGuide)
+          else if (d != null && guestCanDownload) Text(strings.phraseRecording)
+          else if (d != null && d.sections.isNotEmpty && d.sections.every((s)=>s.hasSample)) Text(strings.sampleRecording),
+          if(d?.pitchSource == 'vocal') Text(strings.referenceVocal),
+          if(d?.pitchSource == 'mix') Text(strings.referenceMix),
+          if (d != null && _offlineCachedSections > 0 && !allCached)
+            Text(strings.savedPhraseCount(_offlineCachedSections,d.sections.length)),
+          if (d != null && _offlineCachedSections > 0 && !_downloadingOffline)
+            TextButton(onPressed: _phraseLocked ? null : () => _removeDownload(d), child: Text(strings.removeLessonDownload)),
+          if (d != null && !LocalLessonEngine.isBuiltInLesson(d.id))
             if (guest && !guestCanDownload && canDownloadOffline)
               Text(strings.signInForLessonDownload, style: Theme.of(context).textTheme.bodySmall)
             else if (_downloadingOffline)
@@ -2280,9 +2420,9 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
                 ),
               )
             else if (canDownloadOffline)
-              ActionChip(
-                avatar: const HueIcon(HueIcons.download, size: 16),
-                label: Text(strings.practiceDownloadOfflineBtn, style: const TextStyle(fontSize: AppFontSize.xs)),
+              OutlinedButton.icon(
+                icon: const HueIcon(HueIcons.download, size: 16, decorative: true),
+                label: Text(_needsUpdate ? strings.savedLessonUpdate : strings.practiceDownloadOfflineBtn, style: const TextStyle(fontSize: AppFontSize.xs)),
                 onPressed: _downloadLessonOffline,
               ),
         ],
@@ -2399,7 +2539,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
         AnimatedBuilder(
           animation: Listenable.merge([_recElapsed, _samplePos]),
           builder: (context, _) {
-            final pos = (recording ? _recElapsed.value * _speed : _samplePos.value) + section.start;
+            final pos = (recording ? _recElapsed.value * _recordSpeed : _samplePos.value) + section.start;
             final active = synced && (recording || playing)
                 ? section.lineTimes.indexWhere((t) => t.start <= pos && pos < t.end)
                 : -1;
@@ -2435,7 +2575,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     final video = _needsVideoFor(section);
     final matchedVideo = video && _detail!.practiceVideoId.isNotEmpty;
     final canPlay = kIsWeb
-        ? _webPhrasePath(section).isNotEmpty
+        ? LocalLessonEngine.isBuiltInLesson(_detail!.id) || _webPhrasePath(section).isNotEmpty
         : !video || matchedVideo || _detail!.referenceVideoId.isNotEmpty;
     final scheme = Theme.of(context).colorScheme;
     final result = _results[section.index];
@@ -2591,7 +2731,8 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text('${vu.toStringAsFixed(0)} dB', style: const TextStyle(fontSize: AppFontSize.xs)),
+                    Flexible(child:Text(vu > -2 ? (strings.micTooLoud) :
+                        vu < -45 && _recElapsed.value > 1.5 ? (strings.micTooQuiet) : '${vu.toStringAsFixed(0)} dB', style: const TextStyle(fontSize: AppFontSize.xs))),
                   ],
                 ),
               ),
@@ -3094,7 +3235,7 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
                                   final pAct = !rAct &&
                                       ((_looping[section.index] ?? false) || (_playingSample[section.index] ?? false));
                                   final guidePos = rAct
-                                      ? _recElapsed.value * _speed
+                                      ? _recElapsed.value * _recordSpeed
                                       : (pAct ? _samplePos.value : 0.0);
                                   if (guidePos <= 0 || guidePos > maxX) {
                                     return const SizedBox.shrink();
@@ -3212,6 +3353,17 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (result.reference == 'local_offline') ...[
+          Text(strings.onDeviceGrade),
+          if (!LocalLessonEngine.isBuiltInLesson(_detail!.id) && context.read<AuthService?>()?.isGuest != true)
+            TextButton(onPressed:_phraseLocked ? null : ()=>_submitPractice(section),
+              child:Text(strings.requestOnlineGrade)),
+        ],
+        Text(m.missingNotes > m.matchedNotes
+          ? (strings.singWholePhrase)
+          : m.pitchScore < m.rhythmScore
+            ? (strings.practiceFirstNote)
+            : (strings.tapBeat)),
         if (m.truncated && m.uploadedSeconds != null && m.analyzedSeconds != null)
           Padding(
             padding: const EdgeInsets.only(bottom: AppSpacing.xs),
@@ -3356,7 +3508,11 @@ class _LessonPracticeViewState extends State<LessonPracticeView> with AutomaticK
       final es = serverEntries.take(10).toList().reversed.toList();
       scores = es.map((e) => e.score).toList();
       pointDates = es.map((e) => parsePracticeDate(e.createdAt, utcOffset: tzOffset)).whereType<DateTime>().toList();
-      sourceLabel = strings.practiceServerProgress;
+      sourceLabel = serverEntries.any((e)=>e.pending)
+          ? (strings.pendingScores)
+          : serverEntries.any((e)=>e.takeId.isNotEmpty)
+            ? (strings.includesLocalScores)
+            : strings.practiceServerProgress;
     } else {
       if (history.isEmpty) {
         return const SizedBox.shrink();

@@ -22,6 +22,7 @@ import '../../widgets/status_colors.dart' as sc;
 class TaskResultCard extends StatefulWidget {
   final MusicTask task;
   final bool polling;
+  final String? statusLabel;
   final bool cancelling;
   final void Function(String taskId) onCancel;
 
@@ -31,6 +32,7 @@ class TaskResultCard extends StatefulWidget {
     required this.polling,
     required this.onCancel,
     this.cancelling = false,
+    this.statusLabel,
   });
 
   @override
@@ -161,18 +163,45 @@ class _TaskResultCardState extends State<TaskResultCard> {
     return '$stem.$ext';
   }
 
-  Future<String> _resolveDownloadUrl(Dio dio, String rawUrl) async {
+  Future<String> _resolveDownloadUrl(
+    Dio dio,
+    String rawUrl, {
+    bool forWebDownload = false,
+    bool forceResign = false,
+  }) async {
     final parsed = Uri.tryParse(rawUrl);
-    final alreadySigned = parsed != null &&
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final exp = int.tryParse(parsed?.queryParameters['e'] ?? '');
+    final hasValidSig = parsed != null &&
         parsed.queryParameters.containsKey('e') &&
-        parsed.queryParameters.containsKey('s');
-    if (alreadySigned) return rawUrl;
+        parsed.queryParameters.containsKey('s') &&
+        exp != null &&
+        exp > nowSec + 60;
+    final isExpired = exp != null && exp <= nowSec;
+    String addDownloadFlag(String url) {
+      if (!forWebDownload) return url;
+      final uri = Uri.tryParse(url);
+      if (uri == null) return url;
+      if (uri.queryParameters['download'] == '1') return url;
+      final nextParams = Map<String, String>.from(uri.queryParameters)..['download'] = '1';
+      return uri.replace(queryParameters: nextParams).toString();
+    }
+    if (hasValidSig && !forceResign) return addDownloadFlag(rawUrl);
     final idx = rawUrl.indexOf('/api/');
-    if (idx < 0) return rawUrl;
+    if (idx < 0) return addDownloadFlag(rawUrl);
     final pathAndQuery = rawUrl.substring(idx);
     final qIdx = pathAndQuery.indexOf('?');
     final path = qIdx >= 0 ? pathAndQuery.substring(0, qIdx) : pathAndQuery;
-    final query = qIdx >= 0 ? pathAndQuery.substring(qIdx + 1) : '';
+    final rawQuery = qIdx >= 0 ? pathAndQuery.substring(qIdx + 1) : '';
+    final extraParams = <String>[];
+    if (rawQuery.isNotEmpty) {
+      for (final part in rawQuery.split('&')) {
+        final key = part.split('=').first;
+        if (key == 'e' || key == 's' || key.isEmpty) continue;
+        extraParams.add(part);
+      }
+    }
+    final query = extraParams.join('&');
     try {
       final res = await dio.get('/api/music/play-url', queryParameters: {'path': path});
       final data = res.data;
@@ -184,10 +213,29 @@ class _TaskResultCardState extends State<TaskResultCard> {
         if (query.isNotEmpty) {
           signed = signed.contains('?') ? '$signed&$query' : '$signed?$query';
         }
-        return signed;
+        return addDownloadFlag(signed);
       }
-    } catch (_) {}
-    return rawUrl;
+    } catch (_) {
+      if (isExpired || forWebDownload) {
+        rethrow;
+      }
+    }
+    if (isExpired || forWebDownload) {
+      throw StateError('download_url_unavailable');
+    }
+    return addDownloadFlag(rawUrl);
+  }
+
+  Future<void> _downloadWithRetry(Dio dio, String rawUrl, String destPath) async {
+    final dlUrl = await _resolveDownloadUrl(dio, rawUrl);
+    try {
+      await dio.download(dlUrl, destPath);
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code != 401 && code != 403) rethrow;
+      final resigned = await _resolveDownloadUrl(dio, rawUrl, forceResign: true);
+      await dio.download(resigned, destPath);
+    }
   }
 
   Future<void> _saveAudio() async {
@@ -202,11 +250,11 @@ class _TaskResultCardState extends State<TaskResultCard> {
     try {
       final fileName = _suggestedFileName();
       if (kIsWeb) {
-        final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
+        final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl, forWebDownload: true);
         triggerDownload(dlUrl, fileName);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(strings.taskDownloadedFile(fileName))),
+            SnackBar(content: Text(strings.taskDownloadStarted(fileName))),
           );
         }
         return;
@@ -221,8 +269,7 @@ class _TaskResultCardState extends State<TaskResultCard> {
         if (hasLocal) {
           await File(widget.task.localFilePath).copy(picked);
         } else {
-          final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
-          await server.api.dio.download(dlUrl, picked);
+          await _downloadWithRetry(server.api.dio, rawUrl, picked);
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -236,8 +283,7 @@ class _TaskResultCardState extends State<TaskResultCard> {
       if (hasLocal) {
         await File(widget.task.localFilePath).copy(tempPath);
       } else {
-        final dlUrl = await _resolveDownloadUrl(server.api.dio, rawUrl);
-        await server.api.dio.download(dlUrl, tempPath);
+        await _downloadWithRetry(server.api.dio, rawUrl, tempPath);
       }
       if (Platform.isAndroid || Platform.isIOS) {
         await shareDownloadedFile(tempPath, fileName);
@@ -297,7 +343,7 @@ class _TaskResultCardState extends State<TaskResultCard> {
                   borderRadius: BorderRadius.circular(AppRadius.sm),
                 ),
                 child: Text(
-                  task.status,
+                  widget.statusLabel ?? task.status,
                   style: TextStyle(
                     color: statusColor,
                     fontSize: AppFontSize.sm,
@@ -408,9 +454,13 @@ class _TaskResultCardState extends State<TaskResultCard> {
             ),
             const SizedBox(height: 8),
             if (hasLocal)
-              AudioPlayerBar(key: Key(task.localFilePath), filePath: task.localFilePath)
+              AudioPlayerBar(key: ValueKey('task_local_${task.id}_${task.localFilePath}'), filePath: task.localFilePath)
             else
-              AudioPlayerBar(key: Key(fullUrl), url: fullUrl, dio: server.api.dio),
+              AudioPlayerBar(
+                key: ValueKey('task_audio_${task.id}_${Uri.tryParse(fullUrl)?.path ?? fullUrl}'),
+                url: fullUrl,
+                dio: server.api.dio,
+              ),
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,

@@ -160,11 +160,11 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
 
   List<HeritageItem> _allVisibleItems(LocalCreationsStore? store) {
     final localItems = store?.heritageItems ?? const <HeritageItem>[];
-    final q = _searchCtrl.text.trim().toLowerCase();
+    final q = HeritageItem.searchKey(_searchCtrl.text);
     final filteredLocal = q.isEmpty
         ? localItems
         : localItems.where((it) {
-            final hay = '${it.title} ${it.artist} ${it.type} ${it.lyrics} ${it.notes}'.toLowerCase();
+            final hay = HeritageItem.searchKey('${it.title} ${it.artist} ${it.type} ${it.lyrics} ${it.notes} ${it.instruments} ${it.modeSystem}');
             return hay.contains(q);
           });
     final merged = <HeritageItem>[];
@@ -575,6 +575,75 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       child: Column(
         children: [
           _buildArchiveHeader(strings),
+          if (context.watch<AuthService?>()?.isLoggedIn == true && localCreations?.hasLegacyData == true)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
+              child: Card(
+                key: const Key('heritage-legacy-import-banner'),
+                margin: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(strings.legacyImportTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(
+                        strings.legacyImportSummary(0, localCreations!.legacyCount),
+                        style: TextStyle(fontSize: AppFontSize.sm, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Wrap(
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.xs,
+                        children: [
+                          FilledButton(
+                            key: const Key('heritage-legacy-import-btn'),
+                            onPressed: () async {
+                              final auth = context.read<AuthService?>();
+                              final server = context.read<ServerConfig?>();
+                              final messenger = ScaffoldMessenger.of(context);
+                              if (auth == null || !auth.isLoggedIn || server == null) return;
+                              final revision = AuthService.sessionRevision;
+                              final host = server.baseUrl;
+                              bool valid() =>
+                                  mounted &&
+                                  auth.isLoggedIn &&
+                                  AuthService.sessionRevision == revision &&
+                                  host == server.baseUrl;
+                              final target = '${auth.username ?? ''} ($host)';
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: Text(strings.legacyImportTitle),
+                                  content: Text(strings.legacyImportConfirmBody(target)),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.cancelBtn)),
+                                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(strings.legacyImportBtn)),
+                                  ],
+                                ),
+                              );
+                              if (ok != true || !valid()) return;
+                              final imported = await localCreations.importLegacyData();
+                              if (!valid()) return;
+                              messenger.showSnackBar(
+                                SnackBar(content: Text(strings.legacyImportDone(0, imported))),
+                              );
+                            },
+                            child: Text(strings.legacyImportBtn),
+                          ),
+                          TextButton(
+                            key: const Key('heritage-legacy-dismiss-btn'),
+                            onPressed: () => unawaited(localCreations.dismissLegacyImport()),
+                            child: Text(strings.legacyDismissBtn),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           _buildSearchBar(strings),
           _buildCategoryFilterBar(strings, localCreations),
           Expanded(
@@ -1283,6 +1352,8 @@ class _HeritageListScreenState extends State<HeritageListScreen> {
       padding: EdgeInsets.fromLTRB(horizontalPad, AppSpacing.xl, horizontalPad, AppSpacing.xxxl),
       children: [
         Text(item.title, style: Theme.of(context).textTheme.headlineMedium),
+        if (item.description.trim().isNotEmpty)
+          Padding(padding:const EdgeInsets.only(top:AppSpacing.sm),child: Text(item.description.trim())) ,
         if (item.artist.isNotEmpty || item.type.isNotEmpty || item.tonal.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: AppSpacing.xs),

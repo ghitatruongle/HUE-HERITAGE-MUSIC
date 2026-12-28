@@ -465,3 +465,37 @@ def test_body_limit_large_uploads(_auth_env):
     assert len(huge) > 15 * 1024 * 1024
     r = client.post(f"/api/lessons/{lid}/sections/0/sample.wav", files={"file": ("s.wav", huge, "audio/wav")}, headers=ah)
     assert r.status_code == 413
+
+
+def test_private_offline_progress_retries(_auth_env):
+    client = TestClient(create_app())
+    user = _register(client, "synclearner")
+    other = _register(client, "othersynclearner")
+    headers = {"Authorization": f"Bearer {user['token']}"}
+    lesson = _upload_lesson(client, "Offline", _tone_wav([246.9, 370.0], tone_len=2.0), headers=headers)
+    data = {"lesson_id": lesson, "section": 0, "take_id": "take_00123456789",
+            "score": 80, "pitch_score": 82, "rhythm_score": 77, "stability_score": 80,
+            "created_at": "2026-01-01T08:00:00+07:00"}
+    path = "/api/lessons/offline-progress"
+    assert client.post(path, json=[data]).status_code == 401
+    for invalid in [{"score": 101}, {"audio": "forbidden"}, {"section": -1}, {"take_id": ""}]:
+        assert client.post(path, json=[{**data, **invalid}], headers=headers).status_code == 422
+    for _ in range(3):
+        res = client.post(path, json=[data], headers=headers)
+        assert res.status_code == 200
+        assert res.json()["accepted"] == [data["take_id"]]
+    rows = client.get("/api/lessons/my-progress", headers=headers).json()["items"]
+    assert len(rows) == 1
+    assert rows[0]["reference"] == "local_offline"
+    assert rows[0]["created_at"].startswith("2026-01-01 01:00")
+    assert client.get("/api/lessons/my-progress", headers={"Authorization": f"Bearer {other['token']}"}).json()["items"] == []
+    with SessionLocal() as db:
+        assert db.query(PracticeSession).filter_by(lesson_id=lesson).count() == 0
+    for _ in range(2):
+        res = client.post(f"/api/lessons/{lesson}/practice?section=0&take_id={data['take_id']}",
+                          files={"file": ("u.wav", _tone_wav([246.9]), "audio/wav")}, headers=headers)
+        assert res.status_code == 200
+    assert client.post(path, json=[data], headers=headers).status_code == 200
+    rows = client.get("/api/lessons/my-progress", headers=headers).json()["items"]
+    assert len(rows) == 1
+    assert rows[0]["reference"] != "local_offline"

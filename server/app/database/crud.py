@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 
 from sqlalchemy import exc  # noqa: F401 — dùng exc.IntegrityError ở record_artifact_owner
 from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
-from .models import HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess, SystemSetting
+from .models import MusicDispatch, OfflineProgress, HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess, SystemSetting
 
 
 METADATA_FIELDS = [
@@ -297,6 +298,7 @@ def delete_user_everything(db: Session, user_id: str):
     sessions = db.query(PracticeSession).filter(PracticeSession.user_id == user_id).all()
     midi_names = [s.user_midi for s in sessions if getattr(s, "user_midi", "")]
     db.query(Task).filter(Task.user_id == user_id).update({Task.user_id: f"deleted:{user_id}"[:64]})
+    db.query(OfflineProgress).filter_by(user_id=user_id).delete()
     db.query(PracticeSession).filter(PracticeSession.user_id == user_id).delete()
     db.query(ArtifactAccess).filter(ArtifactAccess.user_id == user_id).delete()
     db.query(ArtifactOwner).filter(ArtifactOwner.user_id == user_id).delete()
@@ -602,14 +604,28 @@ def saved_task_ids(db: Session) -> set[str]:
     return {str(r[0]) for r in rows if r and r[0]}
 
 
-def list_generated_tasks(db: Session, user_id: Optional[str], saved_only: bool = False, limit: int = 100):
+def list_generated_tasks(
+    db: Session,
+    user_id: Optional[str],
+    saved_only: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+    task_ids: Optional[list[str]] = None,
+):
     kinds = ("generate", "cover", "sing_original", "sing_new_lyrics")
     query = db.query(Task).filter(Task.kind.in_(kinds))
     if user_id is not None:
         query = query.filter(Task.user_id == user_id)
     if saved_only:
         query = query.filter(Task.saved == 1)
-    return query.order_by(Task.created_at.desc()).limit(max(1, min(int(limit), 500))).all()
+    if task_ids is not None:
+        cleaned = [tid.strip() for tid in task_ids if tid and tid.strip()][:50]
+        if not cleaned:
+            return []
+        query = query.filter(Task.id.in_(cleaned))
+    safe_offset = max(0, int(offset))
+    safe_limit = max(1, min(int(limit), 500))
+    return query.order_by(Task.created_at.desc()).offset(safe_offset).limit(safe_limit).all()
 
 
 def delete_task_row(db: Session, task_id: str) -> bool:
@@ -642,6 +658,10 @@ def fail_stale_running_tasks(db: Session, reason: str = "interrupted by server r
         statuses.extend(["pending", "queued"])
     stale = db.query(Task).filter(Task.status.in_(statuses)).all()
     for task in stale:
+        item = db.get(MusicDispatch, task.id)
+        if item and item.mac_attempts <= 1:
+            task.status = "colab_mac"
+            continue
         task.status = "error"
         task.error = reason
         task.finished_at = _utc_now()
@@ -663,6 +683,10 @@ def prune_old_tasks(db: Session, days: int = 30) -> int:
     return count
 
 
+def practice_take_id(user_id: str, take_id: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"hhm/practice/{user_id}/{take_id}"))
+
+
 def create_practice_session(
     db: Session,
     user_id: Optional[str],
@@ -675,6 +699,7 @@ def create_practice_session(
     reference: str = "original",
     metrics: Optional[dict] = None,
     user_midi: str = "",
+    take_id: str = "",
 ):
     row = PracticeSession(
         user_id=user_id,
@@ -688,7 +713,15 @@ def create_practice_session(
         metrics_json=json.dumps(metrics or {}),
         user_midi=user_midi or "",
     )
-    db.add(row)
+    if take_id and user_id:
+        row.id = practice_take_id(user_id, take_id)
+        previous = db.get(PracticeSession, row.id)
+        if previous is not None:
+            row.created_at = previous.created_at
+        row = db.merge(row)
+        db.query(OfflineProgress).filter_by(user_id=user_id, take_id=take_id).delete()
+    else:
+        db.add(row)
     db.commit()
     db.refresh(row)
     return row
@@ -760,8 +793,10 @@ def list_practice_sessions(db: Session, user_id: str, lesson_id: Optional[str] =
 
 
 def practice_session_to_dict(row: PracticeSession) -> dict:
+    metrics = _safe_json_loads(row.metrics_json)
     return {
         "id": row.id,
+        "take_id": str(metrics.get("take_id") or ""),
         "user_id": row.user_id,
         "lesson_id": row.lesson_id,
         "section": row.section,
@@ -770,7 +805,7 @@ def practice_session_to_dict(row: PracticeSession) -> dict:
         "rhythm_score": row.rhythm_score,
         "stability_score": row.stability_score,
         "reference": row.reference,
-        "metrics": _safe_json_loads(row.metrics_json),
+        "metrics": metrics,
         "created_at": str(row.created_at),
     }
 
@@ -833,6 +868,7 @@ def _safe_json_loads(val: str) -> dict:
 def task_to_dict(task: Task):
     params = _safe_json_loads(task.params_json)
     params.pop("audio_path", None)
+    params.pop("uploaded_src_path", None)
     return {
         "id": task.id,
         "kind": task.kind,

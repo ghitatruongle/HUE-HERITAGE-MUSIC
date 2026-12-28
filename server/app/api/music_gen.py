@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import re
@@ -28,6 +29,16 @@ from .auth import require_user, resolve_bearer_user
 router = APIRouter(tags=["music_gen"])
 
 GENERATED_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(?:mp3|wav)$")
+
+
+def _submit(request, *args, extra, user_id):
+    key = request.headers.get("Idempotency-Key")
+    if key and user_id:
+        try:
+            extra["request_id"] = str(uuid.UUID(key))
+        except ValueError:
+            raise HTTPException(422, "Invalid request ID") from None
+    return generator_service.create_task(*args, extra=extra, user_id=user_id)
 
 
 def _validate_generation(duration: int, strength: float) -> None:
@@ -129,6 +140,7 @@ def issue_play_url(
 def download_generated(
     filename: str,
     request: Request,
+    download: bool = False,
     db: Session = Depends(get_db),
     access: Optional[str] = Depends(require_audio_access),
 ):
@@ -143,10 +155,13 @@ def download_generated(
     if not path.exists():
         raise HTTPException(status_code=404, detail="not found")
     media_type = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
+    headers = {"Cache-Control": "private, max-age=3600, immutable"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Cache-Control": "private, max-age=3600, immutable"},
+        headers=headers,
     )
 
 
@@ -221,6 +236,7 @@ def list_models(user_id: Optional[str] = Depends(require_user)):
 
 @router.post("/music/generate")
 def generate(
+    request: Request,
     prompt: str = "",
     duration: int = 60,
     lora: str = "",
@@ -277,7 +293,8 @@ def generate(
     if not prompt.strip():
         raise HTTPException(status_code=400, detail="empty prompt")
     _validate_generation(duration, strength)
-    return generator_service.create_task(
+    return _submit(
+        request,
         "generate",
         prompt.strip(),
         duration,
@@ -386,7 +403,8 @@ def cover(
         except (TypeError, ValueError):
             eff_bpm = None
     eff_keyscale = (keyscale or "").strip() or (getattr(item, "tonal", "") or "").strip()
-    return generator_service.create_task(
+    return _submit(
+        request,
         "cover",
         prompt,
         duration,
@@ -476,7 +494,10 @@ async def cover_upload(
         try:
             tmp_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path.write_bytes(data)
-            task = generator_service.create_task(
+            if request.headers.get("Idempotency-Key"):
+                extra_payload["source_digest"] = hashlib.sha256(data).hexdigest()
+            task = _submit(
+                request,
                 "cover",
                 prompt,
                 duration,
@@ -486,7 +507,7 @@ async def cover_upload(
                 extra=extra_payload,
                 user_id=user_id,
             )
-            if task.get("status") in ("rejected", "blocked"):
+            if task.pop("replayed", False) or task.get("status") in ("rejected", "blocked"):
                 tmp_path.unlink(missing_ok=True)
             return task
         except Exception:
@@ -570,7 +591,8 @@ def sing_original(
             eff_bpm = None
     eff_keyscale = (keyscale or "").strip() or (getattr(item, "tonal", "") or "").strip()
     prompt = f"original heritage recreation {item.title}: {item.mode_system or item.tonal or item.genre}"
-    return generator_service.create_task(
+    return _submit(
+        request,
         "sing_original",
         prompt,
         duration,
@@ -673,7 +695,8 @@ def sing_new_lyrics(
     if not crud.can_view_item(item, viewer):
         raise HTTPException(status_code=404, detail="heritage item not found")
     prompt = f"sing new lyrics on heritage melody {item.title}: {item.mode_system or item.tonal or item.genre}"
-    return generator_service.create_task(
+    return _submit(
+        request,
         "sing_new_lyrics",
         prompt,
         duration,
@@ -702,17 +725,34 @@ def sing_new_lyrics(
 def list_creations(
     saved_only: bool = False,
     limit: int = 100,
+    offset: int = 0,
+    ids: str = "",
+    compact: bool = False,
     db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(require_user),
 ):
-    rows = crud.list_generated_tasks(db, user_id=user_id, saved_only=saved_only, limit=limit)
+    task_ids = [part.strip() for part in ids.split(",") if part.strip()][:50] if ids.strip() else None
+    rows = crud.list_generated_tasks(
+        db,
+        user_id=user_id,
+        saved_only=saved_only,
+        limit=limit,
+        offset=offset,
+        task_ids=task_ids,
+    )
     out = []
+    compact_keys = ("prompt", "duration", "style", "vocal", "heritage_id", "mac_only")
     for row in rows:
         d = crud.task_to_dict(row)
         result = d.get("result") or {}
         audio_url = result.get("audio_url") or ""
-        if audio_url:
+        if audio_url and row.status == "done":
             audio_url = generator_service._signed_audio_url(audio_url, user_id=row.user_id)
+        elif row.status != "done":
+            audio_url = ""
+        params = d.get("params") or {}
+        if compact and isinstance(params, dict):
+            params = {k: params[k] for k in compact_keys if k in params}
         out.append(
             {
                 "id": row.id,
@@ -722,7 +762,7 @@ def list_creations(
                 "saved_title": getattr(row, "saved_title", "") or "",
                 "audio_url": audio_url,
                 "info": result.get("info", ""),
-                "params": d.get("params") or {},
+                "params": params,
                 "error": d.get("error", ""),
                 "created_at": d.get("created_at"),
                 "finished_at": d.get("finished_at"),
@@ -782,7 +822,7 @@ def delete_creation(
     user_id: Optional[str] = Depends(require_user),
 ):
     row = _require_creation_owner(db, task_id, user_id)
-    if row.status in ("running", "pending", "queued"):
+    if row.status in ("running", "pending", "queued", "colab_wait", "colab_sent", "colab_ready", "colab_gpu", "colab_mac"):
         generator_service.cancel_task(task_id)
     gen_dir = manager.generated_dir()
     for ext in ("mp3", "wav"):
@@ -828,7 +868,7 @@ def cancel_gen_task(
     return task
 
 
-NON_TERMINAL_STATUSES = ("running", "pending", "queued")
+NON_TERMINAL_STATUSES = ("running", "pending", "queued", "colab_wait", "colab_sent", "colab_ready", "colab_gpu", "colab_mac")
 
 _SSE_LOCK = threading.Lock()
 _SSE_ACTIVE: dict = {}

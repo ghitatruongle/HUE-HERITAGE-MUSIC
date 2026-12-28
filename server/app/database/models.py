@@ -77,6 +77,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("ix_tasks_user_created", "user_id", "created_at"),
+        Index("ix_tasks_user_kind_created", "user_id", "kind", "created_at"),
         Index("ix_tasks_status_finished", "status", "finished_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -159,4 +160,78 @@ class SystemSetting(Base):
     __tablename__ = "system_settings"
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(256), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class OfflineProgress(Base):
+    __tablename__ = "offline_progress"
+    __table_args__ = (Index("ix_offline_user_created", "user_id", "created_at"),)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    take_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    lesson_id: Mapped[str] = mapped_column(String(64))
+    section: Mapped[int] = mapped_column(Integer)
+    score: Mapped[float] = mapped_column(Float)
+    pitch_score: Mapped[float] = mapped_column(Float)
+    rhythm_score: Mapped[float] = mapped_column(Float)
+    stability_score: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class MusicDispatch(Base):
+    __tablename__ = "music_dispatch"
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    slot: Mapped[int] = mapped_column(Integer, index=True)
+    packet: Mapped[int] = mapped_column(Integer)
+    position: Mapped[int] = mapped_column(Integer)
+    session_id: Mapped[str] = mapped_column(String(36), default="")
+    attempt: Mapped[str] = mapped_column(String(36), default="")
+    claimed_at: Mapped[int] = mapped_column(Integer, default=0)
+    mac_attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class MusicSession(Base):
+    __tablename__ = "music_sessions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    digest: Mapped[str] = mapped_column(String(64))
+    started: Mapped[int] = mapped_column(Integer, index=True)
+    expires: Mapped[int] = mapped_column(Integer)
+    heartbeat: Mapped[int] = mapped_column(Integer)
+    closed: Mapped[int] = mapped_column(Integer, default=0)
+    state: Mapped[str] = mapped_column(String(16))
+    rate: Mapped[float] = mapped_column(Float)
+    remaining: Mapped[int] = mapped_column(Integer)
+    completed: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AboutEntry(Base):
+    __tablename__ = "about_entries"
+    __table_args__ = (
+        Index("ix_about_entries_topic_sort", "topic", "sort_order", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    topic: Mapped[str] = mapped_column(String(32), index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    tag_vi: Mapped[str] = mapped_column(String(128), default="")
+    tag_en: Mapped[str] = mapped_column(String(128), default="")
+    title_vi: Mapped[str] = mapped_column(String(256))
+    title_en: Mapped[str] = mapped_column(String(256), default="")
+    subtitle_vi: Mapped[str] = mapped_column(String(512), default="")
+    subtitle_en: Mapped[str] = mapped_column(String(512), default="")
+    summary_vi: Mapped[str] = mapped_column(Text, default="")
+    summary_en: Mapped[str] = mapped_column(Text, default="")
+    highlights_json_vi: Mapped[str] = mapped_column(Text, default="[]")
+    highlights_json_en: Mapped[str] = mapped_column(Text, default="[]")
+    match_terms_json: Mapped[str] = mapped_column(Text, default="[]")
+    motif: Mapped[str] = mapped_column(String(32), default="lotus")
+    accent_index: Mapped[int] = mapped_column(Integer, default=0)
+    source_url: Mapped[str] = mapped_column(String(512), default="")
+    source_label_vi: Mapped[str] = mapped_column(String(256), default="")
+    source_label_en: Mapped[str] = mapped_column(String(256), default="")
+    image_filename: Mapped[str] = mapped_column(String(256), default="")
+    image_rev: Mapped[int] = mapped_column(Integer, default=0)
+    content_version: Mapped[int] = mapped_column(Integer, default=1)
+    is_builtin: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    updated_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

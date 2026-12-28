@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
 import '../../api/api_client.dart';
+import '../../services/auth_service.dart';
+import '../../services/server_config.dart';
 
 import '../../models/heritage_item.dart';
 import '../../models/music_task.dart';
@@ -43,6 +46,85 @@ class MusicApi {
     return list;
   }
 
+  Future<List<Map<String, dynamic>>> creations({
+    int limit = 30,
+    int offset = 0,
+    List<String>? ids,
+    bool compact = false,
+    CancelToken? cancelToken,
+  }) async {
+    final query = <String, dynamic>{
+      'limit': limit,
+      if (offset > 0) 'offset': offset,
+      if (ids != null && ids.isNotEmpty) 'ids': ids.join(','),
+      if (compact) 'compact': true,
+    };
+    final response = await dio.get('/api/music/creations', queryParameters: query, cancelToken: cancelToken);
+    final data = response.data;
+    if (data is! List) {
+      throw DioException(requestOptions: response.requestOptions, error: 'Invalid creations list');
+    }
+    return data.map((item) {
+      final row = ApiClient.requireMap(item, response.requestOptions);
+      final id = row['id'];
+      if (id is! String || id.isEmpty || (ids != null && ids.isNotEmpty && !ids.contains(id)) ||
+          row['status'] is! String || (row['status'] as String).isEmpty) {
+        throw DioException(requestOptions: response.requestOptions, error: 'Invalid creation');
+      }
+      return row;
+    }).toList();
+  }
+
+  Future<Response<dynamic>> submitBatch(FormData data) => _submit('/api/music/colab', data: data);
+
+  Future<Response<dynamic>> _submit(String path, {Map<String, dynamic>? queryParameters, Object? data}) async {
+    final random = Random.secure();
+    final key = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final session = AuthService.currentToken;
+    final rev = AuthService.sessionRevision;
+    final tokenOrigin = AuthService.currentTokenOrigin;
+    final origin = ServerConfig.originOf(dio.options.baseUrl);
+    bool sameScope() {
+      if (session != AuthService.currentToken || rev != AuthService.sessionRevision) {
+        return false;
+      }
+      final currentOrigin = ServerConfig.originOf(dio.options.baseUrl);
+      if (origin != currentOrigin) {
+        return false;
+      }
+      if (tokenOrigin != null && tokenOrigin.isNotEmpty && tokenOrigin != currentOrigin) {
+        return false;
+      }
+      return true;
+    }
+    Future<Response<dynamic>> send() => dio.post(path,
+      queryParameters: queryParameters,
+      data: data is FormData ? data.clone() : data,
+      options: ApiClient.dspOptions.copyWith(headers: {'Idempotency-Key': key}),
+    );
+    try {
+      return await send();
+    } on DioException catch (e) {
+      if (session == null || session.isEmpty || e.type == DioExceptionType.cancel ||
+          (e.response != null && (e.response!.statusCode ?? 0) < 500)) {
+        rethrow;
+      }
+      for (final seconds in [1, 3, 8]) {
+        await Future<void>.delayed(Duration(seconds: seconds));
+        if (!sameScope()) rethrow;
+        try {
+          final health = await dio.get('/health');
+          if (health.data is! Map || health.data['music_idempotency'] != true) break;
+        } on DioException {
+          continue;
+        }
+        if (!sameScope()) rethrow;
+        return await send();
+      }
+      rethrow;
+    }
+  }
+
   Future<MusicTask> singOriginal({
     required String heritageId,
     String vocal = 'Nữ',
@@ -57,7 +139,7 @@ class MusicApi {
     String keyscale = '',
     String timesignature = '',
   }) async {
-    final res = await dio.post('/api/music/sing-original', queryParameters: {
+    final res = await _submit('/api/music/sing-original', queryParameters: {
       'heritage_id': heritageId,
       'vocal': vocal,
       'tempo': tempo,
@@ -70,7 +152,7 @@ class MusicApi {
       if (bpm != null && bpm > 0) 'bpm': bpm,
       if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
       if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
-    }, options: ApiClient.dspOptions);
+    });
     final data = res.data;
     if (data is Map) {
       return MusicTask.fromJson(Map<String, dynamic>.from(data));
@@ -94,7 +176,7 @@ class MusicApi {
     String keyscale = '',
     String timesignature = '',
   }) async {
-    final res = await dio.post(
+    final res = await _submit(
       '/api/music/sing-new-lyrics',
       queryParameters: {
         'heritage_id': heritageId,
@@ -112,7 +194,6 @@ class MusicApi {
         if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
       },
       data: {'new_lyrics': newLyrics},
-      options: ApiClient.dspOptions,
     );
     final data = res.data;
     if (data is Map) {
@@ -138,7 +219,7 @@ class MusicApi {
     String keyscale = '',
     String timesignature = '',
   }) async {
-    final res = await dio.post(
+    final res = await _submit(
       '/api/music/cover',
       queryParameters: {
         'heritage_id': heritageId,
@@ -157,7 +238,6 @@ class MusicApi {
         if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
         if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
       },
-      options: ApiClient.dspOptions,
     );
     final data = res.data;
     if (data is Map) {
@@ -213,10 +293,9 @@ class MusicApi {
       if (keyscale.trim().isNotEmpty) 'keyscale': keyscale.trim(),
       if (timesignature.trim().isNotEmpty) 'timesignature': timesignature.trim(),
     });
-    final res = await dio.post(
+    final res = await _submit(
       '/api/music/cover-upload',
       data: form,
-      options: ApiClient.dspOptions,
     );
     final data = res.data;
     if (data is Map) {

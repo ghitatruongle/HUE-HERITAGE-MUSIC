@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import '../core/constants/app_constants.dart';
 import '../services/auth_service.dart';
 import '../services/locale_provider.dart';
+import '../services/server_config.dart';
 
 class ApiError {
   final String message;
@@ -14,19 +15,32 @@ class ApiError {
 class ApiClient {
   final Dio dio;
   final String baseHost;
+  final String baseOrigin;
+  final CancelToken _lifecycleCancel = CancelToken();
+  bool _disposed = false;
 
   static Options get dspOptions => Options(receiveTimeout: AppConstants.dspTimeout, sendTimeout: AppConstants.dspTimeout);
 
   ApiClient({String? baseUrl})
       : baseHost = _hostOf(baseUrl ?? ''),
+        baseOrigin = ServerConfig.originOf(baseUrl ?? ''),
         dio = Dio(BaseOptions(
           baseUrl: baseUrl ?? '',
           connectTimeout: AppConstants.apiTimeout,
           receiveTimeout: AppConstants.apiTimeout,
           sendTimeout: AppConstants.uploadTimeout,
         )) {
-    dio.interceptors.add(_AuthInterceptor(baseHost, dio));
-    dio.interceptors.add(_RetryInterceptor(dio));
+    dio.interceptors.add(_AuthInterceptor(baseOrigin, dio, () => _disposed, () => _lifecycleCancel));
+    dio.interceptors.add(_RetryInterceptor(baseOrigin, dio, () => _disposed));
+  }
+
+  void cancelPending([String reason = 'cancelled']) {
+    if (_disposed) return;
+    _disposed = true;
+    if (!_lifecycleCancel.isCancelled) {
+      _lifecycleCancel.cancel(reason);
+    }
+    dio.close(force: true);
   }
 
   static String _hostOf(String url) {
@@ -62,6 +76,7 @@ class ApiClient {
     'too_short': 'Bản thu quá ngắn — hãy thu trọn câu hát.',
     'align_failed': 'Không đối chiếu được với bản mẫu — hãy thử thu lại.',
     'reference_invalid': 'Bản mẫu không rõ giọng — hãy chọn câu khác hoặc nạp lại bài học.',
+    'about_version_required': 'Vui lòng tải lại trang hoặc cập nhật ứng dụng trước khi chỉnh sửa.',
   };
 
   static const Map<String, String> _friendlyDetails = {
@@ -110,6 +125,18 @@ class ApiClient {
     'invalid youtube url': 'Liên kết YouTube không hợp lệ.',
     'title required': 'Vui lòng nhập tên tác phẩm.',
     'no local audio for item': 'Tác phẩm này chưa có bản thu âm tải lên máy chủ.',
+    'about entry not found': 'Không tìm thấy mục giới thiệu này.',
+    'invalid topic': 'Nhóm mục giới thiệu không hợp lệ.',
+    'invalid motif': 'Biểu tượng minh họa không hợp lệ.',
+    'invalid accent index': 'Màu nhấn không hợp lệ.',
+    'invalid text length': 'Nội dung vượt quá độ dài cho phép.',
+    'invalid list': 'Danh sách mục vượt quá giới hạn cho phép.',
+    'invalid source url': 'Liên kết nguồn phải bắt đầu bằng http:// hoặc https://.',
+    'title_vi required': 'Vui lòng nhập tên (tiếng Việt).',
+    'image too large (max 1MB)': 'Ảnh vượt quá giới hạn 1 MB.',
+    'image dimensions too large': 'Kích thước ảnh quá lớn.',
+    'image must be png, jpeg, or webp': 'Chỉ hỗ trợ ảnh định dạng PNG, JPEG hoặc WebP.',
+    'staff only': 'Chỉ quản trị trưởng và cộng tác viên mới có quyền thực hiện.',
   };
 
   static const Map<String, String> _friendlyCodeDetailsEn = {
@@ -118,6 +145,7 @@ class ApiClient {
     'too_short': 'Recording is too short — capture the full phrase.',
     'align_failed': 'Could not align with the reference — please record again.',
     'reference_invalid': 'Reference clip lacks clear vocals — try another phrase or reload.',
+    'about_version_required': 'Please reload the page or update the app before editing.',
   };
 
   static const Map<String, String> _friendlyDetailsEn = {
@@ -166,6 +194,18 @@ class ApiClient {
     'invalid youtube url': 'Invalid YouTube URL.',
     'title required': 'Please enter a title.',
     'no local audio for item': 'This item has no audio uploaded to the server.',
+    'about entry not found': 'About entry not found.',
+    'invalid topic': 'Invalid about topic.',
+    'invalid motif': 'Invalid illustration motif.',
+    'invalid accent index': 'Invalid accent color.',
+    'invalid text length': 'Text exceeds the allowed length.',
+    'invalid list': 'List exceeds the allowed limit.',
+    'invalid source url': 'Reference URL must start with http:// or https://.',
+    'title_vi required': 'Please enter a Vietnamese title.',
+    'image too large (max 1MB)': 'Image exceeds the 1 MB limit.',
+    'image dimensions too large': 'Image dimensions are too large.',
+    'image must be png, jpeg, or webp': 'Only PNG, JPEG, or WebP images are supported.',
+    'staff only': 'Only the chief admin and contributors can perform this action.',
   };
 
   static String describe(Object error, {String? languageCode}) {
@@ -250,13 +290,22 @@ class ApiClient {
 }
 
 class _RetryInterceptor extends Interceptor {
+  final String _baseOrigin;
   final Dio _dio;
+  final bool Function() _isDisposed;
   static const int _maxAttempts = 3;
 
-  _RetryInterceptor(this._dio);
+  _RetryInterceptor(this._baseOrigin, this._dio, this._isDisposed);
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (_isDisposed() || err.type == DioExceptionType.cancel) {
+      return handler.next(err);
+    }
+    final reqOrigin = ServerConfig.originOf(err.requestOptions.uri.toString());
+    if (_baseOrigin.isNotEmpty && reqOrigin.isNotEmpty && reqOrigin != _baseOrigin) {
+      return handler.next(err);
+    }
     final method = err.requestOptions.method.toUpperCase();
     final idempotent = method == 'GET' || method == 'HEAD';
     final retryable = idempotent &&
@@ -269,6 +318,9 @@ class _RetryInterceptor extends Interceptor {
       err.requestOptions.extra['__retry'] = attempt + 1;
       err.requestOptions.headers.remove('Authorization');
       await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+      if (_isDisposed()) {
+        return handler.next(DioException.requestCancelled(requestOptions: err.requestOptions, reason: 'server_changed'));
+      }
       try {
         final response = await _dio.fetch(err.requestOptions);
         return handler.resolve(response);
@@ -284,18 +336,27 @@ class _RetryInterceptor extends Interceptor {
 }
 
 class _AuthInterceptor extends Interceptor {
-  final String _baseHost;
+  final String _baseOrigin;
   final Dio _dio;
+  final bool Function() _isDisposed;
+  final CancelToken Function() _lifecycleCancel;
   bool _healing = false;
 
-  _AuthInterceptor(this._baseHost, this._dio);
+  _AuthInterceptor(this._baseOrigin, this._dio, this._isDisposed, this._lifecycleCancel);
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (_isDisposed()) {
+      return handler.reject(DioException.requestCancelled(requestOptions: options, reason: 'server_changed'));
+    }
+    options.cancelToken ??= _lifecycleCancel();
     final token = AuthService.currentToken;
     if (token != null && token.isNotEmpty && !options.headers.containsKey('Authorization')) {
-      final host = options.uri.host;
-      if (_baseHost.isEmpty || host.isEmpty || host == _baseHost) {
+      final reqOrigin = ServerConfig.originOf(options.uri.toString());
+      final tokenOrigin = AuthService.currentTokenOrigin;
+      final baseMatches = _baseOrigin.isEmpty || (reqOrigin.isNotEmpty && reqOrigin == _baseOrigin);
+      final tokenMatches = tokenOrigin == null || tokenOrigin.isEmpty || (reqOrigin.isNotEmpty && reqOrigin == tokenOrigin);
+      if (baseMatches && tokenMatches) {
         options.headers['Authorization'] = 'Bearer $token';
       }
     }
@@ -304,11 +365,16 @@ class _AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    if (_isDisposed()) {
+      return handler.next(err);
+    }
     final path = err.requestOptions.uri.path;
     final isAuthAttempt = path.contains('/auth/');
     if (err.response?.statusCode == 401 && !isAuthAttempt) {
-      final host = err.requestOptions.uri.host;
-      if (_baseHost.isNotEmpty && host == _baseHost) {
+      final reqOrigin = ServerConfig.originOf(err.requestOptions.uri.toString());
+      final tokenOrigin = AuthService.currentTokenOrigin;
+      final tokenMatches = tokenOrigin == null || tokenOrigin.isEmpty || reqOrigin == tokenOrigin;
+      if (_baseOrigin.isNotEmpty && reqOrigin == _baseOrigin && tokenMatches) {
         _healThenClear(err.requestOptions);
       }
     }

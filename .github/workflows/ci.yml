@@ -35,11 +35,20 @@ jobs:
           flutter-version: 3.44.8
       - run: flutter pub get
       - run: flutter analyze
+      - name: Offline shell update and recovery
+        run: node --test tool/practice_worker_test.mjs
       - run: flutter test
+      - name: Chrome practice and offline storage
+        run: flutter test --platform chrome test/colab_batch_test.dart test/t8_practice_toolbar_test.dart test/v009_offline_test.dart test/v009_wave_test.dart --plain-name 'Web ' -r expanded
+      - name: Chrome About and remote history
+        run: flutter test --platform chrome -r expanded test/about_editor_test.dart test/colab_batch_test.dart test/remote_music_history_test.dart test/v009_offline_test.dart
       - run: flutter build web --release
       - name: Zip web bundle
         working-directory: app/build
-        run: zip -qr "$GITHUB_WORKSPACE/hue-heritage-music-web.zip" web
+        run: |
+          build_id=$(sha256sum web/{index.html,flutter_bootstrap.js,main.dart.js,practice_worker.js,version.json} | sha256sum | cut -c1-16)
+          sed -i "s/__HHM_BUILD_ID__/$build_id/g" web/practice_worker.js
+          zip -qr "$GITHUB_WORKSPACE/hue-heritage-music-web.zip" web
       - uses: actions/upload-artifact@v4
         with:
           name: web-zip

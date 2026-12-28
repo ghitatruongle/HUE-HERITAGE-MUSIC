@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import hashlib
 import logging
 import os
 import shutil
@@ -10,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from .config import settings, INSECURE_SECRET_KEYS, MIN_SECRET_KEY_LENGTH
@@ -47,6 +48,7 @@ LARGE_BODY_PATHS = (
     "/api/music/transcribe",
     "/api/music/evaluate",
     "/api/music/cover-upload",
+    "/api/music/colab",
 )
 NO_GZIP_MEDIA_PREFIXES = (
     "/api/music/restored/",
@@ -112,7 +114,13 @@ class NoGzipAudioMiddleware:
         if scope["type"] == "http":
             path = scope.get("path", "")
             low = path.lower()
-            if low.endswith(AUDIO_SUFFIXES) or low.endswith("/audio") or low.endswith("/local-source") or low.startswith(NO_GZIP_MEDIA_PREFIXES):
+            if (
+                low.endswith(AUDIO_SUFFIXES)
+                or low.endswith("/audio")
+                or low.endswith("/local-source")
+                or (low.startswith("/api/about/") and low.endswith("/image"))
+                or low.startswith(NO_GZIP_MEDIA_PREFIXES)
+            ):
                 headers = MutableHeaders(scope=scope)
                 if "accept-encoding" in headers:
                     headers["accept-encoding"] = "identity"
@@ -200,6 +208,8 @@ class BodyLimitMiddleware:
             return max(1, int(settings.heritage_upload_max_bytes)) + 2 * 1024 * 1024
         if path in ("/api/music/compare", "/api/music/compare-items"):
             return 2 * max(1, int(settings.large_body_limit)) + 2 * 1024 * 1024
+        if path in ("/api/music/colab/result", "/api/music/colab/worker/result"):
+            return 22 * 1024 * 1024
         if path == "/api/auth/me/avatar":
             from .api.auth import AVATAR_MAX_BYTES
 
@@ -447,6 +457,9 @@ def create_app() -> FastAPI:
 
         limiter = anyio.to_thread.current_default_thread_limiter()
         limiter.total_tokens = max(1, int(settings.thread_limiter_tokens))
+        from .services import music_dispatch
+
+        threading.Thread(target=music_dispatch.run, args=(stop_event,), daemon=True, name="music-dispatch").start()
         threading.Thread(target=_warmup_lessons, daemon=True).start()
         if settings.basic_pitch_warmup:
             threading.Thread(target=_warmup_basic_pitch, daemon=True, name="hue-bp-warmup").start()
@@ -459,7 +472,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.8",
+        version="0.0.9",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -511,8 +524,10 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.8",
-            "stage": "0.0.8",
+            "version": "0.0.9",
+            "stage": "0.0.9",
+            "music_idempotency": True,
+            "about_editable": True,
         }
         if os.environ.get("HUE_HEALTH_EXTENDED") == "1":
             import asyncio
@@ -556,10 +571,59 @@ def create_app() -> FastAPI:
 
     web_dir = Path(settings.web_dir)
     if web_dir.exists() and (web_dir / "index.html").exists():
+        worker_fingerprint_cache = {"sig": None, "hash": "0"}
+        worker_lock = threading.Lock()
+        fingerprint_files = (
+            "index.html",
+            "flutter_bootstrap.js",
+            "practice_worker.js",
+            "version.json",
+            "main.dart.js",
+            "assets/AssetManifest.bin.json",
+            "assets/FontManifest.json",
+        )
+
+        def _web_build_hash() -> str:
+            sig = []
+            for rel in fingerprint_files:
+                p = web_dir / rel
+                if p.is_file():
+                    st = p.stat()
+                    sig.append((rel, st.st_mtime_ns, st.st_size))
+            sig_key = tuple(sig)
+            with worker_lock:
+                if worker_fingerprint_cache["sig"] == sig_key:
+                    return worker_fingerprint_cache["hash"]
+                digest = hashlib.sha256()
+                for rel, _, _ in sig:
+                    digest.update(rel.encode("utf-8"))
+                    digest.update((web_dir / rel).read_bytes())
+                val = digest.hexdigest()[:16]
+                worker_fingerprint_cache["sig"] = sig_key
+                worker_fingerprint_cache["hash"] = val
+                return val
+
         for sub in ("assets", "canvaskit", "icons"):
             sub_dir = web_dir / sub
             if sub_dir.exists():
                 application.mount(f"/{sub}", StaticFiles(directory=str(sub_dir)), name=f"web_{sub}")
+
+        @application.api_route("/practice_worker.js", methods=["GET", "HEAD"])
+        def serve_practice_worker():
+            worker_path = web_dir / "practice_worker.js"
+            if not worker_path.is_file():
+                raise HTTPException(status_code=404, detail="Not Found")
+            source = worker_path.read_text(encoding="utf-8")
+            rendered = source.replace("__HHM_BUILD_ID__", _web_build_hash())
+            return Response(
+                content=rendered,
+                media_type="application/javascript",
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
 
         @application.api_route("/", methods=["GET", "HEAD"])
         def serve_root():

@@ -44,12 +44,13 @@ class LessonApi {
     Uint8List bytes, {
     double speed = 1.0,
     String mode = 'standard',
+    String takeId = '',
     void Function(int, int)? onProgress,
   }) async {
     final form = FormData.fromMap({
       'file': MultipartFile.fromBytes(bytes, filename: 'practice.wav'),
     });
-    final params = <String, dynamic>{'section': section};
+    final params = <String, dynamic>{'section': section, if(takeId.isNotEmpty) 'take_id':takeId};
     if ((speed - 1.0).abs() > 0.01) {
       params['speed'] = speed;
     }
@@ -185,6 +186,13 @@ class LessonApi {
       throw DioException(requestOptions: res.requestOptions, error: 'Empty section audio');
     }
     return Uint8List.fromList(raw);
+  }
+
+  Future<Set<String>> sendOfflineScores(List<ProgressEntry> items) async {
+    final res = await dio.post('/api/lessons/offline-progress',data:[for(final e in items) e.toJson()]);
+    final body = res.data;
+    if(body is! Map || body['accepted'] is! List) return {};
+    return (body['accepted'] as List).whereType<String>().toSet();
   }
 
   Future<ProgressPage> myProgress({String lessonId = '', int limit = 100}) async {

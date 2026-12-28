@@ -44,6 +44,7 @@ class _PendingCreationMeta {
 
 class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
   final LocalAiController _controller;
+  OfflineLessonStore sourceStore = OfflineLessonStore();
   HeritageItem? Function(String heritageId)? _tuneResolver;
   String? Function()? _srcAudioResolver;
   Future<Uint8List?> Function(String heritageId)? _remoteSourceFetcher;
@@ -183,7 +184,8 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       return dir;
     }
     final support = await getApplicationSupportDirectory();
-    final dir = Directory('${support.path}/local_ai_outputs');
+    final name = _creationsStore?.directoryName ?? 'local_ai_outputs';
+    final dir = Directory('${support.path}/$name');
     if (!dir.existsSync()) {
       dir.createSync(recursive: true);
     }
@@ -220,6 +222,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       throw StateError('local_busy');
     }
     _startingTask = true;
+    final owner = _creationsStore?.directoryName;
     try {
     final paths = await _controller.resolveActiveBundlePaths();
     if (paths == null) {
@@ -250,12 +253,13 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
     }
     if (srcPath.isEmpty && heritageId.trim().isNotEmpty) {
       final trimmedId = heritageId.trim();
-      var cachedAudio = await OfflineLessonStore().loadFullAudio(trimmedId);
+      final store = sourceStore;
+      var cachedAudio = await store.loadFullAudio(trimmedId);
       if ((cachedAudio == null || cachedAudio.isEmpty) && _remoteSourceFetcher != null) {
         try {
           final fetched = await _remoteSourceFetcher!(trimmedId);
           if (fetched != null && fetched.isNotEmpty) {
-            await OfflineLessonStore().saveFullAudio(trimmedId, fetched);
+            await store.saveFullAudio(trimmedId, fetched);
             cachedAudio = fetched;
           }
         } catch (_) {}
@@ -369,6 +373,7 @@ class LocalOnDeviceMusicBackend implements MusicGenerationBackend {
       seed: seed > 0 ? seed : 0,
     );
     final outDir = await _resolveOutputDir();
+    if (_creationsStore?.directoryName != owner) throw StateError('session_changed');
     final outWavPath = '${outDir.path}/$id.wav';
 
     _ensureNativeListener();

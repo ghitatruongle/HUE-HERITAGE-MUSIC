@@ -1,8 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:path_drawing/path_drawing.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/localization/about_content.dart';
 import '../../core/theme/app_theme.dart';
+import '../../services/server_config.dart';
 
 final _drawings = <GuideMotif, Path>{
   GuideMotif.gate: parseSvgPathData(
@@ -30,11 +34,88 @@ final _drawings = <GuideMotif, Path>{
 };
 
 class GuideArt extends StatelessWidget {
-  const GuideArt(this.card, {super.key, this.height = 104, this.numbered = true});
+  const GuideArt(
+    this.card, {
+    super.key,
+    this.height = 104,
+    this.numbered = true,
+    this.previewBytes,
+    this.hideRemoteImage = false,
+  });
 
   final AboutCardData card;
   final double height;
   final bool numbered;
+  final Uint8List? previewBytes;
+  final bool hideRemoteImage;
+
+  String? _resolveImageUrl(BuildContext context) {
+    if (hideRemoteImage || !card.hasImage) return null;
+    final raw = card.imageUrl.trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    ServerConfig? server;
+    try {
+      server = Provider.of<ServerConfig>(context, listen: false);
+    } on ProviderNotFoundException {
+      server = null;
+    }
+    if (server == null || !server.hasServer) return null;
+    return raw.startsWith('/') ? '${server.baseUrl}$raw' : '${server.baseUrl}/$raw';
+  }
+
+  Widget _badge(Color ink, bool onPhoto) {
+    final text = Text(
+      card.indexLabel,
+      style: TextStyle(
+        fontFamily: AppTheme.displayFontFamily,
+        fontStyle: FontStyle.italic,
+        fontSize: AppFontSize.md,
+        color: onPhoto ? Colors.white : ink,
+      ),
+    );
+    if (!onPhoto) return text;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(AppRadius.xs),
+      ),
+      child: text,
+    );
+  }
+
+  Widget _vector(Color ink) {
+    return CustomPaint(
+      painter: _GuidePainter(card.motif, ink),
+      child: numbered
+          ? Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: _badge(ink, false),
+              ),
+            )
+          : null,
+    );
+  }
+
+  Widget _photoWrap(Widget image, Color ink) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        image,
+        if (numbered)
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: _badge(ink, true),
+            ),
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +125,31 @@ class GuideArt extends StatelessWidget {
       2 || 4 => AppTheme.emeraldReadable(context),
       _ => theme.colorScheme.primary,
     };
+    final resolvedUrl = previewBytes == null ? _resolveImageUrl(context) : null;
+    final Widget content;
+    if (previewBytes != null && previewBytes!.isNotEmpty) {
+      content = _photoWrap(
+        Image.memory(
+          previewBytes!,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => _vector(ink),
+        ),
+        ink,
+      );
+    } else if (resolvedUrl != null) {
+      content = _photoWrap(
+        Image.network(
+          resolvedUrl,
+          fit: BoxFit.cover,
+          webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+          errorBuilder: (_, __, ___) => _vector(ink),
+        ),
+        ink,
+      );
+    } else {
+      content = _vector(ink);
+    }
     return ExcludeSemantics(
       child: Container(
         width: double.infinity,
@@ -53,24 +159,7 @@ class GuideArt extends StatelessWidget {
           color: Color.alphaBlend(ink.withValues(alpha: 0.1), theme.colorScheme.surface),
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
-        child: CustomPaint(
-          painter: _GuidePainter(card.motif, ink),
-          child: numbered
-              ? Padding(
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    child: Text(card.indexLabel,
-                        style: TextStyle(
-                          fontFamily: AppTheme.displayFontFamily,
-                          fontStyle: FontStyle.italic,
-                          fontSize: AppFontSize.md,
-                          color: ink,
-                        )),
-                  ),
-                )
-              : null,
-        ),
+        child: content,
       ),
     );
   }

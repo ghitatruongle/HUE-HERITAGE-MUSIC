@@ -179,8 +179,13 @@ Future<ServerConfig> _serverWithNavMocks({bool Function()? shouldFailLessons}) a
       );
     }
     if (opt.path.contains('/api/auth/me')) {
+      final authHeader = opt.headers['Authorization']?.toString() ?? '';
+      final isAdm = authHeader.contains('adm') || authHeader.contains('ghitatruongle');
+      final isWrk = authHeader.contains('worker') || authHeader.contains('wrk');
+      final role = isAdm ? 'admin' : (isWrk ? 'worker' : 'user');
+      final name = isAdm ? 'ghitatruongle' : (isWrk ? 'worker1' : 'u');
       return ResponseBody.fromString(
-        jsonEncode({'username': 'u', 'email': 'u@example.com', 'role': 'user'}),
+        jsonEncode({'username': name, 'email': '$name@example.com', 'role': role}),
         200,
         headers: _jsonHeaders,
       );

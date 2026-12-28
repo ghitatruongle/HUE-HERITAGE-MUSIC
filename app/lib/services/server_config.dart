@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
 import '../api/api_client.dart';
+import 'auth_service.dart';
 
 class ServerConfig extends ChangeNotifier {
   static const String _configAsset = 'GHITA_API.json';
@@ -21,30 +22,90 @@ class ServerConfig extends ChangeNotifier {
   ApiClient get api => _api;
   bool get hasServer => _baseUrl.isNotEmpty;
 
+  static String originOf(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || RegExp(r'\s').hasMatch(trimmed)) {
+      return '';
+    }
+    var candidate = trimmed;
+    final hasHttpScheme = RegExp(r'^https?://', caseSensitive: false).hasMatch(candidate);
+    if (!hasHttpScheme) {
+      if (RegExp(r'^[A-Za-z][A-Za-z0-9+.\-]*:').hasMatch(candidate)) {
+        return '';
+      }
+      candidate = 'http://$candidate';
+    }
+    final parsed = Uri.tryParse(candidate);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      return '';
+    }
+    final host = parsed.host.toLowerCase();
+    if (!RegExp(r'^[a-z0-9.\-:\[\]]+$').hasMatch(host)) {
+      return '';
+    }
+    final scheme = parsed.scheme.toLowerCase();
+    final port = parsed.hasPort ? parsed.port : (scheme == 'https' ? 443 : 80);
+    if (port <= 0 || port > 65535) {
+      return '';
+    }
+    return '$scheme://$host:$port';
+  }
+
   static String normalize(String raw) {
     var cleaned = raw.trim();
     while (cleaned.endsWith('/')) {
       cleaned = cleaned.substring(0, cleaned.length - 1);
     }
-    if (cleaned.isEmpty) {
+    if (cleaned.isEmpty || RegExp(r'\s').hasMatch(cleaned)) {
       return '';
     }
-    if (RegExp(r'^[A-Za-z][A-Za-z0-9+.\-]*:').hasMatch(cleaned) &&
-        !cleaned.startsWith('http://') &&
-        !cleaned.startsWith('https://')) {
+    final hasHttpScheme = RegExp(r'^https?://', caseSensitive: false).hasMatch(cleaned);
+    if (RegExp(r'^[A-Za-z][A-Za-z0-9+.\-]*:').hasMatch(cleaned) && !hasHttpScheme) {
       return '';
     }
-    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) {
+    if (!hasHttpScheme) {
       cleaned = 'http://$cleaned';
     }
     while (cleaned.endsWith('/api')) {
       cleaned = cleaned.substring(0, cleaned.length - 4);
     }
     final parsed = Uri.tryParse(cleaned);
-    if (parsed == null || (parsed.scheme != 'http' && parsed.scheme != 'https') || parsed.host.isEmpty) {
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
       return '';
     }
-    return cleaned;
+    final host = parsed.host.toLowerCase();
+    if (!RegExp(r'^[a-z0-9.\-:\[\]]+$').hasMatch(host) ||
+        host.startsWith('.') ||
+        host.endsWith('.') ||
+        host.contains('..')) {
+      return '';
+    }
+    if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) {
+      return '';
+    }
+    return parsed.replace(scheme: parsed.scheme.toLowerCase(), host: host).toString();
+  }
+
+  Future<void> _detachSessionIfOriginChanged(String nextUrl) async {
+    final prevOrigin = originOf(_baseUrl);
+    final nextOrigin = originOf(nextUrl);
+    if (prevOrigin == nextOrigin) {
+      return;
+    }
+    _api.cancelPending('server_changed');
+    final auth = AuthService.instance;
+    if (auth != null && auth.isLoggedIn) {
+      final tokenOrigin = auth.tokenOrigin ?? '';
+      final mismatch = prevOrigin.isNotEmpty ||
+          (tokenOrigin.isNotEmpty && tokenOrigin != nextOrigin);
+      if (mismatch) {
+        await auth.clearToken();
+      }
+    }
   }
 
   Future<void> clearServerUrl() async {
@@ -52,21 +113,25 @@ class ServerConfig extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('hue_server_url');
     } catch (_) {}
-    _baseUrl = kIsWeb ? normalize(Uri.base.origin) : '';
+    final nextUrl = kIsWeb ? normalize(Uri.base.origin) : '';
+    await _detachSessionIfOriginChanged(nextUrl);
+    _baseUrl = nextUrl;
     _api = ApiClient(baseUrl: _baseUrl);
     notifyListeners();
   }
 
-  Future<void> saveServerUrl(String rawUrl) async {
+  Future<bool> saveServerUrl(String rawUrl) async {
     final normalized = normalize(rawUrl);
     if (normalized.isEmpty) {
-      return;
+      return false;
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('hue_server_url', normalized);
+    await _detachSessionIfOriginChanged(normalized);
     _baseUrl = normalized;
     _api = ApiClient(baseUrl: _baseUrl);
     notifyListeners();
+    return true;
   }
 
   Future<void> load() async {

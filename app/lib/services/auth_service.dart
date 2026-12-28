@@ -10,9 +10,11 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/localization/app_strings.dart';
 import 'locale_provider.dart';
+import 'server_config.dart';
 
 class AuthService extends ChangeNotifier {
   static const String _tokenKey = 'hue_auth_token';
+  static const String _originKey = 'hue_auth_origin';
   static const String _userKey = 'hue_auth_user';
   static const String _emailKey = 'hue_auth_email';
   static const String _roleKey = 'hue_auth_role';
@@ -27,6 +29,7 @@ class AuthService extends ChangeNotifier {
 
   static AuthService? _instance;
   static String? _activeToken;
+  static String? _activeTokenOrigin;
   static int _sessionRevision = 0;
   static int get sessionRevision => _sessionRevision;
   static set _currentToken(String? value) {
@@ -35,6 +38,7 @@ class AuthService extends ChangeNotifier {
   }
 
   String? _token;
+  String? _tokenOrigin;
   String? _username;
   String? _email;
   String _role = 'user';
@@ -51,12 +55,15 @@ class AuthService extends ChangeNotifier {
   AuthService() {
     _instance = this;
     _currentToken = _token;
+    _activeTokenOrigin = _tokenOrigin;
   }
 
   static String? get currentToken => _activeToken;
+  static String? get currentTokenOrigin => _activeTokenOrigin;
   static AuthService? get instance => _instance;
 
   String? get token => _token;
+  String? get tokenOrigin => _tokenOrigin;
   String? get username => _username;
   String? get email => _email;
   String get role => _role;
@@ -96,12 +103,14 @@ class AuthService extends ChangeNotifier {
   Future<void> load() async {
     final seq = _stateSeq;
     String? token;
+    String? origin;
     String? username;
     String? email;
     String role = 'user';
     String mcp = '0';
     try {
       token = await _storage.read(key: _tokenKey);
+      origin = await _storage.read(key: _originKey);
       username = await _storage.read(key: _userKey);
       email = await _storage.read(key: _emailKey);
       role = await _storage.read(key: _roleKey) ?? 'user';
@@ -114,6 +123,7 @@ class AuthService extends ChangeNotifier {
       }
     } catch (_) {
       token = null;
+      origin = null;
       username = null;
       email = null;
       role = 'user';
@@ -125,6 +135,7 @@ class AuthService extends ChangeNotifier {
       return;
     }
     _token = token;
+    _tokenOrigin = (origin != null && origin.trim().isNotEmpty) ? ServerConfig.originOf(origin) : '';
     _username = username;
     _email = email;
     _role = role;
@@ -136,6 +147,7 @@ class AuthService extends ChangeNotifier {
     _isGuest = false;
     _loaded = true;
     _currentToken = _token;
+    _activeTokenOrigin = _tokenOrigin;
     notifyListeners();
   }
 
@@ -155,6 +167,14 @@ class AuthService extends ChangeNotifier {
     if (token == null || token.isEmpty || _isGuest || serverUrl.isEmpty) {
       return;
     }
+    final targetOrigin = ServerConfig.originOf(serverUrl);
+    if (_tokenOrigin != null &&
+        _tokenOrigin!.isNotEmpty &&
+        targetOrigin.isNotEmpty &&
+        _tokenOrigin != targetOrigin) {
+      await clearToken();
+      return;
+    }
     final seq = _stateSeq;
     try {
       final client = dio ?? _ensureValidateDio();
@@ -162,6 +182,7 @@ class AuthService extends ChangeNotifier {
         '$serverUrl/api/auth/me',
         options: Options(
           headers: {'Authorization': 'Bearer $token'},
+          extra: const {'__retry': 99},
           validateStatus: (code) => code != null && code < 500,
         ),
       );
@@ -184,7 +205,9 @@ class AuthService extends ChangeNotifier {
         if (fresh.isNotEmpty) {
           _token = fresh;
         }
+        _tokenOrigin = targetOrigin;
         _currentToken = _token;
+        _activeTokenOrigin = _tokenOrigin;
         notifyListeners();
         try {
           if (seq != _stateSeq) {
@@ -196,6 +219,7 @@ class AuthService extends ChangeNotifier {
           if (seq != _stateSeq) {
             return;
           }
+          await _storage.write(key: _originKey, value: _tokenOrigin ?? '');
           await _storage.write(key: _userKey, value: _username ?? '');
           await _storage.write(key: _emailKey, value: _email ?? '');
           await _storage.write(key: _roleKey, value: _role);
@@ -244,6 +268,7 @@ class AuthService extends ChangeNotifier {
       return;
     }
     _token = token;
+    _tokenOrigin = '';
     _username = username;
     _email = email;
     _role = role ?? 'user';
@@ -251,6 +276,7 @@ class AuthService extends ChangeNotifier {
     _isGuest = false;
     _loaded = true;
     _currentToken = _token;
+    _activeTokenOrigin = _tokenOrigin;
     notifyListeners();
   }
 
@@ -267,6 +293,7 @@ class AuthService extends ChangeNotifier {
     _stateSeq++;
     _sessionRevision++;
     _token = null;
+    _tokenOrigin = null;
     final lang = languageCode ?? LocaleProvider.currentLanguageCode;
     _username = displayName ?? AppStrings(lang).authGuestUsername;
     _email = null;
@@ -278,6 +305,7 @@ class AuthService extends ChangeNotifier {
     _storageUsedBytes = null;
     _storageQuotaBytes = null;
     _currentToken = null;
+    _activeTokenOrigin = null;
     notifyListeners();
     unawaited(_wipePersistedAuth());
   }
@@ -285,6 +313,7 @@ class AuthService extends ChangeNotifier {
   Future<void> _wipePersistedAuth() async {
     try {
       await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _originKey);
       await _storage.delete(key: _userKey);
       await _storage.delete(key: _emailKey);
       await _storage.delete(key: _roleKey);
@@ -300,9 +329,15 @@ class AuthService extends ChangeNotifier {
     String role = 'user',
     bool mustChangePassword = false,
     String avatar = '',
+    String? serverUrl,
   }) async {
     _stateSeq++;
+    final nextOrigin = (serverUrl != null && serverUrl.trim().isNotEmpty)
+        ? ServerConfig.originOf(serverUrl)
+        : '';
+    final identityChanged = _token != token || _username != username || _tokenOrigin != nextOrigin || _isGuest;
     _token = token;
+    _tokenOrigin = nextOrigin;
     _username = username;
     _email = email ?? '';
     _role = (role == 'admin' || role == 'worker') ? role : 'user';
@@ -312,9 +347,15 @@ class AuthService extends ChangeNotifier {
     _storageUsedBytes = null;
     _storageQuotaBytes = null;
     _sessionExpiredNotice = false;
+    final prevActive = _activeToken;
     _currentToken = token;
+    if (identityChanged && prevActive == token) {
+      _sessionRevision++;
+    }
+    _activeTokenOrigin = _tokenOrigin;
     try {
       await _storage.write(key: _tokenKey, value: token);
+      await _storage.write(key: _originKey, value: _tokenOrigin ?? '');
       await _storage.write(key: _userKey, value: username);
       await _storage.write(key: _emailKey, value: email ?? '');
       await _storage.write(key: _roleKey, value: _role);
@@ -334,7 +375,10 @@ class AuthService extends ChangeNotifier {
 
   Future<void> clearToken({bool expired = false}) async {
     _stateSeq++;
+    final wasGuest = _isGuest;
+    final prevActive = _activeToken;
     _token = null;
+    _tokenOrigin = null;
     _username = null;
     _email = null;
     _role = 'user';
@@ -345,8 +389,13 @@ class AuthService extends ChangeNotifier {
     _storageUsedBytes = null;
     _storageQuotaBytes = null;
     _currentToken = null;
+    if (wasGuest && prevActive == null) {
+      _sessionRevision++;
+    }
+    _activeTokenOrigin = null;
     try {
       await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _originKey);
       await _storage.delete(key: _userKey);
       await _storage.delete(key: _emailKey);
       await _storage.delete(key: _roleKey);

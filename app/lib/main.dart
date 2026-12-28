@@ -12,11 +12,14 @@ import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/home/home_screen.dart';
+import 'services/about_content_provider.dart';
 import 'services/audio_focus_coordinator.dart';
 import 'services/auth_service.dart';
 import 'services/crash_log.dart';
+import 'services/connectivity_guard.dart';
 import 'services/feature_flags_provider.dart';
 import 'services/history_service.dart';
+import 'services/legacy_import.dart';
 import 'services/linux_audio_init.dart';
 import 'services/local_ai/local_ai_controller.dart';
 import 'services/local_ai/local_ai_native_channel.dart';
@@ -46,18 +49,38 @@ Future<void> main() async {
   final locale = LocaleProvider();
   final auth = AuthService();
   final featureFlags = FeatureFlagsProvider();
+  final aboutContent = AboutContentProvider();
   final localAi = LocalAiController();
   final localCreations = LocalCreationsStore();
   await Future.wait([
     config.load(),
     theme.load(),
-    history.load(),
     locale.load(),
     auth.load(),
     localAi.load(),
-    localCreations.load(),
     VideoResume.load(),
   ]);
+  if (auth.isLoggedIn &&
+      config.hasServer &&
+      auth.tokenOrigin != null &&
+      auth.tokenOrigin!.isNotEmpty &&
+      auth.tokenOrigin != ServerConfig.originOf(config.baseUrl)) {
+    await auth.clearToken();
+  }
+  final oldSession = auth.isLoggedIn && (auth.tokenOrigin ?? '').isEmpty;
+  await LegacyImport.captureUpgradeSession(config.baseUrl, oldSession ? auth.username : null);
+  Future<void> selectHistory() async {
+    final user = auth.isLoggedIn ? auth.username : null;
+    final origin = ServerConfig.originOf(config.baseUrl);
+    final verified = user != null && origin.isNotEmpty && auth.tokenOrigin == origin;
+    await Future.wait([
+      history.selectAccount(config.baseUrl, user, verified: verified),
+      localCreations.selectAccount(config.baseUrl, user, verified: verified),
+    ]);
+  }
+  await selectHistory();
+  config.addListener(selectHistory);
+  auth.addListener(selectHistory);
   final localBackend = LocalOnDeviceMusicBackend(
     localAi,
     creationsStore: localCreations,
@@ -75,12 +98,14 @@ Future<void> main() async {
     locale: locale,
     auth: auth,
     featureFlags: featureFlags,
+    aboutContent: aboutContent,
     localAi: localAi,
     localCreations: localCreations,
     localBackend: localBackend,
   ));
   if (config.hasServer) {
     unawaited(featureFlags.refresh(config.api.dio, serverUrl: config.baseUrl));
+    unawaited(aboutContent.refresh(config.api.dio, serverUrl: config.baseUrl, silent: true));
   }
   if (auth.isLoggedIn && config.hasServer) {
     unawaited(CrashLog.flushToServer(config.api.dio, AppConstants.appVersion, defaultTargetPlatform.name));
@@ -95,6 +120,7 @@ class HueHeritageApp extends StatelessWidget {
   final LocaleProvider locale;
   final AuthService auth;
   final FeatureFlagsProvider? featureFlags;
+  final AboutContentProvider? aboutContent;
   final LocalAiController? localAi;
   final LocalCreationsStore? localCreations;
   final LocalOnDeviceMusicBackend? localBackend;
@@ -107,6 +133,7 @@ class HueHeritageApp extends StatelessWidget {
     required this.locale,
     required this.auth,
     this.featureFlags,
+    this.aboutContent,
     this.localAi,
     this.localCreations,
     this.localBackend,
@@ -125,6 +152,10 @@ class HueHeritageApp extends StatelessWidget {
           ChangeNotifierProvider<FeatureFlagsProvider>.value(value: featureFlags!)
         else
           ChangeNotifierProvider<FeatureFlagsProvider>(create: (_) => FeatureFlagsProvider()),
+        if (aboutContent != null)
+          ChangeNotifierProvider<AboutContentProvider>.value(value: aboutContent!)
+        else
+          ChangeNotifierProvider<AboutContentProvider>(create: (_) => AboutContentProvider()),
         if (localAi != null)
           ChangeNotifierProvider<LocalAiController>.value(value: localAi!)
         else
@@ -238,6 +269,7 @@ class _OfflineBannerState extends State<OfflineBanner> {
         final next = _isOfflineList(result);
         if (next != _offline) {
           setState(() => _offline = next);
+          if (!next) ConnectivityGuard.instance.reconnected.value++;
         }
       });
     } catch (_) {}

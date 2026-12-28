@@ -3,6 +3,8 @@ enum GuideMotif { gate, moon, boat, incense, lotus, stage, fiddle, zither, pear,
 class AboutCardData {
   final String id;
   final String indexLabel;
+  final String topic;
+  final int sortOrder;
   final String tagVi;
   final String tagEn;
   final String titleVi;
@@ -13,15 +15,24 @@ class AboutCardData {
   final String summaryEn;
   final List<String> highlightsVi;
   final List<String> highlightsEn;
+  final List<String> matchTerms;
   final GuideMotif motif;
   final String? source;
   final String? sourceLabel;
   final String? sourceLabelEn;
   final int accentIndex;
+  final String imageUrl;
+  final int imageRev;
+  final int version;
+  final bool isBuiltin;
+  final String updatedByUsername;
+  final String updatedAt;
 
   const AboutCardData({
     required this.id,
     required this.indexLabel,
+    this.topic = '',
+    this.sortOrder = 0,
     this.tagVi = '',
     this.tagEn = '',
     required this.titleVi,
@@ -32,24 +43,122 @@ class AboutCardData {
     required this.summaryEn,
     this.highlightsVi = const [],
     this.highlightsEn = const [],
+    this.matchTerms = const [],
     required this.motif,
     this.source,
     this.sourceLabel,
     this.sourceLabelEn,
     required this.accentIndex,
+    this.imageUrl = '',
+    this.imageRev = 0,
+    this.version = 1,
+    this.isBuiltin = true,
+    this.updatedByUsername = '',
+    this.updatedAt = '',
   });
 
-  String tag(bool isVi) => isVi ? tagVi : tagEn;
-  String title(bool isVi) => isVi ? titleVi : titleEn;
-  String subtitle(bool isVi) => isVi ? subtitleVi : subtitleEn;
-  String summary(bool isVi) => isVi ? summaryVi : summaryEn;
-  List<String> highlights(bool isVi) => isVi ? highlightsVi : highlightsEn;
+  bool get hasImage => imageUrl.isNotEmpty;
+
+  String tag(bool isVi) => isVi ? tagVi : (tagEn.isNotEmpty ? tagEn : tagVi);
+  String title(bool isVi) => isVi ? titleVi : (titleEn.isNotEmpty ? titleEn : titleVi);
+  String subtitle(bool isVi) => isVi ? subtitleVi : (subtitleEn.isNotEmpty ? subtitleEn : subtitleVi);
+  String summary(bool isVi) => isVi ? summaryVi : (summaryEn.isNotEmpty ? summaryEn : summaryVi);
+  List<String> highlights(bool isVi) =>
+      isVi ? highlightsVi : (highlightsEn.isNotEmpty ? highlightsEn : highlightsVi);
+
+  static GuideMotif parseMotif(String raw) {
+    final lower = raw.trim().toLowerCase();
+    for (final m in GuideMotif.values) {
+      if (m.name == lower) return m;
+    }
+    return GuideMotif.lotus;
+  }
+
+  static List<String> _parseStringList(dynamic raw) {
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+    }
+    return const [];
+  }
+
+  factory AboutCardData.fromJson(Map<String, dynamic> json, {int position = 1}) {
+    final rawSource = (json['source_url'] ?? json['source'] ?? '').toString().trim();
+    final rawLabelVi = (json['source_label_vi'] ?? json['source_label'] ?? '').toString().trim();
+    final rawLabelEn = (json['source_label_en'] ?? '').toString().trim();
+    final fallbackIndex = position.toString().padLeft(2, '0');
+    final rawIndex = (json['index_label'] ?? '').toString().trim();
+    final accentRaw = json['accent_index'];
+    final accent = accentRaw is num ? accentRaw.toInt().clamp(0, 5) : 0;
+    final sortRaw = json['sort_order'];
+    final revRaw = json['image_rev'];
+    final verRaw = json['version'];
+    return AboutCardData(
+      id: (json['id'] ?? '').toString(),
+      indexLabel: rawIndex.isNotEmpty ? rawIndex : fallbackIndex,
+      topic: (json['topic'] ?? '').toString(),
+      sortOrder: sortRaw is num ? sortRaw.toInt() : position,
+      tagVi: (json['tag_vi'] ?? '').toString(),
+      tagEn: (json['tag_en'] ?? '').toString(),
+      titleVi: (json['title_vi'] ?? '').toString(),
+      titleEn: (json['title_en'] ?? '').toString(),
+      subtitleVi: (json['subtitle_vi'] ?? '').toString(),
+      subtitleEn: (json['subtitle_en'] ?? '').toString(),
+      summaryVi: (json['summary_vi'] ?? '').toString(),
+      summaryEn: (json['summary_en'] ?? '').toString(),
+      highlightsVi: _parseStringList(json['highlights_vi']),
+      highlightsEn: _parseStringList(json['highlights_en']),
+      matchTerms: _parseStringList(json['match_terms']),
+      motif: parseMotif((json['motif'] ?? '').toString()),
+      source: rawSource.isEmpty ? null : rawSource,
+      sourceLabel: rawLabelVi.isEmpty ? null : rawLabelVi,
+      sourceLabelEn: rawLabelEn.isEmpty ? null : rawLabelEn,
+      accentIndex: accent,
+      imageUrl: (json['image_url'] ?? '').toString(),
+      imageRev: revRaw is num ? revRaw.toInt() : 0,
+      version: verRaw is num ? verRaw.toInt() : 1,
+      isBuiltin: json['is_builtin'] == true,
+      updatedByUsername: (json['updated_by_username'] ?? '').toString(),
+      updatedAt: (json['updated_at'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'index_label': indexLabel,
+      'topic': topic,
+      'sort_order': sortOrder,
+      'tag_vi': tagVi,
+      'tag_en': tagEn,
+      'title_vi': titleVi,
+      'title_en': titleEn,
+      'subtitle_vi': subtitleVi,
+      'subtitle_en': subtitleEn,
+      'summary_vi': summaryVi,
+      'summary_en': summaryEn,
+      'highlights_vi': highlightsVi,
+      'highlights_en': highlightsEn,
+      'match_terms': matchTerms,
+      'motif': motif.name,
+      'accent_index': accentIndex,
+      'source_url': source ?? '',
+      'source_label_vi': sourceLabel ?? '',
+      'source_label_en': sourceLabelEn ?? '',
+      'image_url': imageUrl,
+      'image_rev': imageRev,
+      'version': version,
+      'is_builtin': isBuiltin,
+      'updated_by_username': updatedByUsername,
+      'updated_at': updatedAt,
+    };
+  }
 }
 
 const List<AboutCardData> kAboutCards = [
   AboutCardData(
     id: 'court',
     indexLabel: '01',
+    topic: 'traditions',
     tagVi: 'Triều đình',
     tagEn: 'Royal court',
     titleVi: 'Âm nhạc cung đình',
@@ -62,12 +171,14 @@ const List<AboutCardData> kAboutCards = [
         'In Huế’s palaces, at ceremonial altars and in ancestral temples, music accompanied each stage of court ritual.',
     highlightsVi: ['Đại nhạc và Tiểu nhạc', 'Nhạc đệm múa cung đình', 'Âm nhạc trong Tuồng cung đình'],
     highlightsEn: ['Đại nhạc and Tiểu nhạc ensembles', 'Music for court dances', 'Music for Tuồng at court'],
+    matchTerms: ['nhã nhạc', 'nha nhac', 'cung đình', 'cung dinh', 'đăng đàn cung'],
     motif: GuideMotif.gate,
     accentIndex: 0,
   ),
   AboutCardData(
     id: 'chamber',
     indexLabel: '02',
+    topic: 'traditions',
     tagVi: 'Phủ đệ',
     tagEn: 'Princely homes',
     titleVi: 'Âm nhạc thính phòng',
@@ -80,12 +191,14 @@ const List<AboutCardData> kAboutCards = [
         'In princely residences and private homes, listeners gathered to hear singers and instrumentalists perform pieces in the Bắc and Nam modes.',
     highlightsVi: ['Nam Ai', 'Nam Bình', 'Tứ Đại Cảnh'],
     highlightsEn: ['Nam Ai', 'Nam Bình', 'Tứ Đại Cảnh'],
+    matchTerms: ['ca huế', 'ca hue', 'thính phòng', 'tứ đại cảnh', 'nam bình', 'nam ai'],
     motif: GuideMotif.moon,
     accentIndex: 1,
   ),
   AboutCardData(
     id: 'folk',
     indexLabel: '03',
+    topic: 'traditions',
     tagVi: 'Đời sống',
     tagEn: 'Daily life',
     titleVi: 'Âm nhạc dân gian',
@@ -102,12 +215,14 @@ const List<AboutCardData> kAboutCards = [
       'Boat songs of the mái nhì and mái đẩy styles',
       'Narrative verse and lý songs'
     ],
+    matchTerms: ['dân ca', 'dan ca', 'hò giã gạo', 'hò mái', 'lý hoài nam', 'lý mười thương'],
     motif: GuideMotif.boat,
     accentIndex: 2,
   ),
   AboutCardData(
     id: 'ritual',
     indexLabel: '04',
+    topic: 'traditions',
     tagVi: 'Lễ làng',
     tagEn: 'Village rites',
     titleVi: 'Âm nhạc tín ngưỡng, nghi lễ dân gian',
@@ -120,12 +235,14 @@ const List<AboutCardData> kAboutCards = [
         'At communal houses, temples and shrines, singing and instrumental music accompany local acts of worship.',
     highlightsVi: ['Nhạc trong lễ tế làng', 'Nhạc trong lễ cầu ngư', 'Nhạc tang trong nghi thức tiễn đưa'],
     highlightsEn: ['Music for village ceremonies', 'Music for rites seeking a good catch', 'Funeral music'],
+    matchTerms: ['chầu văn', 'chau van', 'nhạc lễ', 'lễ cầu ngư'],
     motif: GuideMotif.incense,
     accentIndex: 3,
   ),
   AboutCardData(
     id: 'buddhist',
     indexLabel: '05',
+    topic: 'traditions',
     tagVi: 'Thiền môn',
     tagEn: 'Monastic life',
     titleVi: 'Âm nhạc Phật giáo',
@@ -142,12 +259,14 @@ const List<AboutCardData> kAboutCards = [
       'Sung praises and intoned calls',
       'Music for trai đàn ceremonies'
     ],
+    matchTerms: ['phật giáo', 'tụng kinh', 'trai đàn'],
     motif: GuideMotif.lotus,
     accentIndex: 4,
   ),
   AboutCardData(
     id: 'stage',
     indexLabel: '06',
+    topic: 'traditions',
     tagVi: 'Diễn xướng',
     tagEn: 'Performance',
     titleVi: 'Âm nhạc sân khấu truyền thống',
@@ -168,6 +287,7 @@ const List<AboutCardData> kAboutCards = [
       'Bài chòi calls at festivals',
       'Folk performances at community gatherings'
     ],
+    matchTerms: ['tuồng', 'bài chòi'],
     motif: GuideMotif.stage,
     accentIndex: 5,
   ),
@@ -182,6 +302,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'moon',
     indexLabel: '01',
+    topic: 'instruments',
     titleVi: 'Đàn nguyệt',
     titleEn: 'Đàn nguyệt · Moon lute',
     subtitleVi: 'Hai dây đàn trên bầu đàn tròn như vầng trăng.',
@@ -199,6 +320,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'fiddle',
     indexLabel: '02',
+    topic: 'instruments',
     titleVi: 'Đàn nhị',
     titleEn: 'Đàn nhị · Two-string fiddle',
     subtitleVi: 'Vĩ kéo luồn giữa hai dây, bầu đàn nhỏ nằm ở chân cần.',
@@ -216,6 +338,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'zither',
     indexLabel: '03',
+    topic: 'instruments',
     titleVi: 'Đàn tranh',
     titleEn: 'Đàn tranh · Zither',
     subtitleVi: 'Các dây căng dọc mặt đàn, mỗi dây tựa trên một ngựa đàn.',
@@ -233,6 +356,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'pear',
     indexLabel: '04',
+    topic: 'instruments',
     titleVi: 'Đàn tỳ bà',
     titleEn: 'Đàn tỳ bà · Pear-shaped lute',
     subtitleVi: 'Bốn dây chạy dọc thân đàn hình quả lê.',
@@ -250,6 +374,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'mono',
     indexLabel: '05',
+    topic: 'instruments',
     titleVi: 'Đàn bầu',
     titleEn: 'Đàn bầu · Monochord',
     subtitleVi: 'Một dây đàn nối với cần mềm để uốn tiếng.',
@@ -267,6 +392,7 @@ const kAboutInstruments = [
   AboutCardData(
     id: 'flute',
     indexLabel: '06',
+    topic: 'instruments',
     titleVi: 'Sáo trúc',
     titleEn: 'Sáo trúc · Bamboo flute',
     subtitleVi: 'Ống trúc có lỗ thổi và các lỗ bấm dọc thân.',
@@ -287,6 +413,7 @@ const kAboutArtisans = [
   AboutCardData(
     id: 'minh-man',
     indexLabel: '01',
+    topic: 'artisans',
     titleVi: 'Minh Mẫn',
     titleEn: 'Minh Mẫn',
     subtitleVi: 'Ca Huế · Sịa, Quảng Điền',
@@ -305,6 +432,7 @@ const kAboutArtisans = [
   AboutCardData(
     id: 'lu-huu-thi',
     indexLabel: '02',
+    topic: 'artisans',
     titleVi: 'Lữ Hữu Thi',
     titleEn: 'Lữ Hữu Thi',
     subtitleVi: 'Nhã nhạc · Làng Thế Lại Thượng',
@@ -322,6 +450,7 @@ const kAboutArtisans = [
   AboutCardData(
     id: 'thanh-huong',
     indexLabel: '03',
+    topic: 'artisans',
     titleVi: 'Thanh Hương',
     titleEn: 'Thanh Hương',
     subtitleVi: 'Ca Huế · Làng Thanh Phước',
@@ -349,14 +478,30 @@ const _traditionTerms = {
 };
 
 extension GuideRecordingMatch on AboutCardData {
-  bool matches(
-      {required String title, required String genre, required String instruments, required String credits}) {
-    final terms = _traditionTerms[id];
-    if (terms != null) {
+  bool matches({
+    required String title,
+    required String genre,
+    required String instruments,
+    required String credits,
+  }) {
+    final resolvedTopic = topic.isNotEmpty
+        ? topic
+        : _traditionTerms.containsKey(id)
+            ? 'traditions'
+            : kAboutArtisans.contains(this)
+                ? 'artisans'
+                : 'instruments';
+    if (resolvedTopic == 'traditions') {
+      final terms = matchTerms.isNotEmpty
+          ? matchTerms
+          : (_traditionTerms[id] ?? (titleVi.trim().isEmpty ? const [] : [titleVi]));
       final text = '$genre $title'.toLowerCase();
-      return terms.any(text.contains);
+      return terms.any((t) => t.trim().isNotEmpty && text.contains(t.toLowerCase()));
     }
-    final field = kAboutArtisans.contains(this) ? credits : '$instruments $title';
-    return field.toLowerCase().contains(titleVi.toLowerCase());
+    final field = (resolvedTopic == 'artisans' ? credits : '$instruments $title').toLowerCase();
+    final terms = matchTerms.isNotEmpty
+        ? matchTerms
+        : (titleVi.trim().isEmpty ? const [] : [titleVi]);
+    return terms.any((t) => t.trim().isNotEmpty && field.contains(t.toLowerCase()));
   }
 }

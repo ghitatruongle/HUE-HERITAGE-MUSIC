@@ -399,6 +399,12 @@ void main() {
     );
     expect(progressEvents.any((p) => p.verifyingChecksum), isTrue);
     expect(File('${vaePart.path}.etag').existsSync(), isFalse);
+    final changed = List<int>.from(vaeBytes);
+    changed[0] ^= 1;
+    await File(paths.vaePath).writeAsBytes(changed,flush:true);
+    expect(await manager.resolveInstalledPaths(manifest,'b1'),isNull);
+    final repaired = await manager.downloadBundle(manifest,'b1',onProgress: progressEvents.add);
+    expect(File(repaired.vaePath).readAsBytesSync(),vaeBytes);
   });
 
   test('LocalModelManager supports cancelling during SHA256 verification', () async {

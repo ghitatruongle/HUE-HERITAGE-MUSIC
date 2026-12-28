@@ -208,8 +208,8 @@ class AppTheme {
         backgroundColor: colorScheme.surface,
         indicatorColor: colorScheme.primaryContainer,
         labelTextStyle: WidgetStateProperty<TextStyle>.fromMap({
-          WidgetState.selected: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.w700, color: colorScheme.primary),
-          WidgetState.any: TextStyle(fontSize: AppFontSize.sm, fontWeight: FontWeight.w500, color: colorScheme.onSurfaceVariant),
+          WidgetState.selected: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.sm, fontWeight: FontWeight.w700, color: colorScheme.primary),
+          WidgetState.any: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.sm, fontWeight: FontWeight.w500, color: colorScheme.onSurfaceVariant),
         }),
       );
 
@@ -281,33 +281,33 @@ class AppTheme {
         unselectedLabelColor: darkTextSecondary,
         indicatorColor: primaryPurpleGlow,
         dividerColor: darkBorder,
-        labelStyle: TextStyle(fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
-        unselectedLabelStyle: TextStyle(fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
+        labelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
       ),
       chipTheme: const ChipThemeData(
         backgroundColor: darkSurfaceVariant,
         side: BorderSide(color: darkBorder),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(AppRadius.md))),
-        labelStyle: TextStyle(color: darkTextPrimary, fontSize: AppFontSize.sm),
-        secondaryLabelStyle: TextStyle(color: darkTextPrimary, fontSize: AppFontSize.sm),
+        labelStyle: TextStyle(fontFamily: bodyFontFamily, color: darkTextPrimary, fontSize: AppFontSize.sm),
+        secondaryLabelStyle: TextStyle(fontFamily: bodyFontFamily, color: darkTextPrimary, fontSize: AppFontSize.sm),
         padding: EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: darkSurface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-        titleTextStyle: const TextStyle(color: darkTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
-        contentTextStyle: const TextStyle(color: darkTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
+        titleTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
+        contentTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
         barrierColor: Colors.black54,
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: darkSurfaceVariant,
-        contentTextStyle: const TextStyle(color: darkTextPrimary, fontSize: AppFontSize.md),
+        contentTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextPrimary, fontSize: AppFontSize.md),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(color: deepPurple, borderRadius: BorderRadius.circular(AppRadius.sm)),
-        textStyle: const TextStyle(color: Colors.white, fontSize: AppFontSize.sm),
+        textStyle: const TextStyle(fontFamily: bodyFontFamily, color: Colors.white, fontSize: AppFontSize.sm),
         waitDuration: const Duration(milliseconds: 350),
       ),
       listTileTheme: ListTileThemeData(
@@ -335,8 +335,8 @@ class AppTheme {
           borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: primaryPurpleGlow, width: 1.5),
         ),
-        labelStyle: const TextStyle(color: darkTextSecondary),
-        hintStyle: const TextStyle(color: darkTextSecondary),
+        labelStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextSecondary),
+        hintStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextSecondary),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
@@ -346,7 +346,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -356,7 +356,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -366,7 +366,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       sliderTheme: SliderThemeData(
@@ -446,33 +446,33 @@ class AppTheme {
         unselectedLabelColor: lightTextSecondary,
         indicatorColor: primaryPurple,
         dividerColor: lightBorder,
-        labelStyle: TextStyle(fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
-        unselectedLabelStyle: TextStyle(fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
+        labelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
       ),
       chipTheme: const ChipThemeData(
         backgroundColor: lightSurfaceVariant,
         side: BorderSide(color: lightBorder),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(AppRadius.md))),
-        labelStyle: TextStyle(color: lightTextPrimary, fontSize: AppFontSize.sm),
-        secondaryLabelStyle: TextStyle(color: lightTextPrimary, fontSize: AppFontSize.sm),
+        labelStyle: TextStyle(fontFamily: bodyFontFamily, color: lightTextPrimary, fontSize: AppFontSize.sm),
+        secondaryLabelStyle: TextStyle(fontFamily: bodyFontFamily, color: lightTextPrimary, fontSize: AppFontSize.sm),
         padding: EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: lightSurface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
-        titleTextStyle: const TextStyle(color: lightTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
-        contentTextStyle: const TextStyle(color: lightTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
+        titleTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextPrimary, fontSize: AppFontSize.title, fontWeight: FontWeight.w600, height: 1.3),
+        contentTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextPrimary, fontSize: AppFontSize.lg, height: 1.45),
         barrierColor: Colors.black26,
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: deepPurple,
-        contentTextStyle: const TextStyle(color: Colors.white, fontSize: AppFontSize.md),
+        contentTextStyle: const TextStyle(fontFamily: bodyFontFamily, color: Colors.white, fontSize: AppFontSize.md),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(color: deepPurple, borderRadius: BorderRadius.circular(AppRadius.sm)),
-        textStyle: const TextStyle(color: Colors.white, fontSize: AppFontSize.sm),
+        textStyle: const TextStyle(fontFamily: bodyFontFamily, color: Colors.white, fontSize: AppFontSize.sm),
         waitDuration: const Duration(milliseconds: 350),
       ),
       listTileTheme: ListTileThemeData(
@@ -500,8 +500,8 @@ class AppTheme {
           borderRadius: BorderRadius.circular(AppRadius.md),
           borderSide: const BorderSide(color: primaryPurple, width: 1.5),
         ),
-        labelStyle: const TextStyle(color: lightTextSecondary),
-        hintStyle: const TextStyle(color: lightTextSecondary),
+        labelStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextSecondary),
+        hintStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextSecondary),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
@@ -511,7 +511,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -521,7 +521,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -531,7 +531,7 @@ class AppTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
+          textStyle: const TextStyle(fontFamily: bodyFontFamily, fontWeight: FontWeight.w600, fontSize: AppFontSize.xl),
         ),
       ),
       sliderTheme: SliderThemeData(

@@ -1,4 +1,5 @@
 import hashlib
+import uuid
 from pathlib import Path
 from fastapi import HTTPException
 from ..config import settings
@@ -36,6 +37,10 @@ def temp_dir() -> Path:
     d = settings.storage_dir / "temp"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def colab_source(task_id: str) -> Path:
+    return temp_dir() / f"cover_src_{uuid.UUID(task_id).hex}.wav"
 
 
 def midi_dir() -> Path:

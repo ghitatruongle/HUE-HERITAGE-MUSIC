@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -40,6 +41,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _avatarBusy = false;
   HardwareProbeResult? _hardwareProbe;
   bool _probingHardware = false;
+  bool? _serverReachable;
+  bool _probingServer = false;
+  String _probedServerUrl = '';
 
   bool get _showLocalAiBeta =>
       widget.isDesktopOverride ?? HardwareProbeService.isLocalAiSupported;
@@ -52,7 +56,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final auth = context.read<AuthService>();
       final config = context.read<ServerConfig>();
       if (auth.isLoggedIn && config.hasServer) {
-        auth.validateSession(config.baseUrl);
+        auth.validateSession(config.baseUrl, dio: config.api.dio);
+      }
+      if (config.hasServer) {
+        unawaited(_probeServer(config));
       }
       if (_showLocalAiBeta && (widget.probeOverride != null || HardwareProbeService.shouldAutoProbe)) {
         if (widget.probeOverride != null) {
@@ -929,9 +936,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _probeServer(ServerConfig server) async {
+    final target = server.baseUrl;
+    if (target.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _probedServerUrl = '';
+          _serverReachable = null;
+          _probingServer = false;
+        });
+      }
+      return;
+    }
+    setState(() {
+      _probingServer = true;
+      _probedServerUrl = target;
+    });
+    bool ok = false;
+    try {
+      final res = await server.api.dio.get(
+        '/health',
+        options: Options(
+          extra: const {'__retry': 99},
+          sendTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 3),
+        ),
+      );
+      ok = res.statusCode == 200;
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted || server.baseUrl != target || _probedServerUrl != target) return;
+    setState(() {
+      _probingServer = false;
+      _serverReachable = ok;
+    });
+  }
+
   Widget _buildServerSection(BuildContext context, dynamic strings) {
     final scheme = Theme.of(context).colorScheme;
     final server = context.watch<ServerConfig>();
+    if (server.hasServer && _probedServerUrl != server.baseUrl && !_probingServer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && server.baseUrl != _probedServerUrl) {
+          unawaited(_probeServer(server));
+        }
+      });
+    }
+    final Color dotColor;
+    final String statusText;
+    if (!server.hasServer) {
+      dotColor = AppTheme.statusReadable(context, AppStatusKind.danger);
+      statusText = strings.serverNotConfigured;
+    } else if (_probingServer) {
+      dotColor = AppTheme.goldReadable(context);
+      statusText = strings.serverChecking;
+    } else if (_serverReachable == true) {
+      dotColor = AppTheme.emeraldReadable(context);
+      statusText = strings.serverConnected;
+    } else {
+      dotColor = AppTheme.statusReadable(context, AppStatusKind.danger);
+      statusText = strings.serverUnreachable;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -946,13 +1012,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Row(
                   children: [
                     HueIcon(HueIcons.dns, size: 20, color: scheme.primary),
-                    const Spacer(),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        statusText,
+                        key: const Key('settings-server-status'),
+                        style: TextStyle(
+                          fontSize: AppFontSize.sm,
+                          fontWeight: FontWeight.w600,
+                          color: dotColor,
+                        ),
+                      ),
+                    ),
                     Container(
+                      key: const Key('settings-server-dot'),
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: server.hasServer ? AppTheme.emeraldReadable(context) : AppTheme.statusReadable(context, AppStatusKind.danger),
+                        color: dotColor,
                       ),
                     ),
                   ],
@@ -961,20 +1039,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _infoRow(
                   context,
                   strings.onboardingUrlLabel,
-                  server.hasServer ? server.baseUrl : strings.serverNotConfigured,
+                  server.hasServer ? server.baseUrl : '—',
                 ),
                 const SizedBox(height: 10),
-                HueButton(
-                  label: strings.serverChangeAction,
-                  variant: HueButtonVariant.gold,
-                  icon: HueIcons.edit,
-                  size: HueButtonSize.small,
-                  onPressed: () {
-                    showDialog<void>(
-                      context: context,
-                      builder: (_) => const ServerOnboardingDialog(),
-                    );
-                  },
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: [
+                    HueButton(
+                      label: strings.serverChangeAction,
+                      variant: HueButtonVariant.gold,
+                      icon: HueIcons.edit,
+                      size: HueButtonSize.small,
+                      onPressed: () async {
+                        final cfg = context.read<ServerConfig>();
+                        final changed = await showDialog<bool>(
+                          context: context,
+                          builder: (_) => const ServerOnboardingDialog(),
+                        );
+                        if (changed == true && mounted) {
+                          unawaited(_probeServer(cfg));
+                        }
+                      },
+                    ),
+                    if (server.hasServer)
+                      OutlinedButton.icon(
+                        key: const Key('settings-server-check-btn'),
+                        onPressed: _probingServer ? null : () => unawaited(_probeServer(server)),
+                        icon: const HueIcon(HueIcons.refresh, size: 16, decorative: true),
+                        label: Text(strings.serverCheckBtn),
+                      ),
+                  ],
                 ),
               ],
             ),

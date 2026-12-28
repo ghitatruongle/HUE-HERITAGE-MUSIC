@@ -77,8 +77,8 @@ void main() {
     );
   });
 
-  test('AppConstants version bumped to 0.0.8', () {
-    expect(AppConstants.appVersion, '0.0.8');
+  test('AppConstants version bumped to 0.0.9', () {
+    expect(AppConstants.appVersion, '0.0.9');
   });
 
   test('LocalPitch live helpers detect 440Hz, label A4 and fold octaves', () {
@@ -335,7 +335,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Logout clears PracticeResume and HistoryService cleanly', (tester) async {
+  testWidgets('Logout clears PracticeResume without wiping persisted HistoryService', (tester) async {
     final auth = AuthService();
     final history = HistoryService();
     await history.add(HistoryEntry(id: 'h1', kind: 'practice', title: 'Old', status: 'done', at: DateTime.now()));
@@ -358,6 +358,6 @@ void main() {
     await tester.tap(logoutBtn);
     await tester.pumpAndSettle();
     expect(PracticeResume.lessonId.value, isNull);
-    expect(history.entries, isEmpty);
+    expect(history.entries, hasLength(1));
   });
 }

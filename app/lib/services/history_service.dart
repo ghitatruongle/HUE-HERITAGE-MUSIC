@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'legacy_import.dart';
+
 class HistoryEntry {
   final String id;
   final String kind;
@@ -52,38 +54,147 @@ class HistoryEntry {
 }
 
 class HistoryService extends ChangeNotifier {
-  static const String _key = 'task_history';
+  static const String legacyKey = 'task_history';
   static const int _maxEntries = 200;
   static int _idSeq = 0;
+
+  String _key = legacyKey;
+  bool _hasLegacyData = false;
+  int _legacyCount = 0;
 
   static String newId() => '${DateTime.now().microsecondsSinceEpoch}_${_idSeq++}';
   List<HistoryEntry> _entries = [];
   Future<void> _saveChain = Future<void>.value();
 
   List<HistoryEntry> get entries => List.unmodifiable(_entries);
+  bool get hasLegacyData => _hasLegacyData;
+  int get legacyCount => _legacyCount;
+
+  String? _recipient;
+  int _generation = 0;
+  Future<int>? _importing;
+  bool get legacyFull => _hasLegacyData && _entries.length >= _maxEntries;
+
+  Future<void> selectAccount(String host, String? user, {bool verified = false}) async {
+    final account = LegacyImport.scope(host, user);
+    final key = 'history_$account';
+    final recipient = verified && user != null && user.isNotEmpty ? account : null;
+    if (key == _key && recipient == _recipient) return;
+    _recipient = recipient;
+    _generation++;
+    _key = key;
+    _entries = [];
+    _hasLegacyData = false;
+    _legacyCount = 0;
+    notifyListeners();
+    await _saveChain;
+    if (key == _key) await load();
+  }
+
+  List<HistoryEntry> _parseEntries(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List;
+    final parsed = <HistoryEntry>[];
+    for (final item in list) {
+      if (item is Map) {
+        try {
+          parsed.add(HistoryEntry.fromJson(Map<String, dynamic>.from(item)));
+        } catch (_) {}
+      }
+    }
+    return parsed;
+  }
+
+  List<HistoryEntry> _remaining(SharedPreferences prefs, String key) {
+    if (!LegacyImport.ownsSource(prefs, _recipient) || prefs.getBool('${key}_legacy_done') == true) {
+      return [];
+    }
+    final seen = {
+      ...?prefs.getStringList('${key}_legacy_imported'),
+      for (final entry in _entries) entry.id,
+    };
+    return _parseEntries(prefs.getString(legacyKey))
+        .where((entry) => entry.id.isNotEmpty && seen.add(entry.id))
+        .toList();
+  }
 
   Future<void> load() async {
     try {
+      final key = _key;
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_key);
-      if (raw == null) return;
-      final list = jsonDecode(raw) as List;
-      final parsed = <HistoryEntry>[];
-      for (final item in list) {
-        if (item is Map) {
-          try {
-            parsed.add(HistoryEntry.fromJson(Map<String, dynamic>.from(item)));
-          } catch (_) {}
-        }
-      }
-      _entries = parsed;
+      if (key != _key) return;
+      final raw = prefs.getString(key);
+      _entries = raw == null ? [] : _parseEntries(raw);
+      _legacyCount = _remaining(prefs, key).length;
+      _hasLegacyData = _legacyCount > 0;
+      if (key != _key) return;
       notifyListeners();
     } catch (_) {
       _entries = [];
+      _hasLegacyData = false;
+      _legacyCount = 0;
+    }
+  }
+
+  Future<int> importLegacyData() async {
+    if (!_hasLegacyData || legacyFull || _importing != null) return 0;
+    try {
+      return await (_importing = _importLegacyInternal());
+    } finally {
+      _importing = null;
+    }
+  }
+
+  Future<int> _importLegacyInternal() async {
+    final key = _key;
+    final generation = _generation;
+    if (!_hasLegacyData || legacyFull) return 0;
+    final prefs = await SharedPreferences.getInstance();
+    if (generation != _generation) return 0;
+    final remaining = _remaining(prefs, key);
+    final available = _maxEntries - _entries.length;
+    if (available <= 0 || remaining.isEmpty) return 0;
+    final added = remaining.take(available).toList();
+    final previous = _entries;
+    final merged = [...previous, ...added]..sort((a, b) => b.at.compareTo(a.at));
+    _entries = merged;
+    if (!await _persist()) {
+      if (generation == _generation && identical(_entries, merged)) _entries = previous;
+      return 0;
+    }
+    if (generation != _generation) return 0;
+    final done = added.length == remaining.length;
+    if (done) {
+      await prefs.setBool('${key}_legacy_done', true);
+    } else {
+      await prefs.setStringList('${key}_legacy_imported', [
+        ...?prefs.getStringList('${key}_legacy_imported'),
+        ...added.map((entry) => entry.id),
+      ]);
+    }
+    if (generation != _generation) return 0;
+    _legacyCount = remaining.length - added.length;
+    _hasLegacyData = !done;
+    notifyListeners();
+    return added.length;
+  }
+
+  Future<void> dismissLegacyImport() async {
+    final key = _key;
+    final generation = _generation;
+    if (key == legacyKey) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (generation != _generation) return;
+    await prefs.setBool('${key}_legacy_done', true);
+    if (generation == _generation) {
+      _hasLegacyData = false;
+      _legacyCount = 0;
+      notifyListeners();
     }
   }
 
   Future<void> add(HistoryEntry entry) async {
+    _entries.removeWhere((e) => e.id == entry.id);
     _entries.insert(0, entry);
     if (_entries.length > _maxEntries) {
       _entries = _entries.sublist(0, _maxEntries);
@@ -128,14 +239,18 @@ class HistoryService extends ChangeNotifier {
     await _persist();
   }
 
-  Future<void> _persist() {
+  Future<bool> _persist() {
+    final key = _key;
     final payload = jsonEncode(_entries.map((e) => e.toJson()).toList());
-    _saveChain = _saveChain.catchError((_) {}).then((_) async {
+    final saved = _saveChain.then((_) async {
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_key, payload);
-      } catch (_) {}
+        return await prefs.setString(key, payload);
+      } catch (_) {
+        return false;
+      }
     });
-    return _saveChain;
+    _saveChain = saved.then((_) {});
+    return saved;
   }
 }

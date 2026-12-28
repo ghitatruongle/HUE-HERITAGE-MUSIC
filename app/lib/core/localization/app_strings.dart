@@ -4,6 +4,90 @@ class AppStrings {
   const AppStrings(this.languageCode);
 
   bool get isVi => languageCode == 'vi';
+  String get colabManage => isVi ? 'Quản lý hàng đợi Colab' : 'Manage Colab queue';
+  String get colabEntry => isVi ? 'Tạo mới hoặc Cover theo đợt · Colab' : 'Batch generation or cover · Colab';
+  String get colabUnavailable => isVi ? 'Máy chủ chưa hỗ trợ Colab.' : 'Colab is unavailable on this server.';
+  String get colabCheck => isVi ? 'Kiểm tra mô tả và số giây.' : 'Check the prompt and duration.';
+  String get colabRefresh => isVi ? 'Cập nhật' : 'Refresh';
+  String get colabAccept => isVi ? 'Nhận bài Colab' : 'Accept Colab jobs';
+  String get colabInstructions => isVi ? 'Chọn tối đa 5 bài. Tải ZIP vào notebook, giải nén kết quả và nhập các WAV giữ nguyên tên. Chỉ chuyển sang Mac khi đã dừng lượt Colab.' : 'Select up to 5 jobs. Upload the ZIP in the notebook, unpack results and import WAVs with original names. Stop Colab before switching to Mac.';
+  String get colabExport => isVi ? 'Xuất ZIP' : 'Export ZIP';
+  String get colabImport => isVi ? 'Nhập WAV' : 'Import WAV';
+  String get colabMetrics => isVi ? 'Đọc metrics.json' : 'Read metrics.json';
+  String get colabRate => isVi ? 'Mức dùng trên Colab (CU/giờ)' : 'Colab rate (CU/hour)';
+  String colabSummary(int count, String average, String cost) => isVi
+      ? '$count bài · trung bình $average giây/bài · ~$cost CU chỉ tính suy luận'
+      : '$count jobs · average $average s/job · ~$cost CU for inference only';
+  String get colabReview => isVi ? 'Kết quả tự cập nhật. Bạn có thể rời màn hình và quay lại sau.' : 'Results update automatically. You can leave and return later.';
+  String get colabPrompt => isVi ? 'Mô tả nhạc' : 'Music prompt';
+  String get colabLyrics => isVi ? 'Lời Việt · bỏ trống nếu không lời' : 'Vietnamese lyrics · blank for instrumental';
+  String get colabWav => isVi ? 'Cover từ WAV · 44,1 kHz stereo PCM16' : 'Cover WAV · 44.1 kHz stereo PCM16';
+  String get colabRemove => isVi ? 'Bỏ WAV · tạo mới' : 'Remove WAV · generate new';
+  String get colabConsent => isVi ? 'Tôi có quyền và đồng ý để quản trị viên gửi mô tả, lời và WAV đã chọn lên Google Colab. Thời lượng phải khớp tệp. Hủy sau khi xuất chỉ chặn nhận kết quả.' : 'I have permission and agree to the operator sending my prompt, lyrics and selected WAV to Google Colab. Match the file duration. Cancelling after export only blocks result import.';
+  String get colabQueue => isVi ? 'Gửi vào hàng đợi' : 'Queue job';
+  String get colabPaused => isVi ? 'Colab đang tạm ngừng nhận bài.' : 'Colab submissions are paused.';
+  String get colabExported => isVi ? 'Đã xuất · chờ WAV' : 'Exported · awaiting WAV';
+  String get colabWaiting => isVi ? 'Chờ duyệt' : 'Pending review';
+  String get colabSchedule => isVi ? 'Tự động chốt hàng theo giờ Việt Nam' : 'Schedule batches in Vietnam time';
+  String get colabStart => isVi ? 'Cấp mã phiên GPU' : 'Issue GPU session key';
+  String get colabStop => isVi ? 'Thu hồi phiên' : 'Revoke session';
+  String get colabKey => isVi ? 'Chỉ nhập mã này vào notebook của dự án. Phiên tối đa 30 phút, 3 gói. Notebook tự ngắt khi hết bài.' : 'Enter this key only in the project notebook. Up to 30 minutes and 3 packets. The notebook disconnects once the queue drains.';
+  String get colabMacOnly => isVi ? 'Chỉ xử lý trên máy chủ Mac' : 'Process on Mac only';
+  String colabNext(String check, String deadline) => isVi
+      ? 'Do tài nguyên AI có hạn, máy chủ đang chuẩn bị xử lý. Yêu cầu đã được lưu. Vui lòng đợi. Kiểm tra tiếp lúc $check, vào hàng xử lý chậm nhất lúc $deadline (giờ Việt Nam).'
+      : 'AI resources are limited. Your request is saved. Next check at $check, scheduled by $deadline (Vietnam time).';
+  String colabState(String state) => switch (state) {
+        'colab_sent' => colabExported,
+        'colab_ready' => isVi ? 'Đang chờ máy xử lý' : 'Waiting for a worker',
+        'colab_gpu' => isVi ? 'Đang xử lý nhóm trên GPU' : 'Processing batch on GPU',
+        'colab_mac' => isVi ? 'Đang đợi máy dự phòng Mac sẵn sàng' : 'Waiting for the backup Mac',
+        'queued' => isVi ? 'Đã xếp hàng trên Mac' : 'Queued on Mac',
+        'running' => isVi ? 'Đang tạo nhạc trên Mac' : 'Generating on Mac',
+        'done' => isVi ? 'Đã hoàn tất' : 'Completed',
+        'cancelled' => isVi ? 'Đã hủy' : 'Cancelled',
+        'error' => isVi ? 'Lỗi xử lý' : 'Processing error',
+        'loading' => isVi ? 'Đang chuẩn bị GPU' : 'Preparing GPU',
+        'ready' => isVi ? 'Sẵn sàng' : 'Ready',
+        'busy' => isVi ? 'Đang xử lý' : 'Busy',
+        'closed' => isVi ? 'Đã đóng phiên' : 'Session closed',
+        'expired' => isVi ? 'Hết hạn' : 'Expired',
+        'offline' => isVi ? 'Mất tín hiệu' : 'Signal lost',
+        _ => colabWaiting,
+      };
+  String colabStats(Map session, int packets) {
+    final state = colabState(session['state'] as String);
+    final title = isVi ? '$state · $packets gói' : '$state · $packets packets';
+    if (session['seconds'] == null) return title;
+    final stats = "${session['seconds']} s · ${session['rate']} CU/h · ≈ ${session['estimated_cu']} CU";
+    return isVi
+        ? "$title · ${session['completed']} bài xong\nTín hiệu ${session['last_signal']} · Hết hạn ${session['expires']}\n$stats"
+        : "$title · ${session['completed']} completed\nSignal ${session['last_signal']} · Expires ${session['expires']}\n$stats";
+  }
+  String get colabCancel => isVi ? 'Hủy' : 'Cancel';
+  String get takeInterrupted => isVi ? 'Ghi âm bị gián đoạn. Hãy kiểm tra lại đoạn vừa thu.' : 'Recording interrupted. Check the last take.';
+  String get removeSavedPhrases => isVi ? 'Xóa các câu mẫu đã tải? Bản thu và tiến độ của bạn vẫn được giữ.' : 'Remove downloaded phrases? Your takes and progress will be kept.';
+  String get pitchBasics => isVi ? 'Cơ bản • Bám giai điệu' : 'Basics • Follow the melody';
+  String get ornamentSkill => isVi ? 'Nâng cao • Luyến láy' : 'Advanced • Ornaments';
+  String get sampleRecording => isVi ? 'Bản thu mẫu' : 'Reference recording';
+  String get phraseRecording => isVi ? 'Trích đoạn luyện hát' : 'Practice excerpt';
+  String get startFirstPhrase => isVi ? 'Nghe câu đầu' : 'Play first phrase';
+  String get savedLessonUpdate => isVi ? 'Câu mẫu đã đổi • Tải bản mới' : 'Guide changed • Update';
+  String get unverifiedSource => isVi ? 'Chưa có thông tin xác minh' : 'Not documented';
+  String get learningTip => isVi ? 'Chọn bài, nghe mẫu rồi thu thử. Dùng tai nghe để tránh lẫn tiếng mẫu.' : 'Choose a song, listen, then record. Use headphones to keep the guide out of your take.';
+  String get referenceVocal => isVi ? 'Cao độ từ giọng đã tách' : 'Pitch from isolated vocals';
+  String get referenceMix => isVi ? 'Cao độ từ bản phối' : 'Pitch from the mix';
+  String get simulatedGuide => isVi ? 'Mẫu mô phỏng • Chỉ để luyện tập' : 'Simulated melody • Practice only';
+  String savedPhraseCount(int saved, int total) => isVi ? 'Đã lưu $saved/$total câu' : '$saved/$total phrases saved';
+  String get removeLessonDownload => isVi ? 'Xóa bài đã tải' : 'Remove download';
+  String get micTooLoud => isVi ? 'Quá lớn • Lùi xa mic' : 'Too loud • Step back';
+  String get micTooQuiet => isVi ? 'Quá nhỏ • Gần mic hơn' : 'Too quiet • Move closer';
+  String get onDeviceGrade => isVi ? 'Điểm trên thiết bị' : 'On-device score';
+  String get requestOnlineGrade => isVi ? 'Gửi bản thu để chấm lại online' : 'Send take for online grading';
+  String get singWholePhrase => isVi ? 'Hát rõ và đủ câu để nhận xét chính xác hơn.' : 'Sing the whole phrase clearly for a better assessment.';
+  String get practiceFirstNote => isVi ? 'Nghe lại nốt đầu rồi ngân theo ở tốc độ chậm.' : 'Listen to the first note and sustain it at a slower tempo.';
+  String get tapBeat => isVi ? 'Gõ nhịp theo mẫu trước khi hát lại.' : 'Tap the beat with the sample before singing again.';
+  String get pendingScores => isVi ? 'Đang chờ đồng bộ điểm' : 'Scores pending sync';
+  String get includesLocalScores => isVi ? 'Có điểm trên thiết bị' : 'Includes on-device scores';
 
   String get shortArchive => isVi ? 'Di sản' : 'Archive';
   String get shortPractice => isVi ? 'Học hát' : 'Sing';
@@ -97,8 +181,8 @@ class AppStrings {
 
   String get featLearningTitle => isVi ? 'Học hát Ca Huế' : 'Singing Practice';
   String get featLearningDesc => isVi
-      ? 'Thu âm giọng hát, so sánh cao độ với bản mẫu của nghệ nhân'
-      : 'Record voice, compare pitch contours against master artisans';
+      ? 'Nghe từng câu, thu âm rồi so sánh cao độ và nhịp với mẫu'
+      : 'Listen, record and compare pitch and timing with the guide';
 
   String get featAnalysisTitle => isVi ? 'Phân tích bản thu' : 'Pitch Analysis';
   String get featAnalysisDesc => isVi
@@ -188,7 +272,7 @@ class AppStrings {
   String get practiceScaleSample => isVi ? 'Mẫu thang' : 'Scale sample';
   String get practiceScaleRecord => isVi ? 'Thu tiếng hát' : 'Record singing';
   String get practiceScaleGrade => isVi ? 'Chấm thang' : 'Grade scale';
-  String get practiceMicDenied => isVi ? 'Mic bị từ chối' : 'Microphone denied';
+  String get practiceMicDenied => isVi ? 'Hãy cho phép dùng mic trong cài đặt ứng dụng hoặc trang web, rồi thử lại.' : 'Allow microphone access in your app or site settings, then try again.';
   String get practiceMicStartFail => isVi ? 'Không bắt đầu được ghi âm. Kiểm tra quyền microphone.' : 'Could not start recording. Check microphone permission.';
   String get practiceBusySection => isVi ? 'Đang thu câu hát — hãy dừng bản thu đó trước.' : 'A phrase recording is in progress — stop it first.';
   String get practiceBusyScale => isVi ? 'Đang thu luyện thang — hãy dừng bản thu đó trước.' : 'A scale recording is in progress — stop it first.';
@@ -785,6 +869,9 @@ class AppStrings {
   String get emptyHistory => isVi ? 'Chưa có hoạt động nào được ghi lại trên thiết bị này.' : 'No activity recorded on this device yet.';
   String get clearHistory => isVi ? 'Xóa lịch sử' : 'Clear History';
   String get confirmClearHistory => isVi ? 'Bạn có chắc chắn muốn xóa toàn bộ lịch sử hoạt động trên thiết bị này?' : 'Are you sure you want to clear all activity history on this device?';
+  String get serverMusic => isVi ? 'Nhạc trên máy chủ' : 'Server music';
+  String get musicSyncFailed => isVi ? 'Chưa tải được nhạc. Ứng dụng sẽ thử lại.' : 'Could not load music. Retrying automatically.';
+  String get musicHistoryPrivacy => isVi ? 'Chọn bài trên máy chủ để nghe hoặc tải về. Xóa lịch sử chỉ xóa các mục lưu trên thiết bị.' : 'Select server music to play or download. Clearing history removes only entries stored on this device.';
   String get historyPrivacyNote => isVi ? 'Lịch sử được lưu trữ bảo mật cục bộ trên thiết bị của bạn và không gửi lên máy chủ.' : 'Activity history is stored securely on your local device and never sent to any server.';
   String get historyFilterAll => isVi ? 'Tất cả' : 'All';
   String get historyFilterPractice => isVi ? 'Luyện tập' : 'Practice';
@@ -1287,7 +1374,7 @@ class AppStrings {
       ? 'Đang phân tích cao độ trực tiếp trên máy (Offline DSP)'
       : 'Analyzing pitch locally on device (Offline DSP)';
   String get practiceOfflineModeBadge => isVi
-      ? 'Chế độ học hát Offline — dùng bài mẫu tích hợp & chấm cao độ trên máy'
+      ? 'Ngoại tuyến • Dùng câu đã tải hoặc mẫu mô phỏng và chấm trên máy'
       : 'Offline Singing Practice — built-in/cached guides & on-device pitch scoring';
   String get practiceOfflineScaleNotice => isVi
       ? 'Đang phát thang âm & chấm bám thang 100% trên máy (không cần mạng).'
@@ -1305,8 +1392,8 @@ class AppStrings {
       ? 'Đã lưu audio bài học để luyện hát khi không có mạng.'
       : 'Saved lesson audio for offline singing practice.';
   String get practiceOfflineDownloadFailed => isVi
-      ? 'Không tải được audio bài học về máy — hãy kiểm tra kết nối và thử lại.'
-      : 'Could not save lesson audio offline — check your connection and try again.';
+      ? 'Chưa lưu đủ câu. Kiểm tra mạng và dung lượng trống rồi tải tiếp.'
+      : 'Some phrases were not saved. Check your connection and free space, then resume.';
   String get creationTabCover => isVi ? 'Cover AI' : 'AI Cover';
   String get coverSourceSectionTitle => isVi ? 'Nguồn âm thanh gốc để Cover' : 'Source Audio for Cover';
   String get coverSourceHeritage => isVi ? 'Bài bản từ Kho di sản' : 'Archive Heritage Track';
@@ -1533,4 +1620,153 @@ class AppStrings {
   String localCreationFallbackTitle(String stamp) =>
       isVi ? 'Bản nhạc AI trên máy ($stamp)' : 'On-device AI track ($stamp)';
   String get serverResetUrl => isVi ? 'Đặt lại máy chủ mặc định' : 'Reset default server';
+
+  String get aboutAddInstrument => isVi ? 'Thêm nhạc cụ' : 'Add instrument';
+  String get aboutAddArtisan => isVi ? 'Thêm nghệ nhân' : 'Add artist';
+  String get aboutRetrySync => isVi ? 'Đồng bộ lại' : 'Retry sync';
+  String get aboutReadOnly => isVi ? 'Chưa tải được dữ liệu từ máy chủ. Đồng bộ lại để chỉnh sửa.' : 'Could not load the server data. Retry sync to edit.';
+  String get aboutAddBtn => isVi ? 'Thêm mới' : 'Add entry';
+  String get aboutRefreshBtn => isVi ? 'Đồng bộ' : 'Sync';
+  String get aboutHistory => isVi ? 'Lịch sử chỉnh sửa' : 'Edit history';
+  String get aboutHistoryEmpty => isVi ? 'Chưa có chỉnh sửa nào được ghi nhận.' : 'No recorded changes yet.';
+  String aboutHistoryAction(String action) => switch (action) {
+    'about_entry_created' => isVi ? 'Thêm mục' : 'Added entry',
+    'about_entry_deleted' => isVi ? 'Xóa mục' : 'Deleted entry',
+    'about_image_updated' => isVi ? 'Cập nhật ảnh' : 'Updated image',
+    'about_image_deleted' => isVi ? 'Xóa ảnh' : 'Deleted image',
+    'about_entries_reordered' => isVi ? 'Đổi thứ tự' : 'Reordered entries',
+    'about_defaults_restored' => isVi ? 'Khôi phục mục mặc định' : 'Restored defaults',
+    _ => isVi ? 'Sửa nội dung' : 'Edited entry',
+  };
+  String get aboutEditBtn => isVi ? 'Chỉnh sửa' : 'Edit';
+  String get aboutDeleteBtn => isVi ? 'Xóa' : 'Delete';
+  String get aboutMoveUp => isVi ? 'Chuyển lên' : 'Move up';
+  String get aboutMoveDown => isVi ? 'Chuyển xuống' : 'Move down';
+  String get aboutDeleteTitle => isVi ? 'Xóa mục giới thiệu?' : 'Delete this entry?';
+  String aboutDeleteBody(String title) => isVi
+      ? 'Xóa "$title" và ảnh minh họa đính kèm khỏi máy chủ?'
+      : 'Delete "$title" and its attached image from the server?';
+  String get aboutDeletedDone => isVi ? 'Đã xóa và đồng bộ.' : 'Deleted and synced.';
+  String get aboutSavedSynced => isVi ? 'Đã lưu và đồng bộ.' : 'Saved and synced.';
+  String get aboutReorderedSynced => isVi ? 'Đã cập nhật thứ tự và đồng bộ.' : 'Order updated and synced.';
+  String get aboutEmptyTopic => isVi ? 'Chưa có mục nào trong nhóm này.' : 'No entries in this section yet.';
+  String get aboutTopicLabel => isVi ? 'Nhóm nội dung' : 'Section';
+  String get aboutTopicTraditions => isVi ? 'Thể loại' : 'Traditions';
+  String get aboutTopicInstruments => isVi ? 'Nhạc cụ' : 'Instruments';
+  String get aboutTopicArtisans => isVi ? 'Nghệ nhân' : 'Artisans';
+  String get aboutEditorAddTitle => isVi ? 'Thêm mục giới thiệu' : 'Add about entry';
+  String get aboutEditorEditTitle => isVi ? 'Chỉnh sửa mục giới thiệu' : 'Edit about entry';
+  String aboutTitleLabel(String topic) => switch (topic) {
+        'instruments' => isVi ? 'Tên nhạc cụ (bắt buộc)' : 'Instrument name (required)',
+        'artisans' => isVi ? 'Tên nghệ nhân (bắt buộc)' : 'Artisan name (required)',
+        _ => isVi ? 'Tên loại hình / thể loại (bắt buộc)' : 'Tradition / genre name (required)',
+      };
+  String get aboutTitleRequired => isVi ? 'Vui lòng nhập tên mục (tiếng Việt).' : 'Please enter the Vietnamese name.';
+  String get aboutTagLabel => isVi ? 'Nhãn ngắn' : 'Short tag';
+  String get aboutSubtitleLabel => isVi ? 'Phụ đề ngắn' : 'Subtitle';
+  String get aboutSummaryLabel => isVi ? 'Nội dung giới thiệu' : 'Summary';
+  String get aboutHighlightsLabel => isVi ? 'Điểm nổi bật (mỗi dòng 1 ý)' : 'Highlights (one per line)';
+  String get aboutHighlightsHint => isVi ? 'Ví dụ:\nNam Ai\nNam Bình' : 'Example:\nNam Ai\nNam Bình';
+  String get aboutSourceLabelInput => isVi ? 'Tên nguồn tham khảo' : 'Reference label';
+  String get aboutSourceUrlLabel => isVi ? 'Liên kết nguồn (http/https)' : 'Reference URL (http/https)';
+  String get aboutSourceUrlInvalid =>
+      isVi ? 'Liên kết phải bắt đầu bằng http:// hoặc https://.' : 'URL must start with http:// or https://.';
+  String get aboutMotifLabel => isVi ? 'Hình minh họa mặc định' : 'Fallback illustration';
+  String get aboutAccentLabel => isVi ? 'Tông màu nhấn' : 'Accent color';
+  String aboutMotifName(String motif) => switch (motif) {
+        'gate' => isVi ? 'Cổng cung đình' : 'Royal gate',
+        'moon' => isVi ? 'Đàn nguyệt' : 'Moon lute',
+        'boat' => isVi ? 'Thuyền sông Hương' : 'River boat',
+        'incense' => isVi ? 'Lư hương' : 'Incense burner',
+        'lotus' => isVi ? 'Hoa sen' : 'Lotus',
+        'stage' => isVi ? 'Quạt sân khấu' : 'Stage fan',
+        'fiddle' => isVi ? 'Đàn nhị' : 'Fiddle',
+        'zither' => isVi ? 'Đàn tranh' : 'Zither',
+        'pear' => isVi ? 'Đàn tỳ bà' : 'Pear lute',
+        'mono' => isVi ? 'Đàn bầu' : 'Monochord',
+        'flute' => isVi ? 'Sáo trúc' : 'Bamboo flute',
+        _ => motif,
+      };
+  String get aboutImageSectionTitle => isVi ? 'Ảnh minh họa (tối đa 1 ảnh)' : 'Cover photo (max 1 image)';
+  String aboutImageLimitHint(String mb) =>
+      isVi ? 'Hỗ trợ PNG, JPEG, WebP · Tối đa $mb MB.' : 'Supports PNG, JPEG, WebP · Max $mb MB.';
+  String get aboutImagePickBtn => isVi ? 'Chọn ảnh' : 'Choose image';
+  String get aboutImageChangeBtn => isVi ? 'Đổi ảnh' : 'Replace image';
+  String get aboutImageRemoveBtn => isVi ? 'Xóa ảnh' : 'Remove image';
+  String aboutImageTooLarge(String mb) =>
+      isVi ? 'Ảnh vượt quá giới hạn $mb MB. Vui lòng chọn ảnh nhỏ hơn.' : 'Image exceeds $mb MB. Please choose a smaller file.';
+  String get aboutImageInvalidType =>
+      isVi ? 'Chỉ hỗ trợ ảnh định dạng PNG, JPEG hoặc WebP.' : 'Only PNG, JPEG, or WebP images are supported.';
+  String get aboutImagePickFail => isVi ? 'Không đọc được tệp ảnh đã chọn.' : 'Could not read the selected image.';
+  String get aboutImagePending => isVi ? 'Ảnh mới sẽ được tải lên khi lưu.' : 'New image will be uploaded when saved.';
+  String get aboutImageWillRemove => isVi ? 'Ảnh hiện tại sẽ bị xóa khi lưu.' : 'Current image will be removed when saved.';
+  String get aboutEnglishSectionTitle =>
+      isVi ? 'Bản dịch tiếng Anh & ghép bản nhạc (tùy chọn)' : 'English translation & recording match (optional)';
+  String get aboutTitleEnLabel => isVi ? 'Tên (tiếng Anh)' : 'Title (English)';
+  String get aboutTagEnLabel => isVi ? 'Nhãn ngắn (tiếng Anh)' : 'Short tag (English)';
+  String get aboutSubtitleEnLabel => isVi ? 'Phụ đề (tiếng Anh)' : 'Subtitle (English)';
+  String get aboutSummaryEnLabel => isVi ? 'Nội dung (tiếng Anh)' : 'Summary (English)';
+  String get aboutHighlightsEnLabel =>
+      isVi ? 'Điểm nổi bật tiếng Anh (mỗi dòng 1 ý)' : 'Highlights in English (one per line)';
+  String get aboutSourceLabelEnInput => isVi ? 'Tên nguồn (tiếng Anh)' : 'Reference label (English)';
+  String get aboutMatchTermsLabel =>
+      isVi ? 'Từ khóa ghép bản nhạc (phân tách bằng dấu phẩy)' : 'Matching keywords (comma-separated)';
+  String get aboutMatchTermsHint => isVi ? 'Ví dụ: nhã nhạc, cung đình' : 'Example: nhã nhạc, court music';
+  String get aboutSaveBtn => isVi ? 'Lưu & đồng bộ' : 'Save & sync';
+  String get aboutSavedPendingSync => isVi
+      ? 'Đã lưu trên máy chủ, đang chờ đồng bộ danh sách.'
+      : 'Saved on server, waiting to sync list.';
+  String get aboutDeletedPendingSync => isVi
+      ? 'Đã xóa trên máy chủ, đang chờ đồng bộ danh sách.'
+      : 'Deleted on server, waiting to sync list.';
+  String get aboutConflictTitle => isVi
+      ? 'Mục này vừa được người khác chỉnh sửa.'
+      : 'This entry was just updated by another editor.';
+  String get aboutConflictServerLabel => isVi ? 'Bản trên máy chủ' : 'Server version';
+  String get aboutConflictDraftLabel => isVi ? 'Bản nháp của bạn' : 'Your draft';
+  String get aboutConflictReload => isVi ? 'Tải bản mới' : 'Load latest';
+  String get aboutConflictOverwrite => isVi ? 'Ghi đè bằng bản của tôi' : 'Overwrite with mine';
+  String get aboutReaderSyncing => isVi ? 'Đang tải quyền chỉnh sửa...' : 'Loading edit permissions...';
+  String get aboutSyncFail => isVi ? 'Không thể đồng bộ mục giới thiệu từ máy chủ.' : 'Could not sync about content from server.';
+  String aboutUpdatedBy(String name) => isVi ? 'Cập nhật gần nhất: $name' : 'Last updated by: $name';
+  String get onboardingInvalidUrl => isVi
+      ? 'Địa chỉ máy chủ không hợp lệ (ví dụ: https://example.com hoặc http://192.0.2.10:8000).'
+      : 'Invalid server address (e.g. https://example.com or http://192.0.2.10:8000).';
+  String get serverChecking => isVi ? 'Đang kiểm tra kết nối...' : 'Checking connection...';
+  String get serverConnected => isVi ? 'Đã kết nối máy chủ' : 'Connected to server';
+  String get serverUnreachable => isVi ? 'Đã lưu địa chỉ · chưa kết nối được' : 'Address saved · unreachable';
+  String get serverCheckBtn => isVi ? 'Kiểm tra kết nối' : 'Check connection';
+  String get legacyImportTitle => isVi ? 'Tìm thấy dữ liệu cũ từ bản 0.0.8' : 'Found legacy 0.0.8 data';
+  String legacyImportSummary(int historyCount, int creationsCount) {
+    final parts = <String>[
+      if (historyCount > 0) (isVi ? '$historyCount mục lịch sử' : '$historyCount history entries'),
+      if (creationsCount > 0) (isVi ? '$creationsCount bản nhạc Local AI' : '$creationsCount Local AI tracks'),
+    ];
+    return isVi
+        ? 'Có ${parts.join(' và ')} chưa gắn với tài khoản hiện tại. Dữ liệu gốc sẽ được giữ nguyên.'
+        : 'Found ${parts.join(' and ')} not linked to the current account. Originals will be kept intact.';
+  }
+  String legacyImportConfirmBody(String target) => isVi
+      ? 'Sao chép dữ liệu cũ (0.0.8) vào "$target"? Bản gốc vẫn được giữ nguyên và không bị trùng lặp.'
+      : 'Copy legacy (0.0.8) data into "$target"? Original data remains intact without duplicates.';
+  String get legacyImportBtn => isVi ? 'Nhập vào tài khoản này' : 'Import to this account';
+  String get legacyDismissBtn => isVi ? 'Bỏ qua' : 'Dismiss';
+  String get legacyHistoryFull => isVi
+      ? 'Lịch sử đã đủ 200 mục. Các mục chưa nhập vẫn còn trong bản gốc. Bạn có thể nhập tiếp khi còn chỗ.'
+      : 'History is full (200 entries). Unimported entries remain in the original. Retry when space is available.';
+  String legacyImportDone(int historyCount, int creationsCount) => isVi
+      ? 'Đã nhập $historyCount mục lịch sử và $creationsCount bản nhạc Local AI (giữ nguyên bản gốc).'
+      : 'Imported $historyCount history entries and $creationsCount Local AI tracks (originals kept).';
+  String taskDownloadStarted(String name) => isVi ? 'Đã bắt đầu tải xuống $name' : 'Started downloading $name';
+  String get historyLoading => isVi ? 'Đang tải lịch sử...' : 'Loading history...';
+  String get historyLoadMore => isVi ? 'Tải thêm' : 'Load more';
+  String colabKindLabel(String kind) => switch (kind) {
+        'cover' => navCover,
+        'sing_original' => isVi ? 'Hát giai điệu di sản' : 'Sing heritage tune',
+        'sing_new_lyrics' => isVi ? 'Hát lời mới' : 'Sing new lyrics',
+        _ => navCreation,
+      };
+  String get practiceGradedNotSaved => isVi
+      ? 'Đã chấm điểm nhưng chưa lưu được lên máy chủ. Điểm đã xếp hàng đồng bộ lại, không cần gửi lại bản thu.'
+      : 'Graded, but saving to server failed. Score queued for sync without re-uploading audio.';
 }

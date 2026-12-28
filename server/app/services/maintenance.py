@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import crud
-from ..database.models import HeritageItem
+from ..database.models import HeritageItem, Task
+from ..storage import manager
 
 
 def _cleanup_dir(
@@ -113,6 +114,11 @@ def _cleanup_lesson_cache(dir_path: Path, retention_days: int) -> dict:
 def run_storage_cleanup(db: Session) -> dict:
     storage_root = Path(settings.storage_dir)
     protected_generated = crud.saved_task_ids(db)
+    covers = db.query(Task.id).filter(
+        Task.kind == "cover", Task.status.in_(("colab_wait", "colab_sent", "colab_ready", "colab_gpu", "colab_mac", "queued", "running", "error")),
+        Task.params_json.contains('"colab_consent":'),
+    )
+    protected_covers = {manager.colab_source(tid).stem for tid, in covers}
     return {
         "generated": _cleanup_dir(
             storage_root / "generated",
@@ -135,7 +141,7 @@ def run_storage_cleanup(db: Session) -> dict:
         "lesson_cache": _cleanup_lesson_cache(storage_root / "analysis" / "lessons", settings.lesson_cache_retention_days),
         "restored": _cleanup_dir(storage_root / "heritage" / "restored", settings.restored_retention_days),
         "musicxml": _cleanup_dir(storage_root / "heritage" / "musicxml", settings.musicxml_retention_days),
-        "temp": _cleanup_dir(storage_root / "temp", 1),
+        "temp": _cleanup_dir(storage_root / "temp", 1, protected_stems=protected_covers),
         "lesson_samples_orphan": _cleanup_orphan_lesson_samples(db),
     }
 

@@ -105,6 +105,31 @@ MIGRATION_COLUMNS = {
         "used_count": "INTEGER DEFAULT 0 NOT NULL",
         "expires_at": "DATETIME",
     },
+    "about_entries": {
+        "sort_order": "INTEGER DEFAULT 0 NOT NULL",
+        "tag_vi": "VARCHAR(128) DEFAULT '' NOT NULL",
+        "tag_en": "VARCHAR(128) DEFAULT '' NOT NULL",
+        "title_en": "VARCHAR(256) DEFAULT '' NOT NULL",
+        "subtitle_vi": "VARCHAR(512) DEFAULT '' NOT NULL",
+        "subtitle_en": "VARCHAR(512) DEFAULT '' NOT NULL",
+        "summary_vi": "TEXT DEFAULT '' NOT NULL",
+        "summary_en": "TEXT DEFAULT '' NOT NULL",
+        "highlights_json_vi": "TEXT DEFAULT '[]' NOT NULL",
+        "highlights_json_en": "TEXT DEFAULT '[]' NOT NULL",
+        "match_terms_json": "TEXT DEFAULT '[]' NOT NULL",
+        "motif": "VARCHAR(32) DEFAULT 'lotus' NOT NULL",
+        "accent_index": "INTEGER DEFAULT 0 NOT NULL",
+        "source_url": "VARCHAR(512) DEFAULT '' NOT NULL",
+        "source_label_vi": "VARCHAR(256) DEFAULT '' NOT NULL",
+        "source_label_en": "VARCHAR(256) DEFAULT '' NOT NULL",
+        "image_filename": "VARCHAR(256) DEFAULT '' NOT NULL",
+        "image_rev": "INTEGER DEFAULT 0 NOT NULL",
+        "content_version": "INTEGER DEFAULT 1 NOT NULL",
+        "is_builtin": "INTEGER DEFAULT 0 NOT NULL",
+        "created_by": "VARCHAR(64)",
+        "updated_by": "VARCHAR(64)",
+        "updated_at": "DATETIME",
+    },
 }
 
 
@@ -128,6 +153,7 @@ def _ensure_schema_version():
 PERFORMANCE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_audio_files_item_kind ON audio_files (item_id, kind)",
     "CREATE INDEX IF NOT EXISTS ix_tasks_user_created ON tasks (user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_user_kind_created ON tasks (user_id, kind, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_tasks_status_finished ON tasks (status, finished_at)",
     "CREATE INDEX IF NOT EXISTS ix_heritage_visibility_created ON heritage_items (visibility, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_heritage_owner ON heritage_items (owner_user_id)",
@@ -136,6 +162,7 @@ PERFORMANCE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_artifact_owners_user_kind ON artifact_owners (user_id, kind)",
     "CREATE INDEX IF NOT EXISTS ix_artifact_access_user ON artifact_access (user_id)",
     "CREATE INDEX IF NOT EXISTS ix_users_role_active ON users (role, active)",
+    "CREATE INDEX IF NOT EXISTS ix_about_entries_topic_sort ON about_entries (topic, sort_order, created_at)",
 )
 
 
@@ -171,6 +198,13 @@ def init_db():
             text("UPDATE invite_codes SET used_count = 1 WHERE used_by IS NOT NULL AND used_count = 0")
         )
     _enforce_admin_truong()
+    from .seed_about import seed_default_about_entries
+
+    db = SessionLocal()
+    try:
+        seed_default_about_entries(db)
+    finally:
+        db.close()
 
 
 def _enforce_admin_truong():

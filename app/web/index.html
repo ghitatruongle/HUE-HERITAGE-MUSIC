@@ -3,7 +3,13 @@
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="HUE HERITAGE MUSIC - AI Preserving, Teaching &amp; Restoring Hue Traditional Music (Ca Hue, Court Music, Traditional Instruments).">
+  <meta name="description" content="Khám phá di sản âm nhạc Huế, nghe và luyện hát theo từng câu. Explore the music of Huế and practise singing phrase by phrase.">
+  <meta property="og:title" content="Hue Heritage Music">
+  <meta property="og:description" content="Khám phá Ca Huế, Nhã nhạc và nhạc cụ truyền thống. Luyện hát theo từng câu.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://hueheritagemusic.space/icons/Icon-512.png">
+  <meta property="og:image:alt" content="Hue Heritage Music">
+  <link rel="canonical" href="https://hueheritagemusic.space/">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#5B3B8C" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0E0F17" media="(prefers-color-scheme: dark)">
@@ -87,6 +93,15 @@
       max-width: 280px;
       padding: 0 16px;
     }
+    #loading-container { overflow: auto; text-align: center; padding: 18px; box-sizing: border-box; }
+    #loading-container p { color: #eee9f5; font-size: 15px; margin: 0 0 10px; max-width: 420px; line-height: 1.45; }
+    #loading-container p[lang=en] { color: #cfc3e2; font-size: 13px; margin-bottom: 20px; }
+    #loading-container button, #loading-container a { display: inline-block; font: inherit; font-weight: 600; color: #27183c; background: #f1d58e; border: 0; border-radius: 20px; padding: 10px 18px; margin-top: 14px; cursor: pointer; }
+    #loading-container details { margin: 14px auto; color: #eee9f5; }
+    #loading-container summary { cursor: pointer; }
+    #loading-container details img { margin-top: 10px; }
+    @media (max-height: 490px) { #loading-container { justify-content: flex-start; } .logo-box { flex-shrink: 0; } }
+    @media (prefers-reduced-motion: reduce) { #loading-container .spinner { animation: none; } }
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
@@ -99,17 +114,44 @@
       <img src="splash/img/dark-4x.png" alt="Hue Heritage Music Logo" decoding="sync" fetchpriority="high" onerror="this.style.display='none'">
     </div>
     <div class="brand-title">HUE HERITAGE MUSIC</div>
-    <div class="brand-subtitle">Hue Heritage AI Platform</div>
+    <div class="brand-subtitle">Di sản âm nhạc Huế</div>
+    <p>Nghe Ca Huế, khám phá Nhã nhạc và luyện hát từng câu.</p>
+    <p lang="en">Explore the music of Huế and practise singing one phrase at a time.</p>
     <div class="spinner"></div>
-    <div id="loading-fallback">Loading is taking longer than expected. Please check your connection and reload.</div>
+    <div id="loading-fallback" role="status">
+      <span id="message">Ứng dụng tải lâu hơn dự kiến. Hãy kiểm tra kết nối.</span><br>
+      <button id="retry" type="button">Thử lại</button>
+    </div>
+    <details><summary>Mở trên điện thoại · Open on phone</summary>
+      <img src="icons/open-on-phone.png" width="172" height="172" alt="QR Hue Heritage Music"><br>
+      <a href="gioi-thieu.html">Giới thiệu · About</a>
+    </details>
+    <noscript><p>Hãy bật JavaScript để mở ứng dụng.</p></noscript>
   </div>
   <script>
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (reg && reg.active && reg.active.scriptURL.endsWith('/practice_worker.js') && !reg.installing && !reg.waiting) {
+          return reg.update()
+        }
+      }).catch(function () {})
+    }
+    const retry = document.getElementById('retry')
+    if (navigator.language.toLowerCase().startsWith('en')) {
+      document.getElementById('message').textContent = 'The app is taking longer than expected. Check your connection.'
+      retry.textContent = 'Retry'
+    }
+    retry.onclick = () => location.reload()
     var fallbackTimer = setTimeout(function () {
       var msg = document.getElementById('loading-fallback');
       if (msg) msg.style.display = 'block';
     }, 15000);
     window.addEventListener('flutter-first-frame', function () {
-      clearTimeout(fallbackTimer);
+      performance.mark('hhm-first-frame')
+      clearTimeout(fallbackTimer)
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('practice_worker.js', {updateViaCache: 'none'}).catch(() => {})
+      }
       var loader = document.getElementById('loading-container');
       if (loader) {
         loader.style.pointerEvents = 'none';

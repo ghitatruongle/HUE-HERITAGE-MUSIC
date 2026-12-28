@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -34,13 +35,8 @@ class OfflineLessonStorageImpl {
     return name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
   }
 
-  Future<void> writeText(String name, String content) async {
-    try {
-      final dir = await _baseDir();
-      final f = File('${dir.path}/${_safeName(name)}');
-      f.writeAsStringSync(content);
-    } catch (_) {}
-  }
+  Future<bool> writeText(String name, String content) =>
+      writeBytes(name, utf8.encode(content));
 
   Future<String?> readText(String name) async {
     try {
@@ -57,8 +53,16 @@ class OfflineLessonStorageImpl {
     try {
       final dir = await _baseDir();
       final f = File('${dir.path}/${_safeName(name)}');
-      await f.writeAsBytes(bytes);
-      return f.existsSync() && f.lengthSync() == bytes.length;
+      final temp = await dir.createTemp('pending_');
+      try {
+        final part = File('${temp.path}/item');
+        await part.writeAsBytes(bytes, flush: true);
+        if (await part.length() != bytes.length) return false;
+        await part.rename(f.path);
+        return true;
+      } finally {
+        await temp.delete(recursive: true);
+      }
     } catch (_) {
       return false;
     }

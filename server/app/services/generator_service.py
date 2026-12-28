@@ -1,15 +1,20 @@
 import collections
+import json
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Optional
 
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+
 from ..ai import ace_step_engine, lora_adapter
 from ..audio_access import sign_path
 from ..config import settings
 from ..database.session import SessionLocal
 from ..database import crud
+from ..database.models import Task
 from ..storage import manager
 from . import heritage_service
 
@@ -91,9 +96,9 @@ def _ensure_workers_locked() -> None:
     global _WORKERS_STARTED
     target = max(1, int(settings.generation_concurrency))
     while _WORKERS_STARTED < target:
-        _WORKERS_STARTED += 1
-        t = threading.Thread(target=_fifo_worker_loop, name=f"hhm-gen-{_WORKERS_STARTED}", daemon=True)
+        t = threading.Thread(target=_fifo_worker_loop, name=f"hhm-gen-{_WORKERS_STARTED + 1}", daemon=True)
         t.start()
+        _WORKERS_STARTED += 1
 
 
 def _fifo_worker_loop() -> None:
@@ -149,12 +154,32 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
     params = {"prompt": prompt, "duration": duration, "lora": lora, "strength": strength, "seed": seed, **extra}
     db = SessionLocal()
     try:
-        saved = crud.create_task(db, kind, params, user_id=user_id)
-        tid = saved.id
-        if reason:
-            crud.update_task(db, saved.id, status=status, error=reason, finished=True)
+        key = extra.get("request_id")
+        if key and user_id:
+            tid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"hhm:music:{user_id}:{key}"))
+            db.add(Task(id=tid, kind=kind, user_id=user_id, status=status,
+                        params_json=json.dumps(params), error=reason,
+                        finished_at=crud._utc_now() if reason else None))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                prior = db.get(Task, tid)
+                if not prior or prior.user_id != user_id or prior.kind != kind:
+                    raise HTTPException(409, "Conflicting music request") from None
+                original = json.loads(prior.params_json)
+                original.pop("uploaded_src_path", None)
+                params.pop("uploaded_src_path", None)
+                if original != params:
+                    raise HTTPException(409, "Conflicting music request") from None
+                return {**get_task(tid), "replayed": True}
         else:
-            crud.update_task(db, saved.id, status="queued")
+            saved = crud.create_task(db, kind, params, user_id=user_id)
+            tid = saved.id
+            if reason:
+                crud.update_task(db, saved.id, status=status, error=reason, finished=True)
+            else:
+                crud.update_task(db, saved.id, status="queued")
     finally:
         db.close()
     task = {"id": tid, "kind": kind, "status": status, "created_at": time.time(), "user_id": user_id}
@@ -173,20 +198,22 @@ def create_task(kind, prompt, duration, lora, strength, seed, extra=None, user_i
         TASKS[tid] = task
         snapshot = dict(task)
     if status == "queued":
-        changed = []
-        with _QUEUE_COND:
-            _FIFO_QUEUE.append((tid, tid, prompt, duration, seed, lora, strength, dict(extra), kind))
-            if _ACTIVE_WORKERS < max(1, int(settings.generation_concurrency)):
-                pass
-            changed = _update_queue_positions_locked()
-            _ensure_workers_locked()
-            _QUEUE_COND.notify()
-        for ctid in changed:
-            _notify_task_update(ctid)
+        enqueue((tid, tid, prompt, duration, seed, lora, strength, dict(extra), kind))
         with TASKS_LOCK:
             snapshot = dict(TASKS.get(tid, snapshot))
     _notify_task_update(tid)
     return snapshot
+
+
+def enqueue(entry):
+    with _QUEUE_COND:
+        _ensure_workers_locked()
+        _FIFO_QUEUE.append(entry)
+        changed = _update_queue_positions_locked()
+        _QUEUE_COND.notify()
+    for tid in changed:
+        _notify_task_update(tid)
+    _notify_task_update(entry[0])
 
 
 def _fold_extra(prompt: str, extra: dict) -> str:
@@ -322,6 +349,22 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
             db_check.close()
 
     db = SessionLocal()
+    batch = bool((extra or {}).get("batch"))
+
+    def record(status, result=None, error=None, finished=False):
+        if not batch:
+            crud.update_task(db, db_task_id, status=status, result=result, error=error, finished=finished)
+            return True
+        values = {"status": status, "error": error or ""}
+        if result:
+            values["result_json"] = json.dumps(result)
+        if finished:
+            values["finished_at"] = crud._utc_now()
+        expected = "queued" if status == "running" else "running"
+        changed = db.query(Task).filter_by(id=db_task_id, status=expected).update(values)
+        db.commit()
+        return bool(changed)
+
     trimmed_path: Optional[Path] = None
     try:
         if _cancelled():
@@ -331,8 +374,9 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
             if task is not None:
                 task["status"] = "running"
                 task.pop("queue_position", None)
+        if not record("running"):
+            return
         _notify_task_update(tid)
-        crud.update_task(db, db_task_id, status="running")
         extra_data = extra or {}
         lyrics_text = str(extra_data.get("lyrics") or "")
         is_inst = _is_instrumental_request(extra_data, lyrics_text)
@@ -362,6 +406,8 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
         if extra_data.get("timesignature") not in (None, ""):
             gen_kwargs["timesignature"] = str(extra_data.get("timesignature"))
         result = ace_step_engine.generate(engine_prompt, duration, seed, **gen_kwargs)
+        if batch and _cancelled():
+            raise ace_step_engine.GenerationCancelled("cancelled")
         audio_bytes = result["audio"]
         ext = "wav" if len(audio_bytes) >= 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE" else "mp3"
         dest = manager.generated_dir() / f"{tid}.{ext}"
@@ -373,13 +419,13 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
                 task["status"] = "done"
                 task["audio_url"] = audio_url
                 task["info"] = result.get("info", "")
-        crud.update_task(
-            db,
-            db_task_id,
+        recorded = record(
             status="done",
             result={"audio_url": audio_url, "info": result.get("info", "")},
             finished=True,
         )
+        if not recorded:
+            dest.unlink(missing_ok=True)
         _notify_task_update(tid)
     except ace_step_engine.GenerationCancelled:
         with TASKS_LOCK:
@@ -389,7 +435,7 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
                 task["reason"] = "cancelled by user"
                 task.pop("cancel_requested", None)
                 task.pop("queue_position", None)
-        crud.update_task(db, db_task_id, status="cancelled", error="cancelled by user", finished=True)
+        record("cancelled", error="cancelled by user", finished=True)
         _notify_task_update(tid)
     except Exception as e:
         from ..services.task_error import safe_task_error
@@ -404,12 +450,13 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
                 task.pop("queue_position", None)
 
         db.rollback()
-        crud.update_task(db, db_task_id, status="error", error=safe_err, finished=True)
+        record("error", error=safe_err, finished=True)
         _notify_task_update(tid)
     finally:
         if trimmed_path is not None:
             _unlink_temp_if_safe(str(trimmed_path))
-        _unlink_temp_if_safe(str((extra or {}).get("uploaded_src_path") or ""))
+        if not batch or db.query(Task.id).filter(Task.id == tid, Task.status.in_(("done", "cancelled"))).first():
+            _unlink_temp_if_safe(str((extra or {}).get("uploaded_src_path") or ""))
         db.close()
 
 
@@ -470,8 +517,20 @@ def cancel_task(task_id):
         row = crud.get_task(db, task_id)
         if not row:
             return None
+        if row.status in ("colab_wait", "colab_sent", "colab_ready", "colab_gpu", "colab_mac"):
+            changed = db.query(Task).filter(Task.id == task_id, Task.status.in_(("colab_wait", "colab_sent", "colab_ready", "colab_gpu", "colab_mac", "running", "queued"))).update(
+                dict(status="cancelled", error="cancelled by user", finished_at=crud._utc_now()))
+            db.commit()
+            if changed:
+                _unlink_temp_if_safe(str(manager.colab_source(task_id)))
+                _notify_task_update(task_id)
+            db.refresh(row)
+            return crud.task_to_dict(row)
         if row.status in ("running", "pending", "queued"):
-            crud.update_task(db, task_id, status="cancelled", error="cancelled by user", finished=True)
+            db.query(Task).filter(Task.id == task_id, Task.status.in_(("running", "pending", "queued"))).update(
+                dict(status="cancelled", error="cancelled by user", finished_at=crud._utc_now()))
+            db.commit()
+            _notify_task_update(task_id)
             row = crud.get_task(db, task_id)
         payload = crud.task_to_dict(row)
         if payload.get("error") and not payload.get("reason"):

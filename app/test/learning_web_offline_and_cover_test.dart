@@ -763,7 +763,9 @@ void main() {
     );
     expect(localReq, isNotEmpty);
     expect(localReq.first.headers['X-Hue-Client'], 'native-app');
-    expect(File('${isolatedDir.path}/offline_lessons/sec_srv_lesson_1_0.wav').existsSync(), isTrue);
+    final saved = await tester.runAsync(() => OfflineLessonStore.scoped(server.baseUrl,null).loadSectionAudio('srv_lesson_1',0));
+    expect(saved, isNotNull);
+    expect(AudioWavUtils.isRiffWav(saved!),isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -823,8 +825,24 @@ void main() {
       adapter.requests.any((r) => r.uri.path.endsWith('/api/lessons/srv_lesson_1/sections/0/audio.wav')),
       isTrue,
     );
-    expect(File('${isolatedDir.path}/offline_lessons/sec_srv_lesson_1_0.wav').existsSync(), isTrue);
+    final saved = await tester.runAsync(() => OfflineLessonStore.scoped(server.baseUrl,null).loadSectionAudio('srv_lesson_1',0));
+    expect(saved, isNotNull);
+    expect(AudioWavUtils.isRiffWav(saved!),isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  test('Unvoiced or missing references cannot be inferred from a take', () async {
+    for (final f0 in [<double>[], List.filled(24, 0.0), List.filled(24, double.nan)]) {
+      final lesson = LessonDetail.fromJson({
+        'id': 'missing',
+        'sections': [{'index': 0, 'start': 0, 'end': 1, 'duration': 1}],
+        'contour': {'times': List.generate(f0.length, (i) => i / 25), 'f0': f0},
+      });
+      await expectLater(LocalLessonEngine.gradeSection(
+        lesson: lesson, section: lesson.sections.first,
+        rawBytes: AudioWavUtils.ensureWavBytes(_pcm16Sine(220, 1.0))),
+        throwsA(isA<FormatException>().having((e) => e.message, 'code', 'reference_invalid')));
+    }
   });
 
   test('LocalLessonEngine filters cues and OfflineLessonStore invalidates changed sections', () async {
@@ -852,7 +870,7 @@ void main() {
         contourF0: const [220.0, 220.0],
       ),
     );
-    await store.saveSectionAudio('l_inv', 0, Uint8List.fromList([1, 2, 3, 4]));
+    await store.saveSectionAudio('l_inv', 0, AudioWavUtils.ensureWavBytes(_pcm16Sine(220, 0.5)));
     expect(await store.hasSectionAudio('l_inv', 0), isTrue);
 
     await store.saveLessonDetail(
@@ -1056,7 +1074,7 @@ void main() {
         contourF0: const [220.0, 220.0],
       ),
     );
-    await store.saveSectionAudio('l_rev', 0, Uint8List.fromList([1, 2, 3, 4]));
+    await store.saveSectionAudio('l_rev', 0, AudioWavUtils.ensureWavBytes(_pcm16Sine(220, 0.5)));
     expect(await store.hasSectionAudio('l_rev', 0), isTrue);
 
     await store.saveLessonDetail(

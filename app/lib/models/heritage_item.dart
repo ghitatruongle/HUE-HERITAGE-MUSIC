@@ -77,6 +77,18 @@ class HeritageItem {
     this.bpm,
   });
 
+  static String searchKey(String text) {
+    var folded = text.trim().toLowerCase().replaceAll(RegExp(r'[\u0300-\u036f]'), '');
+    const groups = {
+      'a':'àáảãạăằắẳẵặâầấẩẫậ', 'e':'èéẻẽẹêềếểễệ','i':'ìíỉĩị',
+      'o':'òóỏõọôồốổỗộơờớởỡợ','u':'ùúủũụưừứửữự','y':'ỳýỷỹỵ','d':'đ',
+    };
+    for (final group in groups.entries) {
+      folded = folded.replaceAll(RegExp('[${group.value}]'),group.key);
+    }
+    return folded;
+  }
+
   bool get isLocalCreation => localAudioPath.isNotEmpty;
 
   bool get hasYoutube => YoutubeSource.resolve(youtubeId, youtubeUrl).isNotEmpty;
@@ -171,8 +183,8 @@ class HeritageItem {
       s.heritageMetaInstruments: instruments,
       s.heritageMetaRecorded: recordedTime,
       s.heritageMetaLocation: location,
-      s.heritageMetaSource: source,
-      s.heritageMetaLicense: license,
+      s.heritageMetaSource: isLocalCreation ? s.localAiModeLocal : (source.trim().isEmpty ? s.unverifiedSource : source),
+      s.heritageMetaLicense: license.trim().isEmpty ? s.unverifiedSource : license,
       if (bpm != null) 'BPM': bpm!.toStringAsFixed(0),
     };
     rows.removeWhere((_, v) => v.isEmpty);

@@ -7,10 +7,12 @@ import '../../api/endpoints/heritage_api.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/heritage_item.dart';
+import '../../services/about_content_provider.dart';
 import '../../services/auth_service.dart';
 import '../../services/feature_flags_provider.dart';
 import '../../services/history_service.dart';
 import '../../services/local_ai/local_ai_controller.dart';
+import '../../services/local_ai/local_creations_store.dart';
 import '../../services/locale_provider.dart';
 import '../../services/music_backend/music_generation_backend.dart';
 import '../../services/practice_resume.dart';
@@ -55,6 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _trackedUser;
   String? _trackedServer;
   String? _flagsAttemptedServer;
+  String? _aboutAttemptedServer;
   String? _featuredAttemptedServer;
   List<HeritageItem> _featured = const [];
   List<HeritageItem> _archive = const [];
@@ -161,6 +164,18 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     }
+    if (server.hasServer && _aboutAttemptedServer != server.baseUrl) {
+      _aboutAttemptedServer = server.baseUrl;
+      final about = AboutContentProvider.maybeOf(context, listen: false);
+      if (about != null) {
+        Future.microtask(() {
+          if (mounted) {
+            about.resetForServerSwitch();
+            unawaited(about.refresh(server.api.dio, serverUrl: server.baseUrl, silent: true));
+          }
+        });
+      }
+    }
     if (server.hasServer && _featuredAttemptedServer != server.baseUrl) {
       _archive = const [];
       _featured = const [];
@@ -188,24 +203,38 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     final loggedOut = _trackedUser != null && curUser == null;
+    final loggedIn = _trackedUser == null && curUser != null;
     final userSwitched = _trackedUser != null && curUser != null && curUser != _trackedUser;
     final serverSwitched =
         _trackedServer != null && _trackedServer!.isNotEmpty && curServer.isNotEmpty && curServer != _trackedServer;
     _trackedUser = curUser;
     _trackedServer = curServer;
-    if (loggedOut || userSwitched || serverSwitched) {
-      _mcpDialogShown = false;
-      _sessionEpoch++;
-      AvatarView.clearCache();
-      final sessionMedia = context.read<SessionMedia>();
+    if (loggedOut || loggedIn || userSwitched || serverSwitched) {
+      final clearSessionState = loggedOut || userSwitched || serverSwitched;
+      final sessionMedia = clearSessionState ? context.read<SessionMedia>() : null;
+      if (clearSessionState) {
+        _mcpDialogShown = false;
+        _sessionEpoch++;
+        AvatarView.clearCache();
+      }
       final history = context.read<HistoryService>();
+      final localStore = LocalCreationsStore.maybeOf(context, listen: false);
       Future.microtask(() {
-        PracticeResume.clear();
-        VideoResume.clear();
-        HeritageListScreen.pendingItemId.value = null;
-        sessionMedia.clearRecording();
+        if (clearSessionState) {
+          PracticeResume.clear();
+          VideoResume.clear();
+          HeritageListScreen.pendingItemId.value = null;
+          sessionMedia?.clearRecording();
+        }
         if (mounted) {
-          unawaited(history.clear());
+          final liveServer = server.baseUrl;
+          final liveUser = auth.isLoggedIn ? auth.username : null;
+          final liveOrigin = ServerConfig.originOf(liveServer);
+          final liveVerified = liveUser != null && liveOrigin.isNotEmpty && auth.tokenOrigin == liveOrigin;
+          unawaited(history.selectAccount(liveServer, liveUser, verified: liveVerified));
+          if (localStore != null) {
+            unawaited(localStore.selectAccount(liveServer, liveUser, verified: liveVerified));
+          }
         }
       });
     }
@@ -474,15 +503,6 @@ class _HomeContent extends StatelessWidget {
     final quick = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: HueIcon(HueIcons.menuBook, color: scheme.primary, decorative: true),
-          title: Text(strings.navAbout),
-          subtitle: Text(strings.aboutOverview),
-          trailing: const HueIcon(HueIcons.chevronRight, decorative: true),
-          onTap: onOpenAbout,
-        ),
-        const SizedBox(height: AppSpacing.md),
         Text(strings.quickAccessTitle, style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: AppSpacing.sm),
         Wrap(
@@ -522,6 +542,8 @@ class _HomeContent extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           _buildHeroHeader(context, strings, server),
           const SizedBox(height: AppSpacing.lg),
+          quick,
+          const SizedBox(height: AppSpacing.lg),
           if (featured.isNotEmpty)
             ValueListenableBuilder<String?>(
               valueListenable: VideoResume.latest,
@@ -544,19 +566,21 @@ class _HomeContent extends StatelessWidget {
                     Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Expanded(flex: 3, child: list),
                       const SizedBox(width: AppSpacing.xxl),
-                      Expanded(flex: 2, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                        study, const SizedBox(height: AppSpacing.xl), quick,
-                      ])),
+                      Expanded(flex: 2, child: study),
                     ])
                   else ...[study, const SizedBox(height: AppSpacing.md), list],
                 ]);
               },
             )
           else if (resume != null) study,
-          if (featured.isEmpty || !wide || low) ...[
-            const SizedBox(height: AppSpacing.lg),
-            quick,
-          ],
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: HueIcon(HueIcons.menuBook, color: scheme.primary, decorative: true),
+            title: Text(strings.navAbout),
+            subtitle: Text(strings.aboutOverview),
+            trailing: const HueIcon(HueIcons.chevronRight, decorative: true),
+            onTap: onOpenAbout,
+          ),
           const SizedBox(height: AppSpacing.xl),
           _buildRecentSection(context, strings),
           const SizedBox(height: AppSpacing.xxl),

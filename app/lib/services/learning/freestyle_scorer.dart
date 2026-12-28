@@ -79,7 +79,7 @@ FreestyleScoreResult scoreFreestyleAnchors(
   final matched = <(int, double, double)>[];
   for (var i = 0; i < refCents.length; i++) {
     final u = takeCents[i];
-    if (u != null) {
+    if (u != null && u.isFinite && refCents[i].isFinite) {
       matched.add((i, refCents[i], u));
     }
   }
@@ -95,7 +95,7 @@ FreestyleScoreResult scoreFreestyleAnchors(
   final nMatched = matched.length;
   final principalUser = principalUserCount == null
       ? nMatched
-      : (principalUserCount < 0 ? 0 : principalUserCount);
+      : (principalUserCount < nMatched ? nMatched : principalUserCount);
   final denom = nRef + principalUser;
   final coverage = denom > 0 ? (2.0 * nMatched / denom) : 0.0;
 
