@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import threading
 import time
 
@@ -10,6 +11,8 @@ ENGINE = "ACE-Step 1.5"
 POLL_INTERVAL = 3.0
 POLL_TIMEOUT = 900.0
 AVAILABILITY_TTL = 15.0
+LORA_LOAD_TIMEOUT = 120.0
+LORA_CTRL_TIMEOUT = 30.0
 DEFAULT_INFERENCE_STEPS = 32
 DEFAULT_GUIDANCE_SCALE = 4.0
 DEFAULT_SAMPLER_MODE = "euler"
@@ -86,10 +89,64 @@ def _ensure_initialized():
             raise EngineUnavailable("model initialization failed")
 
 
-def _post_lora_endpoint(path: str, payload: dict) -> bool:
-    r = _http_post(_api_url() + path, json=payload, timeout=15.0)
+def _post_lora_endpoint(path: str, payload: dict, timeout: float = LORA_CTRL_TIMEOUT) -> bool:
+    r = _http_post(_api_url() + path, json=payload, timeout=timeout)
     if getattr(r, "status_code", 200) in (404, 405):
         return False
+    r.raise_for_status()
+    return True
+
+
+def _audio_mime(path: Path) -> str:
+    return {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+    }.get(path.suffix.lower(), "application/octet-stream")
+
+
+def _remote_lora_status():
+    if httpx.post is not _ORIG_HTTPX_POST and httpx.get is _ORIG_HTTPX_GET:
+        return None
+    try:
+        r = _http_get(_api_url() + "/v1/lora/status", timeout=5.0)
+        if getattr(r, "status_code", 0) != 200:
+            return None
+        body = r.json()
+        if isinstance(body, dict) and isinstance(body.get("data"), dict):
+            return body["data"]
+        if isinstance(body, dict) and "lora_loaded" in body:
+            return body
+    except Exception:
+        return None
+    return None
+
+
+def _unload_remote_lora() -> None:
+    try:
+        _post_lora_endpoint("/v1/lora/toggle", {"use_lora": False}, timeout=LORA_CTRL_TIMEOUT)
+    except Exception:
+        pass
+    try:
+        _post_lora_endpoint("/v1/lora/unload", {}, timeout=LORA_LOAD_TIMEOUT)
+    except Exception:
+        pass
+    _LORA_STATE["loaded_path"] = ""
+    _LORA_STATE["active"] = False
+    _LORA_STATE["scale"] = None
+
+
+def _load_remote_lora(resolved: str) -> bool:
+    r = _http_post(_api_url() + "/v1/lora/load", json={"lora_path": resolved}, timeout=LORA_LOAD_TIMEOUT)
+    if getattr(r, "status_code", 200) in (404, 405):
+        return False
+    if getattr(r, "status_code", 200) == 400 and "already" in (getattr(r, "text", "") or "").lower():
+        _unload_remote_lora()
+        r = _http_post(_api_url() + "/v1/lora/load", json={"lora_path": resolved}, timeout=LORA_LOAD_TIMEOUT)
+        if getattr(r, "status_code", 200) in (404, 405):
+            return False
     r.raise_for_status()
     return True
 
@@ -100,20 +157,21 @@ def _sync_remote_lora(lora: str, strength: float) -> str:
         from . import lora_adapter
         resolved = lora_adapter.resolve(lora) or ""
     with _LORA_SYNC_LOCK:
+        remote = _remote_lora_status()
+        remote_loaded = bool(remote.get("lora_loaded")) if isinstance(remote, dict) else None
         if resolved:
-            if _LORA_STATE["loaded_path"] != resolved:
-                if _post_lora_endpoint("/v1/lora/load", {"lora_path": resolved}):
+            already_same = _LORA_STATE["loaded_path"] == resolved and remote_loaded is not False
+            if not already_same:
+                if remote_loaded is True or (_LORA_STATE["loaded_path"] and _LORA_STATE["loaded_path"] != resolved):
+                    _unload_remote_lora()
+                if _load_remote_lora(resolved):
                     _LORA_STATE["loaded_path"] = resolved
             if _post_lora_endpoint("/v1/lora/toggle", {"use_lora": True}):
                 _LORA_STATE["active"] = True
             if _post_lora_endpoint("/v1/lora/scale", {"scale": float(strength)}):
                 _LORA_STATE["scale"] = float(strength)
-        elif _LORA_STATE["loaded_path"] or _LORA_STATE["active"]:
-            _post_lora_endpoint("/v1/lora/toggle", {"use_lora": False})
-            _post_lora_endpoint("/v1/lora/unload", {})
-            _LORA_STATE["loaded_path"] = ""
-            _LORA_STATE["active"] = False
-            _LORA_STATE["scale"] = None
+        elif _LORA_STATE["loaded_path"] or _LORA_STATE["active"] or remote_loaded is True:
+            _unload_remote_lora()
     return resolved
 
 
@@ -364,10 +422,22 @@ def _release(
     _apply_metas(payload, bpm=bpm, keyscale=keyscale, timesignature=timesignature)
     if norm["task_type"] == "cover" and norm["src_audio_path"]:
         payload["task_type"] = "cover"
-        payload["src_audio_path"] = norm["src_audio_path"]
         payload["cover_noise_strength"] = norm["cover_noise_strength"]
         payload["audio_cover_strength"] = norm["audio_cover_strength"]
-    r = _http_post(_api_url() + "/release_task", json=payload, timeout=30.0)
+        src_file = Path(norm["src_audio_path"])
+        if src_file.is_file():
+            with src_file.open("rb") as fh:
+                r = _http_post(
+                    _api_url() + "/release_task",
+                    data={"param_obj": json.dumps(payload)},
+                    files={"ctx_audio": (src_file.name, fh, _audio_mime(src_file))},
+                    timeout=120.0,
+                )
+        else:
+            payload["src_audio_path"] = norm["src_audio_path"]
+            r = _http_post(_api_url() + "/release_task", json=payload, timeout=30.0)
+    else:
+        r = _http_post(_api_url() + "/release_task", json=payload, timeout=30.0)
     r.raise_for_status()
     body = r.json()
     task_id = (body.get("data") or {}).get("task_id")

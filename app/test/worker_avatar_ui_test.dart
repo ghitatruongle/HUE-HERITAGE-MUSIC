@@ -162,7 +162,7 @@ void main() {
     expect(find.byType(Switch), findsNothing);
     expect(find.byTooltip('Đặt lại mật khẩu'), findsNothing);
     expect(find.byTooltip('Xóa tài khoản'), findsNothing);
-    expect(find.text('Chế độ cộng tác viên: chỉ xem danh sách tài khoản đã đăng ký.'), findsOneWidget);
+    expect(find.text('Chế độ cộng tác viên: xem danh sách tối thiểu và cấp/thu hồi users-beta cho người dùng thường.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

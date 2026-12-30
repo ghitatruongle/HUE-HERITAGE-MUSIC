@@ -72,10 +72,8 @@ def test_w2_compare_items_server_side_supports_archive_and_upload(monkeypatch):
         db.close()
 
     client = TestClient(create_app())
-    client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "adm@x.com", "password": "AdminCmp1#2026", "invite_code": "TESTINVITE"},
-    )
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminCmp1#2026", email="adm@x.com")
     client = TestClient(create_app())
     adm_tok = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "AdminCmp1#2026"}).json()["token"]
     ah = {"Authorization": f"Bearer {adm_tok}"}
@@ -182,7 +180,7 @@ def test_w2_lifespan_no_on_event_deprecation_and_utc_progress(monkeypatch):
         with TestClient(create_app()) as client:
             r = client.get("/health")
             assert r.status_code == 200
-            assert r.json()["version"] == "0.0.9"
+            assert r.json()["version"] == "0.0.10-alpha"
             prog = client.get("/api/lessons/my-progress").json()
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", prog["server_today"])
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", prog["server_utc_now"])

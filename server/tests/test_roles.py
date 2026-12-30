@@ -9,6 +9,7 @@ from app.database.models import User
 from app.database.session import SessionLocal
 from app.main import create_app
 from app.api import auth as auth_api
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +59,7 @@ def test_admin_truong_promoted_on_startup(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123", role="user")
     logged = _login(client, settings.admin_truong_username)
     assert logged["role"] == "user"
 
@@ -92,7 +93,7 @@ def test_users_endpoint_admin_only(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     _register(client, "plainuser2")
     client = TestClient(create_app())
 
@@ -115,7 +116,7 @@ def test_me_returns_role(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     token = _login(client, settings.admin_truong_username)["token"]
     r = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})

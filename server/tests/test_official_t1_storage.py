@@ -144,10 +144,8 @@ def test_upload_quota_blocks_regular_user_and_admin_exempt(monkeypatch):
     assert me.status_code == 200
     assert me.json()["storage_quota_bytes"] == 1024 * 1024
 
-    r = client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "t1admin@x.com",
-        "password": "QuotaAdmin#2026", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("QuotaAdmin#2026", email="t1admin@x.com")
     admin_client = TestClient(create_app())
     r = admin_client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "QuotaAdmin#2026"})
     assert r.status_code == 200, r.text
@@ -191,10 +189,8 @@ def test_dedup_does_not_leak_admin_only_metadata(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     _wipe_users()
     admin_client = TestClient(create_app())
-    r = admin_client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "dk1@x.com",
-        "password": "DkAdmin#2026", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("DkAdmin#2026", email="dk1@x.com")
     TestClient(create_app())
     r = admin_client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "DkAdmin#2026"})
     admin_client.headers.update({"Authorization": f"Bearer {r.json()['token']}"})

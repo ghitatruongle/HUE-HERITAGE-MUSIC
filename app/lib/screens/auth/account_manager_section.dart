@@ -24,8 +24,11 @@ class AccountManagerSection extends StatefulWidget {
 }
 
 class _AccountManagerSectionState extends State<AccountManagerSection> {
+  final TextEditingController _searchCtrl = TextEditingController();
   final List<AccountEntry> _accounts = [];
   final Set<String> _busyIds = {};
+  String _betaFilter = 'all';
+  String _query = '';
   int _total = 0;
   bool _loading = false;
   bool _loadingMore = false;
@@ -35,6 +38,12 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
   void initState() {
     super.initState();
     _reload();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   final QueryEpoch _queryEpoch = QueryEpoch();
@@ -47,7 +56,7 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
     });
     try {
       final dio = context.read<ServerConfig>().api.dio;
-      final page = await AuthEndpoints(dio).listAccounts();
+      final page = await AuthEndpoints(dio).listAccounts(beta: _betaFilter, q: _query);
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
       setState(() {
         _accounts
@@ -68,7 +77,7 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
     final epoch = _queryEpoch.value;
     try {
       final dio = context.read<ServerConfig>().api.dio;
-      final page = await AuthEndpoints(dio).listAccounts(offset: _accounts.length);
+      final page = await AuthEndpoints(dio).listAccounts(offset: _accounts.length, beta: _betaFilter, q: _query);
       if (!mounted || !_queryEpoch.isCurrent(epoch)) return;
       final known = _accounts.map((e) => e.id).toSet();
       setState(() {
@@ -123,6 +132,58 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
         Text(
           viewerWorker ? strings.accountManagerHintWorker : strings.accountManagerHint,
           style: TextStyle(fontSize: AppFontSize.sm, color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _searchCtrl,
+          decoration: InputDecoration(
+            hintText: strings.accountSearchHint,
+            isDense: true,
+            border: const OutlineInputBorder(),
+            prefixIcon: const HueIcon(HueIcons.search, size: 18),
+            suffixIcon: _searchCtrl.text.isNotEmpty
+                ? IconButton(
+                    icon: const HueIcon(HueIcons.close, size: 16),
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      setState(() => _query = '');
+                      _reload();
+                    },
+                  )
+                : IconButton(
+                    icon: const HueIcon(HueIcons.search, size: 16),
+                    onPressed: () {
+                      setState(() => _query = _searchCtrl.text.trim());
+                      _reload();
+                    },
+                  ),
+          ),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (v) {
+            setState(() => _query = v.trim());
+            _reload();
+          },
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: AppSpacing.xs,
+          runSpacing: AppSpacing.xs,
+          children: [
+            for (final item in <(String, String)>[
+              ('all', strings.accountBetaFilterAll),
+              ('beta', strings.accountBetaFilterOnly),
+              ('non_beta', strings.accountBetaFilterNone),
+            ])
+              ChoiceChip(
+                label: Text(item.$2),
+                selected: _betaFilter == item.$1,
+                onSelected: (_) {
+                  if (_betaFilter == item.$1) return;
+                  setState(() => _betaFilter = item.$1);
+                  _reload();
+                },
+              ),
+          ],
         ),
         const SizedBox(height: 10),
         if (_loading && _accounts.isEmpty)
@@ -183,6 +244,25 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
                                       HueIcon(HueIcons.engineering, size: 13, color: AppTheme.statusReadable(context, AppStatusKind.info))
                                     else
                                       HueIcon(HueIcons.person, size: 13, color: AppTheme.statusReadable(context, AppStatusKind.info)),
+                                    if (acc.isBeta)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs, vertical: 0),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.goldReadable(context).withValues(alpha: 0.16),
+                                          borderRadius: BorderRadius.circular(AppRadius.xs),
+                                          border: Border.all(
+                                            color: AppTheme.goldReadable(context).withValues(alpha: 0.6),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          strings.authBetaBadge,
+                                          style: TextStyle(
+                                            fontSize: AppFontSize.xs,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppTheme.goldReadable(context),
+                                          ),
+                                        ),
+                                      ),
                                     if (!acc.active)
                                       HueIcon(HueIcons.block, size: 13, color: AppTheme.statusReadable(context, AppStatusKind.danger)),
                                   ],
@@ -199,11 +279,42 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
                         ),
                       ],
                     );
-                    if (viewerWorker) {
-                      return info;
-                    }
                     final rowBusy = _busyIds.contains(acc.id);
+                    if (viewerWorker) {
+                      if (acc.role != 'user') {
+                        return info;
+                      }
+                      final betaBtn = IconButton(
+                        icon: HueIcon(
+                          acc.isBeta ? HueIcons.verified : HueIcons.workspacePremium,
+                          size: 16,
+                          color: acc.isBeta
+                              ? AppTheme.goldReadable(context)
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        tooltip: acc.isBeta ? strings.accountRevokeBeta : strings.accountGrantBeta,
+                        onPressed: rowBusy ? null : () => _toggleAccountBeta(acc, viewerWorker: true),
+                      );
+                      return Row(
+                        children: [
+                          Expanded(child: info),
+                          betaBtn,
+                        ],
+                      );
+                    }
                     final controls = <Widget>[
+                      if (acc.role == 'user')
+                        IconButton(
+                          icon: HueIcon(
+                            acc.isBeta ? HueIcons.verified : HueIcons.workspacePremium,
+                            size: 16,
+                            color: acc.isBeta
+                                ? AppTheme.goldReadable(context)
+                                : Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                          tooltip: acc.isBeta ? strings.accountRevokeBeta : strings.accountGrantBeta,
+                          onPressed: rowBusy ? null : () => _toggleAccountBeta(acc, viewerWorker: false),
+                        ),
                       IconButton(
                         icon: HueIcon(
                           acc.role == 'worker' ? HueIcons.person : HueIcons.engineering,
@@ -344,10 +455,73 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
         username: acc.username,
         email: acc.email,
         role: acc.role,
+        isBeta: acc.isBeta,
+        betaSource: acc.betaSource,
         active: active,
         mustChangePassword: acc.mustChangePassword,
         avatar: acc.avatar,
       ));
+    } on AdminReauthCancelled {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(strings.adminReauthCancelled)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiClient.describe(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(acc.id));
+    }
+  }
+
+  Future<void> _toggleAccountBeta(AccountEntry acc, {required bool viewerWorker}) async {
+    if (_busyIds.contains(acc.id) || acc.role != 'user') return;
+    setState(() => _busyIds.add(acc.id));
+    final strings = context.read<LocaleProvider>().strings;
+    final targetBeta = !acc.isBeta;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(targetBeta ? strings.accountGrantBeta : strings.accountRevokeBeta),
+          content: Text(
+            '${targetBeta ? strings.accountBetaGrantConfirm : strings.accountBetaRevokeConfirm}: ${acc.username}?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.closeBtn)),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(strings.commonOk)),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      final dio = context.read<ServerConfig>().api.dio;
+      final res = viewerWorker
+          ? await AuthEndpoints(dio).setAccountBeta(acc.id, targetBeta)
+          : await runWithAdminReauth(
+              context,
+              () => AuthEndpoints(dio).setAccountBeta(acc.id, targetBeta),
+            );
+      if (!mounted) return;
+      final nextBeta = res['is_beta'] == true;
+      final nextSource = res['beta_source']?.toString() ?? acc.betaSource;
+      _replaceLocal(AccountEntry(
+        id: acc.id,
+        username: acc.username,
+        email: acc.email,
+        role: acc.role,
+        isBeta: nextBeta,
+        betaSource: nextSource,
+        active: acc.active,
+        mustChangePassword: acc.mustChangePassword,
+        avatar: acc.avatar,
+      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${strings.accountBetaUpdated}: ${acc.username} (${nextBeta ? strings.authBetaBadge : strings.adminRoleUser})',
+          ),
+        ),
+      );
     } on AdminReauthCancelled {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(strings.adminReauthCancelled)));
@@ -392,6 +566,8 @@ class _AccountManagerSectionState extends State<AccountManagerSection> {
         username: acc.username,
         email: acc.email,
         role: updatedRole,
+        isBeta: acc.isBeta,
+        betaSource: acc.betaSource,
         active: acc.active,
         mustChangePassword: acc.mustChangePassword,
         avatar: acc.avatar,

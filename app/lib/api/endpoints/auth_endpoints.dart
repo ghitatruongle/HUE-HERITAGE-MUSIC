@@ -7,11 +7,15 @@ class InviteEntry {
   final String id;
   final String code;
   final String note;
+  final String source;
   final bool used;
   final int maxUses;
   final int usedCount;
   final int? remainingUses;
   final bool expired;
+  final bool revoked;
+  final DateTime? revokedAt;
+  final String revokedBy;
   final bool active;
   final DateTime? expiresAt;
 
@@ -19,11 +23,15 @@ class InviteEntry {
     required this.id,
     required this.code,
     required this.note,
+    this.source = 'db',
     required this.used,
     this.maxUses = 1,
     this.usedCount = 0,
     this.remainingUses,
     this.expired = false,
+    this.revoked = false,
+    this.revokedAt,
+    this.revokedBy = '',
     this.active = true,
     this.expiresAt,
   });
@@ -36,18 +44,25 @@ class InviteEntry {
         ? (j['remaining_uses'] as num).toInt()
         : (maxUses == 0 ? null : (maxUses - usedCount).clamp(0, maxUses));
     final expired = j['expired'] == true;
-    final active = j.containsKey('active') ? j['active'] == true : (!usedFlag && !expired);
+    final revoked = j['revoked'] == true;
+    final active = j.containsKey('active') ? j['active'] == true : (!usedFlag && !expired && !revoked);
     final rawExpires = j['expires_at']?.toString();
     final expiresAt = rawExpires != null && rawExpires.isNotEmpty ? DateTime.tryParse(rawExpires)?.toLocal() : null;
+    final rawRevoked = j['revoked_at']?.toString();
+    final revokedAt = rawRevoked != null && rawRevoked.isNotEmpty ? DateTime.tryParse(rawRevoked)?.toLocal() : null;
     return InviteEntry(
       id: j['id']?.toString() ?? '',
       code: j['code']?.toString() ?? '',
       note: j['note']?.toString() ?? '',
+      source: j['source']?.toString() ?? 'db',
       used: usedFlag,
       maxUses: maxUses,
       usedCount: usedCount,
       remainingUses: remainingUses,
       expired: expired,
+      revoked: revoked,
+      revokedAt: revokedAt,
+      revokedBy: j['revoked_by']?.toString() ?? '',
       active: active,
       expiresAt: expiresAt,
     );
@@ -59,6 +74,8 @@ class AccountEntry {
   final String username;
   final String email;
   final String role;
+  final bool isBeta;
+  final String betaSource;
   final bool active;
   final bool mustChangePassword;
   final String avatar;
@@ -68,6 +85,8 @@ class AccountEntry {
     required this.username,
     required this.email,
     required this.role,
+    this.isBeta = false,
+    this.betaSource = '',
     required this.active,
     this.mustChangePassword = false,
     this.avatar = '',
@@ -78,6 +97,8 @@ class AccountEntry {
         username: j['username']?.toString() ?? '',
         email: j['email']?.toString() ?? '',
         role: j['role']?.toString() ?? 'user',
+        isBeta: j['is_beta'] == true,
+        betaSource: j['beta_source']?.toString() ?? '',
         active: j['active'] != false,
         mustChangePassword: j['must_change_password'] == true,
         avatar: j['avatar']?.toString() ?? '',
@@ -120,9 +141,10 @@ class AccountPage {
 
 class InvitePage {
   final List<InviteEntry> items;
+  final List<InviteEntry> externalItems;
   final int total;
 
-  InvitePage({required this.items, required this.total});
+  InvitePage({required this.items, this.externalItems = const [], required this.total});
 }
 
 class AuthEndpoints {
@@ -134,7 +156,7 @@ class AuthEndpoints {
     required String username,
     required String email,
     required String password,
-    required String inviteCode,
+    String inviteCode = '',
   }) async {
     final res = await dio.post(
       '/api/auth/register',
@@ -169,6 +191,7 @@ class AuthEndpoints {
     );
     final raw = res.data;
     final list = <InviteEntry>[];
+    final extList = <InviteEntry>[];
     int total = 0;
     if (raw is Map) {
       total = raw['total'] is num ? (raw['total'] as num).toInt() : 0;
@@ -180,8 +203,16 @@ class AuthEndpoints {
           }
         }
       }
+      final extItems = raw['external_items'];
+      if (extItems is List) {
+        for (final e in extItems) {
+          if (e is Map) {
+            extList.add(InviteEntry.fromJson(Map<String, dynamic>.from(e)));
+          }
+        }
+      }
     }
-    return InvitePage(items: list, total: total);
+    return InvitePage(items: list, externalItems: extList, total: total);
   }
 
   Future<InviteEntry> createInvite({
@@ -202,6 +233,16 @@ class AuthEndpoints {
     return InviteEntry.fromJson(ApiClient.requireMap(res.data, res.requestOptions));
   }
 
+  Future<InviteEntry> revokeInvite(String id) async {
+    final res = await dio.post('/api/auth/invites/$id/revoke');
+    return InviteEntry.fromJson(ApiClient.requireMap(res.data, res.requestOptions));
+  }
+
+  Future<InviteEntry> revokeInviteCode(String code) async {
+    final res = await dio.post('/api/auth/invites/revoke-code', data: {'code': code});
+    return InviteEntry.fromJson(ApiClient.requireMap(res.data, res.requestOptions));
+  }
+
   Future<void> deleteInvite(String id) async {
     await dio.delete('/api/auth/invites/$id');
   }
@@ -218,11 +259,20 @@ class AuthEndpoints {
     await dio.post('/api/auth/revoke-all');
   }
 
-  Future<AccountPage> listAccounts({int limit = 50, int offset = 0}) async {
-    final res = await dio.get(
-      '/api/auth/users',
-      queryParameters: {'limit': limit, 'offset': offset},
-    );
+  Future<AccountPage> listAccounts({
+    int limit = 50,
+    int offset = 0,
+    String beta = 'all',
+    String q = '',
+  }) async {
+    final params = <String, dynamic>{'limit': limit, 'offset': offset};
+    if (beta != 'all' && beta.isNotEmpty) {
+      params['beta'] = beta;
+    }
+    if (q.trim().isNotEmpty) {
+      params['q'] = q.trim();
+    }
+    final res = await dio.get('/api/auth/users', queryParameters: params);
     final raw = res.data;
     final list = <AccountEntry>[];
     int total = 0;
@@ -248,6 +298,11 @@ class AuthEndpoints {
     final res = await dio.patch('/api/auth/users/$id/role', data: {'role': role});
     final map = ApiClient.requireMap(res.data, res.requestOptions);
     return map['role']?.toString() ?? role;
+  }
+
+  Future<Map<String, dynamic>> setAccountBeta(String id, bool isBeta) async {
+    final res = await dio.patch('/api/auth/users/$id/beta', data: {'is_beta': isBeta});
+    return ApiClient.requireMap(res.data, res.requestOptions);
   }
 
   Future<void> deleteAccount(String id) async {

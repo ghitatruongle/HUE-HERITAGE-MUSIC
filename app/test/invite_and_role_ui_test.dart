@@ -350,7 +350,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Xác thực quản trị'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'AdminPass#2026');
+    await tester.enterText(
+      find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)),
+      'AdminPass#2026',
+    );
     await tester.tap(find.text('Xác nhận'));
     await tester.pumpAndSettle();
 

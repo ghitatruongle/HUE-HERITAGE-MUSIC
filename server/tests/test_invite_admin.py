@@ -7,6 +7,7 @@ from app.config import settings
 from app.database.session import SessionLocal
 from app.main import create_app
 from app.api import auth as auth_api
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +47,7 @@ def _login(client, identifier):
 
 
 def _setup_admin(client):
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     return _login(client, settings.admin_truong_username)
 
@@ -55,7 +56,7 @@ def test_invite_crud_admin_only(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     _register(client, "invplain")
     client = TestClient(create_app())
     admin_token = _login(client, settings.admin_truong_username)
@@ -96,6 +97,13 @@ def test_invite_crud_admin_only(monkeypatch):
     codes = {x["code"] for x in listing.json()["items"]}
     assert body["code"] in codes and "MACHUNGCHI" in codes
 
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    path = f"/api/auth/invites/{custom.json()['id']}"
+    locked = client.delete(path, headers=headers)
+    assert locked.status_code == 403
+    assert locked.json()["detail"] == "admin reauth required"
+    unlocked = client.post("/api/auth/admin-unlock", json={"password": "secret123"}, headers=headers)
+    assert unlocked.status_code == 200
     deleted = client.delete(
         f"/api/auth/invites/{custom.json()['id']}",
         headers={"Authorization": f"Bearer {admin_token}"},
@@ -115,7 +123,7 @@ def test_invite_created_via_admin_registers_once(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     admin_token = _login(client, settings.admin_truong_username)
 

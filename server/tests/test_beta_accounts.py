@@ -8,6 +8,7 @@ from app.main import create_app
 from app.api import auth as auth_api
 from app.database.models import User, InviteCode
 from app.database.session import SessionLocal
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +100,7 @@ def _admin_unlock(client2, admin_token, password="secret123"):
 
 
 def test_admin_disable_and_reset(client):
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client2 = TestClient(create_app())
     admin_token = client2.post(
         "/api/auth/login",
@@ -148,7 +149,7 @@ def test_admin_disable_and_reset(client):
 
 
 def test_cannot_disable_admin_truong(client):
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client2 = TestClient(create_app())
     admin_token = client2.post(
         "/api/auth/login",
@@ -205,7 +206,7 @@ def test_identifier_wide_brute_force_cap(client):
 
 
 def test_admin_delete_account_full_flow(client):
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client2 = TestClient(create_app())
     admin_token = client2.post(
         "/api/auth/login",
@@ -233,7 +234,7 @@ def test_admin_delete_account_full_flow(client):
 
 
 def test_cannot_delete_admin_truong(client):
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client2 = TestClient(create_app())
     admin_token = client2.post(
         "/api/auth/login",

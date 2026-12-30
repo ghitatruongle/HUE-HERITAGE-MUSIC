@@ -11,6 +11,7 @@ from app.database import crud
 from app.database.models import InviteCode, User
 from app.database.session import SessionLocal
 from app.main import create_app
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +51,7 @@ def _setup_admin(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    assert _register(client, settings.admin_truong_username, password="AdminPass#2026").status_code == 200
+    bootstrap_test_admin("AdminPass#2026")
     client = TestClient(create_app())
     tok = client.post(
         "/api/auth/login",

@@ -76,6 +76,7 @@ class ApiClient {
     'too_short': 'Bản thu quá ngắn — hãy thu trọn câu hát.',
     'align_failed': 'Không đối chiếu được với bản mẫu — hãy thử thu lại.',
     'reference_invalid': 'Bản mẫu không rõ giọng — hãy chọn câu khác hoặc nạp lại bài học.',
+    'ai_reference_missing': 'Câu này chưa có giọng mẫu tách riêng để chấm bằng AI — hãy chọn câu khác hoặc chuyển sang máy chấm hiện tại.',
     'about_version_required': 'Vui lòng tải lại trang hoặc cập nhật ứng dụng trước khi chỉnh sửa.',
   };
 
@@ -98,6 +99,13 @@ class ApiClient {
     'email already registered': 'Địa chỉ email này đã được đăng ký.',
     'username or email already exists': 'Tên tài khoản hoặc email đã tồn tại.',
     'invalid invitation code': 'Mã mời không hợp lệ, đã hết lượt hoặc đã hết hạn.',
+    'invitation code revoked': 'Mã mời này đã bị vô hiệu hóa — xóa mã để đăng ký tài khoản thường hoặc dùng mã khác.',
+    'invitation code expired': 'Mã mời này đã hết hạn — xóa mã để đăng ký tài khoản thường hoặc dùng mã khác.',
+    'invitation code exhausted': 'Mã mời này đã hết lượt sử dụng — xóa mã để đăng ký tài khoản thường hoặc dùng mã khác.',
+    'invitation code unavailable': 'Mã mời vừa hết lượt hoặc bị vô hiệu hóa — hãy xóa mã để đăng ký thường hoặc thử mã khác.',
+    'invitation code was revoked and cannot be recreated': 'Mã mời này đã bị vô hiệu hóa trước đó và không thể tạo lại.',
+    'cannot change own beta status': 'Không thể tự thay đổi tư cách users-beta của chính mình.',
+    'beta status applies to regular users only': 'Tư cách users-beta chỉ áp dụng cho tài khoản người dùng thường.',
     'invalid email address': 'Địa chỉ email không hợp lệ.',
     'disposable email domain is not allowed': 'Không chấp nhận email tạm/rác — hãy dùng địa chỉ email thật của bạn.',
     'reserved email domain is not allowed': 'Tên miền email giả hoặc nội bộ không hợp lệ — hãy dùng email thật.',
@@ -137,6 +145,12 @@ class ApiClient {
     'image dimensions too large': 'Kích thước ảnh quá lớn.',
     'image must be png, jpeg, or webp': 'Chỉ hỗ trợ ảnh định dạng PNG, JPEG hoặc WebP.',
     'staff only': 'Chỉ quản trị trưởng và cộng tác viên mới có quyền thực hiện.',
+    'bad engine': 'Máy chấm không hợp lệ.',
+    'beta or staff access required for AI vocal preview': 'Máy chấm YIN Ca Huế chỉ dành cho tài khoản users-beta và nhân sự.',
+    'vocal preview engine unavailable': 'Máy chấm YIN Ca Huế hiện chưa sẵn sàng trên máy chủ.',
+    'vocal preview engine busy': 'Máy chấm YIN đang xử lý lượt khác — vui lòng thử lại sau ít giây hoặc dùng máy chấm hiện tại.',
+    'AI vocal preview supports freestyle mode only': 'Máy chấm YIN Ca Huế chỉ hỗ trợ chế độ Tự do (Freestyle).',
+    'speed must be between 0.5 and 1.5 for AI vocal preview': 'Máy chấm YIN Ca Huế hỗ trợ tốc độ từ 0,5× đến 1,5×.',
   };
 
   static const Map<String, String> _friendlyCodeDetailsEn = {
@@ -145,6 +159,7 @@ class ApiClient {
     'too_short': 'Recording is too short — capture the full phrase.',
     'align_failed': 'Could not align with the reference — please record again.',
     'reference_invalid': 'Reference clip lacks clear vocals — try another phrase or reload.',
+    'ai_reference_missing': 'This phrase lacks a separated vocal reference for AI scoring — choose another phrase or switch to the classic engine.',
     'about_version_required': 'Please reload the page or update the app before editing.',
   };
 
@@ -167,6 +182,13 @@ class ApiClient {
     'email already registered': 'Email address is already registered.',
     'username or email already exists': 'Username or email already exists.',
     'invalid invitation code': 'Invalid, exhausted, or expired invitation code.',
+    'invitation code revoked': 'This invitation code has been disabled — clear it to register normally or use another code.',
+    'invitation code expired': 'This invitation code has expired — clear it to register normally or use another code.',
+    'invitation code exhausted': 'This invitation code has no remaining uses — clear it to register normally or use another code.',
+    'invitation code unavailable': 'This invitation code just became unavailable — clear it to register normally or try another.',
+    'invitation code was revoked and cannot be recreated': 'This invitation code was previously disabled and cannot be recreated.',
+    'cannot change own beta status': 'You cannot change your own users-beta status.',
+    'beta status applies to regular users only': 'users-beta status applies to regular user accounts only.',
     'invalid email address': 'Invalid email address.',
     'disposable email domain is not allowed': 'Disposable email addresses are not allowed.',
     'reserved email domain is not allowed': 'Reserved or fake email domains are not allowed.',
@@ -206,6 +228,12 @@ class ApiClient {
     'image dimensions too large': 'Image dimensions are too large.',
     'image must be png, jpeg, or webp': 'Only PNG, JPEG, or WebP images are supported.',
     'staff only': 'Only the chief admin and contributors can perform this action.',
+    'bad engine': 'Invalid scoring engine.',
+    'beta or staff access required for AI vocal preview': 'YIN Ca Hue scoring is only available to users-beta and staff accounts.',
+    'vocal preview engine unavailable': 'YIN Ca Hue scoring is currently unavailable on the server.',
+    'vocal preview engine busy': 'YIN scoring engine is busy — retry shortly or switch to the classic engine.',
+    'AI vocal preview supports freestyle mode only': 'YIN Ca Hue scoring supports Freestyle mode only.',
+    'speed must be between 0.5 and 1.5 for AI vocal preview': 'YIN Ca Hue scoring supports speed from 0.5× to 1.5×.',
   };
 
   static String describe(Object error, {String? languageCode}) {

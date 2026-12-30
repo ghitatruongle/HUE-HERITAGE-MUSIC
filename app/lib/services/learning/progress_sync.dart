@@ -36,7 +36,10 @@ class ProgressSync {
 
   static List<ProgressEntry> merge(
       List<ProgressEntry> remote, List<ProgressEntry> local) {
-    final seen = remote.map((e) => e.takeId).toSet();
+    final seen = remote
+        .where((e) => e.engine == 'classic')
+        .map((e) => e.takeId)
+        .toSet();
     final all = [
       ...remote,
       ...local.where((e) => e.pending && !seen.contains(e.takeId))

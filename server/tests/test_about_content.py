@@ -59,7 +59,8 @@ def _setup_roles(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username, "AdminPass#2026x")
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminPass#2026x")
     user_info = _register(client, "member01", "MemberPass#2026x")
     ghost_info = _register(client, "ghost01", "GhostPass#2026x")
     client = TestClient(create_app())

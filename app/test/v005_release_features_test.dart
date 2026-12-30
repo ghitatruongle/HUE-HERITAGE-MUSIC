@@ -164,8 +164,8 @@ void main() {
     );
   });
 
-  test('Version is official 0.0.9 and HueIcons.autoAwesome is not sparkle AI icon', () {
-    expect(AppConstants.appVersion, '0.0.9');
+  test('Version is official 0.0.10-alpha and HueIcons.autoAwesome is not sparkle AI icon', () {
+    expect(AppConstants.appVersion, '0.0.10-alpha');
     expect(HueIcons.autoAwesome, isNot(Icons.auto_awesome_outlined));
     expect(hueIconLabels[HueIcons.autoAwesome], 'Sáng tác');
   });

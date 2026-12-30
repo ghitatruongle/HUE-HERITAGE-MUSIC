@@ -256,7 +256,7 @@ class OfflineLessonStore {
       final entries = update(await loadProgress());
       final prefs = await SharedPreferences.getInstance();
       final payload = jsonEncode([
-        for (final e in entries) {...e.toJson(), 'pending': e.pending}
+        for (final e in entries) e.toLocalJson()
       ]);
       if (!await prefs.setString(_progressKey, payload)) {
         throw StateError('storage_unavailable');
@@ -288,7 +288,7 @@ class OfflineLessonStore {
         return [
           for (final e in current)
             if (e.pending && accepted[e.takeId] == e.createdAt)
-              ProgressEntry.fromJson(e.toJson())
+              ProgressEntry.fromJson({...e.toLocalJson(), 'pending': false})
             else
               e
         ];

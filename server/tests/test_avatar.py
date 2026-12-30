@@ -42,16 +42,8 @@ def _jpg_bytes(size=(500, 700)):
 
 def _admin_ready():
     client = TestClient(create_app())
-    r = client.post(
-        "/api/auth/register",
-        json={
-            "username": settings.admin_truong_username,
-            "email": f"{settings.admin_truong_username}@gmail.com",
-            "password": "secret123",
-            "invite_code": "TESTINVITE",
-        },
-    )
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     token = client.post(
         "/api/auth/login",
@@ -264,16 +256,8 @@ def test_avatar_disk_error_is_server_error_not_400(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "storage_dir", readonly)
 
     client = _TC(create_app(), raise_server_exceptions=False)
-    r = client.post(
-        "/api/auth/register",
-        json={
-            "username": settings.admin_truong_username,
-            "email": f"{settings.admin_truong_username}@gmail.com",
-            "password": "secret123",
-            "invite_code": "TESTINVITE",
-        },
-    )
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("secret123")
     client2 = _TC(create_app(), raise_server_exceptions=False)
     token = client2.post(
         "/api/auth/login",

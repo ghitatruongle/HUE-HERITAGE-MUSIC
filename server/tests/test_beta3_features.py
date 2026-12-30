@@ -49,10 +49,8 @@ def _cleanup_beta3_state():
 
 
 def _setup_roles(client: TestClient):
-    client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "adm@b3.com", "password": "AdminBeta3#2026", "invite_code": "TESTINVITE"},
-    )
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminBeta3#2026", email="adm@b3.com")
     client = TestClient(create_app())
     adm = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "AdminBeta3#2026"}).json()
     ah = {"Authorization": f"Bearer {adm['token']}"}
@@ -84,7 +82,7 @@ def test_beta3_security_headers_allow_youtube_csp_and_scoped_referrer(monkeypatc
 
     r_health = client.get("/health")
     assert r_health.status_code == 200
-    assert r_health.json()["version"] == "0.0.9"
+    assert r_health.json()["version"] == "0.0.10-alpha"
     assert r_health.headers.get("referrer-policy") == "no-referrer"
     csp = r_health.headers.get("content-security-policy", "")
     assert "https://www.youtube.com" in csp

@@ -52,19 +52,27 @@ import '../../widgets/skeleton_loader.dart';
 import '../../widgets/hue_icons.dart';
 
 class LessonPracticeView extends StatelessWidget {
-  const LessonPracticeView({super.key});
+  @visibleForTesting
+  final Uint8List? initialTakeBytes;
+
+  const LessonPracticeView({super.key, this.initialTakeBytes});
 
   @override
   Widget build(BuildContext context) {
     final host = context.select<ServerConfig,String>((c) => c.baseUrl);
     final user = context.select<AuthService?,String?>((a) => a?.isGuest == true ? null : a?.username);
-    return _PracticeSession(key: ValueKey((host,user)),store:OfflineLessonStore.scoped(host,user));
+    return _PracticeSession(
+      key: ValueKey((host, user)),
+      store: OfflineLessonStore.scoped(host, user),
+      initialTakeBytes: initialTakeBytes,
+    );
   }
 }
 
 class _PracticeSession extends StatefulWidget {
   final OfflineLessonStore store;
-  const _PracticeSession({super.key, required this.store});
+  final Uint8List? initialTakeBytes;
+  const _PracticeSession({super.key, required this.store, this.initialTakeBytes});
   @override
   State<_PracticeSession> createState() => _LessonPracticeViewState();
 }
@@ -91,6 +99,9 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     final active = MediaVisibility.of(context);
     if (_activeTab && !active) {
       unawaited(_stopEverything());
+    }
+    if (!_activeTab && active) {
+      unawaited(_refreshAiAvailability());
     }
     _activeTab = active;
   }
@@ -120,7 +131,18 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
   late final OfflineLessonStore _offlineStore = widget.store;
   late AppStrings strings;
 
+  static const String _classicEngine = 'classic';
+  static const String _aiEngine = 'ghm_vocal_v1_preview';
+
   String _practiceMode = 'standard';
+  String _lastClassicMode = 'standard';
+  String _scoringEngine = _classicEngine;
+  bool _aiAvailable = false;
+  int _availabilityRequest = 0;
+  int? _selectedAnchorIndex;
+  bool _errorCanRetry = false;
+  bool _errorOfferClassic = false;
+  LessonSection? _errorSection;
   final Map<int, List<FlSpot>> _guideSpotCache = {};
   final Map<int, String> _recordPaths = {};
   int? _practicingSection;
@@ -134,7 +156,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
   final Map<int, bool> _looping = {};
   final Map<int, List<_TakeRec>> _takes = {};
   final Map<int, int> _selectedTake = {};
-  final Map<int, Map<int, PracticeResult>> _takeResults = {};
+  final Map<int, Map<int, Map<String, PracticeResult>>> _takeResults = {};
   Future<void>? _stopUiLock;
 
   double _speed = 1.0;
@@ -419,6 +441,85 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     unawaited(_openLessonById(id, index));
   }
 
+  bool _canUseAiPreview(BuildContext context, {bool listen = true}) {
+    final auth = listen ? context.watch<AuthService?>() : context.read<AuthService?>();
+    final d = _detail;
+    return auth?.canUseBetaFeatures == true && d != null && !LocalLessonEngine.isBuiltInLesson(d.id);
+  }
+
+  Future<void> _refreshAiAvailability() async {
+    if (!_canUseAiPreview(context, listen: false)) return;
+    final request = ++_availabilityRequest;
+    final epoch = _detailEpoch;
+    final api = LessonApi(context.read<ServerConfig>().api.dio);
+    final engines = await api.availableEngines();
+    if (!mounted || epoch != _detailEpoch || request != _availabilityRequest) return;
+    setState(() => _aiAvailable = engines?.contains(_aiEngine) ?? false);
+  }
+
+  String _effectiveEngine(BuildContext context, {bool listen = false}) {
+    if (_canUseAiPreview(context, listen: listen)) {
+      return _scoringEngine;
+    }
+    return _classicEngine;
+  }
+
+  void _syncSelectedResult(int sectionIndex, String engine) {
+    final take = _selectedTakeRec(sectionIndex);
+    final stored = take == null ? null : _takeResults[sectionIndex]?[take.no]?[engine];
+    if (stored != null) {
+      _results[sectionIndex] = stored;
+    } else if (_results[sectionIndex]?.metrics.engine != engine) {
+      _results.remove(sectionIndex);
+    } else if (take != null) {
+      _results.remove(sectionIndex);
+    }
+    _selectedAnchorIndex = null;
+  }
+
+  void _selectScoringEngine(String engine, {LessonSection? section, bool clearError = true}) {
+    if (_phraseLocked || (engine == _aiEngine && !_aiAvailable)) return;
+    setState(() {
+      if (engine == _aiEngine && _scoringEngine != _aiEngine) {
+        _lastClassicMode = _practiceMode;
+        _scoringEngine = _aiEngine;
+        _practiceMode = 'freestyle';
+      } else if (engine == _classicEngine && _scoringEngine != _classicEngine) {
+        _scoringEngine = _classicEngine;
+        _practiceMode = _lastClassicMode;
+      }
+      if (clearError) {
+        _error = null;
+        _errorCanRetry = false;
+        _errorOfferClassic = false;
+        _errorSection = null;
+      }
+      final target = section?.index ??
+          (_detail != null && _detail!.sections.isNotEmpty
+              ? _detail!.sections[_phrase.clamp(0, _detail!.sections.length - 1)].index
+              : null);
+      if (target != null) {
+        _syncSelectedResult(target, _scoringEngine);
+      }
+    });
+  }
+
+  void _regradeWithEngine(LessonSection section, String targetEngine) {
+    if (_phraseLocked || (targetEngine == _aiEngine && !_aiAvailable)) return;
+    _selectScoringEngine(targetEngine, section: section);
+    unawaited(_submitPractice(section));
+  }
+
+  void _seedInitialTakeIfNeeded(LessonDetail detail) {
+    final seed = widget.initialTakeBytes;
+    if (seed == null || seed.isEmpty || detail.sections.isEmpty) return;
+    final idx = detail.sections.first.index;
+    if (_takes[idx]?.isNotEmpty == true) return;
+    _takeCounter++;
+    _takes[idx] = [_TakeRec(seed, _takeCounter, speed: _speed)];
+    _selectedTake[idx] = 0;
+  }
+
   String _localizedError(Object e) {
     if (e is FormatException) {
       if (e.message == 'too_short') return strings.practiceErrTooShort;
@@ -662,6 +763,11 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     setState(() {
       _phrase = 0;
       _selected = lesson;
+      _aiAvailable = false;
+      if (_scoringEngine == _aiEngine) {
+        _scoringEngine = _classicEngine;
+        _practiceMode = _lastClassicMode;
+      }
       _detailCacheWrite = null;
       _practicingSection = null;
       _uploadProgress.value = null;
@@ -670,6 +776,10 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
       _scaleCanRetry = false;
       _loadingDetail = true;
       _error = null;
+      _errorCanRetry = false;
+      _errorOfferClassic = false;
+      _errorSection = null;
+      _selectedAnchorIndex = null;
       _detail = null;
       _guideSpotCache.clear();
       _results.clear();
@@ -714,11 +824,13 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
       if (!mounted || epoch != _detailEpoch) return;
       setState(() {
         _detail = localDetail;
+        _aiAvailable = false;
         _guideSpotCache.clear();
         _offlineMode = true;
         _serverProgress = offlineLesson;
         _allProgress = offlineAll;
         _serverProgressAvailable = offlineAll.isNotEmpty;
+        _seedInitialTakeIfNeeded(localDetail);
       });
       unawaited(_refreshOfflineAudioStatus(localDetail, epoch));
     }
@@ -741,8 +853,10 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
         _offlineMode = false;
         _serverProgressAvailable = false;
         _serverToday = null;
+        _seedInitialTakeIfNeeded(detail);
       });
       if (!guest && detail.sections.isNotEmpty) {
+        unawaited(_refreshAiAvailability());
         unawaited(_loadProgress(api, lesson.id, epoch));
       }
       {
@@ -793,6 +907,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
 
   void _reconnected() {
     if (!mounted) return;
+    unawaited(_refreshAiAvailability());
       final detail = _detail;
       if (detail != null && !LocalLessonEngine.isBuiltInLesson(detail.id)) {
         unawaited(_loadProgress(LessonApi(context.read<ServerConfig>().api.dio),detail.id,_detailEpoch));
@@ -1081,6 +1196,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     int? gen,
     double? clipStartSec,
     double? clipEndSec,
+    double? playbackSpeed,
   }) async {
     await _stopSampleSource();
     if (gen != null && gen != _playGen) return;
@@ -1093,9 +1209,39 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     await _samplePlayer.setAudioSource(src);
     if (gen != null && gen != _playGen) return;
     await _samplePlayer.setLoopMode(loop ? LoopMode.one : LoopMode.off);
-    await _samplePlayer.setSpeed(_speed);
+    await _samplePlayer.setSpeed(playbackSpeed ?? _speed);
     if (gen != null && gen != _playGen) return;
     unawaited(_samplePlayer.play());
+  }
+
+  Future<void> _playTakeSegment(double centerSec, LessonSection section) async {
+    if (_phraseLocked) return;
+    final take = _selectedTakeRec(section.index);
+    if (take == null || take.bytes.isEmpty) return;
+    final gen = ++_playGen;
+    _activePlaySection = null;
+    _samplePos.value = 0;
+    try {
+      final wavBytes = AudioWavUtils.ensureWavBytes(take.bytes);
+      final start = math.max(0.0, centerSec - 1.1);
+      final end = centerSec + 1.2;
+      await _playLocalWav(
+        wavBytes,
+        loop: false,
+        gen: gen,
+        clipStartSec: start,
+        clipEndSec: end,
+        playbackSpeed: 1.0,
+      );
+      if (gen != _playGen || !mounted) return;
+      setState(() {
+        _looping.clear();
+        _playingSample.clear();
+      });
+    } catch (e) {
+      if (gen != _playGen || !mounted) return;
+      setState(() => _error = ApiClient.describe(e));
+    }
   }
 
   Future<void> _playSegment(String url, {Duration? clipStart, Duration? clipEnd, required bool loop, int? gen}) async {
@@ -1815,7 +1961,8 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     final detail = _detail;
     if (detail == null) return;
     final selectedTake = _selectedTakeRec(section.index);
-    final guest = context.read<AuthService?>()?.isGuest == true;
+    final auth = context.read<AuthService?>();
+    final guest = auth?.isGuest == true;
     final history = context.read<HistoryService>();
     final server = context.read<ServerConfig>();
     final takeId = selectedTake?.id ?? ProgressSync.takeId();
@@ -1823,9 +1970,15 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     final takeNo = selectedTake?.no;
     final path = _recordPaths[section.index];
     if (rawTakeBytes == null && path == null) return;
+    final requestedEngine = _effectiveEngine(context);
+    final isAi = requestedEngine == _aiEngine;
+    final requestedMode = isAi ? 'freestyle' : _practiceMode;
     setState(() {
       _practicingSection = section.index;
       _error = null;
+      _errorCanRetry = false;
+      _errorOfferClassic = false;
+      _errorSection = null;
     });
     try {
       Uint8List bytes;
@@ -1847,14 +2000,74 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
       if (!mounted || epoch != _detailEpoch) return;
       PracticeResult result;
       bool gradedOffline = false;
-      if (!useOnline) {
+      if (isAi) {
+        if (useOnline && !_aiAvailable) {
+          await _refreshAiAvailability();
+          if (!mounted || epoch != _detailEpoch) return;
+        }
+        if (!useOnline || !_aiAvailable) {
+          setState(() {
+            _aiAvailable = false;
+            _error = useOnline ? strings.practiceAiUnavailable : strings.offlineMessage;
+            _errorCanRetry = true;
+            _errorOfferClassic = true;
+            _errorSection = section;
+          });
+          return;
+        }
+        try {
+          _uploadProgress.value = 0.0;
+          result = await api.practiceBytes(
+            detail.id,
+            section.index,
+            bytes,
+            speed: effectiveSpeed,
+            mode: 'freestyle',
+            engine: _aiEngine,
+            takeId: takeId,
+            onProgress: (sent, total) {
+              if (!mounted || epoch != _detailEpoch) return;
+              if (total > 0) _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
+            },
+          );
+        } on DioException catch (e) {
+          if (!mounted || epoch != _detailEpoch) return;
+          if (e.response?.statusCode == 403) {
+            await auth?.validateSession(server.baseUrl, dio: dio);
+            if (!mounted || epoch != _detailEpoch) return;
+            if (auth?.canUseBetaFeatures != true) {
+              setState(() {
+                _scoringEngine = _classicEngine;
+                _practiceMode = _lastClassicMode;
+                _syncSelectedResult(section.index, _classicEngine);
+                _error = strings.practiceAiBetaRevoked;
+                _errorCanRetry = false;
+                _errorOfferClassic = false;
+                _errorSection = null;
+              });
+              return;
+            }
+          }
+          setState(() {
+            if (e.response?.statusCode == 503 || e.type == DioExceptionType.connectionError) {
+              _availabilityRequest++;
+              _aiAvailable = false;
+            }
+            _error = e.response?.statusCode == 429 ? strings.practiceAiBusy : _localizedError(e);
+            _errorCanRetry = true;
+            _errorOfferClassic = true;
+            _errorSection = section;
+          });
+          return;
+        }
+      } else if (!useOnline) {
         gradedOffline = true;
         result = await LocalLessonEngine.gradeSection(
           lesson: detail,
           section: section,
           rawBytes: bytes,
           speed: effectiveSpeed,
-          mode: _practiceMode,
+          mode: requestedMode,
         );
       } else {
         try {
@@ -1864,7 +2077,8 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
             section.index,
             bytes,
             speed: effectiveSpeed,
-            mode: _practiceMode,
+            mode: requestedMode,
+            engine: _classicEngine,
             takeId: takeId,
             onProgress: (sent, total) {
               if (!mounted || epoch != _detailEpoch) return;
@@ -1882,7 +2096,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
             section: section,
             rawBytes: bytes,
             speed: effectiveSpeed,
-            mode: _practiceMode,
+            mode: requestedMode,
           );
         }
       }
@@ -1891,18 +2105,23 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
       setState(() {
         if (!gradedOffline) _offlineMode = false;
         if (takeNo != null) {
-          final m = _takeResults[section.index] ?? <int, PracticeResult>{};
-          m[takeNo] = result;
-          _takeResults[section.index] = m;
+          final takeMap = _takeResults[section.index] ?? <int, Map<String, PracticeResult>>{};
+          final engMap = takeMap[takeNo] ?? <String, PracticeResult>{};
+          engMap[requestedEngine] = result;
+          takeMap[takeNo] = engMap;
+          _takeResults[section.index] = takeMap;
         }
-        if (stillSelectedTake) {
+        if (stillSelectedTake && _effectiveEngine(context) == requestedEngine) {
           _results[section.index] = result;
+          _selectedAnchorIndex = null;
         }
       });
       if (guest || isBuiltIn) return;
-      history.add(
+      if (isAi) {
+        if (result.metrics.scoreValid) {
+          history.add(
             HistoryEntry(
-              id: takeId,
+              id: '${takeId}_${result.metrics.engine}_${result.metrics.engineVersion}_${result.metrics.mode}',
               kind: 'practice',
               title: strings.practiceHistoryPhrase(detail.title, section.index + 1),
               status: 'done',
@@ -1910,12 +2129,39 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
               score: result.metrics.score,
               sectionIndex: section.index,
               detail: detail.id,
+              engine: result.metrics.engine,
+              engineVersion: result.metrics.engineVersion,
+              mode: result.metrics.mode,
+              takeId: takeId,
             ),
           );
+          if (result.progressSaved) {
+            await _loadProgress(api, detail.id, epoch);
+          }
+        }
+        return;
+      }
+      history.add(
+        HistoryEntry(
+          id: takeId,
+          kind: 'practice',
+          title: strings.practiceHistoryPhrase(detail.title, section.index + 1),
+          status: 'done',
+          at: DateTime.now(),
+          score: result.metrics.score,
+          sectionIndex: section.index,
+          detail: detail.id,
+          engine: _classicEngine,
+          engineVersion: result.metrics.engineVersion,
+          mode: result.metrics.mode,
+          takeId: takeId,
+        ),
+      );
       if (gradedOffline || !result.progressSaved) {
         final nowIso = DateTime.now().toUtc().toIso8601String();
         await _offlineStore.appendProgress(ProgressEntry(
-          takeId:takeId, pending:true,
+          takeId: takeId,
+          pending: true,
           lessonId: detail.id,
           section: section.index,
           score: result.metrics.score,
@@ -1923,6 +2169,10 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
           rhythmScore: result.metrics.rhythmScore,
           stabilityScore: result.metrics.stabilityScore,
           createdAt: nowIso,
+          engine: _classicEngine,
+          engineVersion: result.metrics.engineVersion,
+          mode: result.metrics.mode,
+          scoreValid: result.metrics.scoreValid,
         ));
         final offlineAll = await _offlineStore.loadProgress();
         if (mounted && epoch == _detailEpoch) {
@@ -2219,7 +2469,34 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: AppSpacing.sm),
-            child: ErrorPanel(message: _error!),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ErrorPanel(message: _error!),
+                if (_errorCanRetry || _errorOfferClassic) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    children: [
+                      if (_errorCanRetry && _errorSection != null)
+                        OutlinedButton.icon(
+                          icon: const HueIcon(HueIcons.refresh, size: 16),
+                          label: Text(strings.practiceRetryBtn),
+                          onPressed: _phraseLocked ? null : () => _submitPractice(_errorSection!),
+                        ),
+                      if (_errorOfferClassic)
+                        TextButton(
+                          onPressed: _phraseLocked
+                              ? null
+                              : () => _selectScoringEngine(_classicEngine, section: _errorSection),
+                          child: Text(strings.practiceSwitchToClassic),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
           ),
         if (_loadingDetail)
           const Padding(padding: EdgeInsets.all(AppSpacing.lg), child: Center(child: CircularProgressIndicator())),
@@ -2440,6 +2717,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     setState(() {
       _phrase = index;
       _takePreview = null;
+      _selectedAnchorIndex = null;
     });
   }
 
@@ -2578,7 +2856,16 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
         ? LocalLessonEngine.isBuiltInLesson(_detail!.id) || _webPhrasePath(section).isNotEmpty
         : !video || matchedVideo || _detail!.referenceVideoId.isNotEmpty;
     final scheme = Theme.of(context).colorScheme;
-    final result = _results[section.index];
+    final canUseAi = _canUseAiPreview(context);
+    final effectiveEngine = _effectiveEngine(context, listen: true);
+    final isAiSelected = effectiveEngine == _aiEngine;
+    final selectedRec = _selectedTakeRec(section.index);
+    final storedForEngine = selectedRec == null
+        ? null
+        : _takeResults[section.index]?[selectedRec.no]?[effectiveEngine];
+    final fallbackResult = _results[section.index];
+    final result = storedForEngine ??
+        (selectedRec == null && fallbackResult?.metrics.engine == effectiveEngine ? fallbackResult : null);
     final recorded = _takes[section.index]?.isNotEmpty == true || _recordPaths.containsKey(section.index);
     return Card(
       margin: const EdgeInsets.only(top: AppSpacing.md),
@@ -2595,6 +2882,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
               final actions = Wrap(
               spacing: 8,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 ValueListenableBuilder<int>(
                   valueListenable: _countInLeft,
@@ -2656,25 +2944,82 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
                     label: Text(strings.practiceRegrade),
                     onPressed: _phraseLocked ? null : () => _submitPractice(section),
                   ),
+                if (recorded && result != null && canUseAi && (isAiSelected || _aiAvailable))
+                  OutlinedButton.icon(
+                    icon: const HueIcon(HueIcons.autoAwesome, size: 16),
+                    label: Text(isAiSelected ? strings.practiceRegradeWithClassic : strings.practiceRegradeWithAi),
+                    onPressed: _phraseLocked
+                        ? null
+                        : () => _regradeWithEngine(section, isAiSelected ? _classicEngine : _aiEngine),
+                  ),
                 if (result?.userMidi.isNotEmpty == true)
                   OutlinedButton.icon(
                     icon: const HueIcon(HueIcons.musicNote, size: 16),
                     label: Text(strings.practiceMidiBtn),
                     onPressed: _downloadingMidi ? null : () => _downloadPracticeMidi(result!),
                   ),
+                if (canUseAi) ...[
+                  const SizedBox(width: 4),
+                  Text(strings.practiceEngineLabel, style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant)),
+                  ChoiceChip(
+                    label: Text(strings.practiceEngineClassic, style: const TextStyle(fontSize: AppFontSize.xs)),
+                    selected: effectiveEngine == _classicEngine,
+                    onSelected: _phraseLocked ? null : (_) => _selectScoringEngine(_classicEngine, section: section),
+                  ),
+                  ChoiceChip(
+                    label: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: math.max(120.0, bounds.maxWidth - 48.0)),
+                      child: Text(
+                        strings.practiceEngineAi,
+                        style: const TextStyle(fontSize: AppFontSize.xs),
+                        softWrap: true,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    selected: isAiSelected,
+                    onSelected: _phraseLocked || !_aiAvailable
+                        ? null
+                        : (_) => _selectScoringEngine(_aiEngine, section: section),
+                  ),
+                  if (!_aiAvailable) ...[
+                    Text(strings.practiceAiUnavailable, style: const TextStyle(fontSize: AppFontSize.xs)),
+                    IconButton(
+                      tooltip: strings.practiceCheckEngine,
+                      icon: const HueIcon(HueIcons.refresh, size: 18),
+                      onPressed: _phraseLocked ? null : _refreshAiAvailability,
+                    ),
+                  ],
+                ],
                 const SizedBox(width: 4),
-                ChoiceChip(
-                  label: Text(strings.practiceModeStandard,
-                      style: const TextStyle(fontSize: AppFontSize.xs)),
-                  selected: _practiceMode == 'standard',
-                  onSelected: _phraseLocked ? null : (_) => setState(() => _practiceMode = 'standard'),
-                ),
-                ChoiceChip(
-                  label: Text(strings.practiceModeFreestyle,
-                      style: const TextStyle(fontSize: AppFontSize.xs)),
-                  selected: _practiceMode == 'freestyle',
-                  onSelected: _phraseLocked ? null : (_) => setState(() => _practiceMode = 'freestyle'),
-                ),
+                if (isAiSelected)
+                  Chip(
+                    avatar: const HueIcon(HueIcons.autoAwesome, size: 14),
+                    label: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: math.max(120.0, bounds.maxWidth - 72.0)),
+                      child: Text(
+                        strings.practiceEngineAiMeta,
+                        style: const TextStyle(fontSize: AppFontSize.xs),
+                        softWrap: true,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                else ...[
+                  ChoiceChip(
+                    label: Text(strings.practiceModeStandard,
+                        style: const TextStyle(fontSize: AppFontSize.xs)),
+                    selected: _practiceMode == 'standard',
+                    onSelected: _phraseLocked ? null : (_) => setState(() => _practiceMode = 'standard'),
+                  ),
+                  ChoiceChip(
+                    label: Text(strings.practiceModeFreestyle,
+                        style: const TextStyle(fontSize: AppFontSize.xs)),
+                    selected: _practiceMode == 'freestyle',
+                    onSelected: _phraseLocked ? null : (_) => setState(() => _practiceMode = 'freestyle'),
+                  ),
+                ],
               ],
             );
               final lyrics = _phraseLyrics(section);
@@ -2806,12 +3151,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
                       selected: (_selectedTake[section.index] ?? 0) == i,
                       onSelected: (_) => setState(() {
                         _selectedTake[section.index] = i;
-                        final stored = _takeResults[section.index]?[_takes[section.index]![i].no];
-                        if (stored != null) {
-                          _results[section.index] = stored;
-                        } else {
-                          _results.remove(section.index);
-                        }
+                        _syncSelectedResult(section.index, effectiveEngine);
                       }),
                     ),
                 ],
@@ -2847,44 +3187,48 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
               ),
             if (result != null) ...[
               const Divider(height: 20),
-              _buildResultSummary(result, section),
-              const SizedBox(height: 8),
-              OverlayPitchChart(result: result),
-              _buildWordScore(result, section),
-              if (result.notes.isNotEmpty) ...[
+              if (result.metrics.isAiPreview)
+                _buildAiResultView(result, section)
+              else ...[
+                _buildResultSummary(result, section),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final n in result.notes)
-                      Tooltip(
-                        message: _noteTooltip(n),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(AppRadius.xl),
-                          onTap: n.refEnd > n.refStart ? () => _playRefSegment(n.refStart, n.refEnd, section) : null,
-                          child: Chip(
-                            backgroundColor: _verdictColor(n.verdictCode),
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (n.errCents != null && (n.verdictCode == 'off' || n.verdictCode == 'octave' || n.verdictCode == 'minor'))
-                                  HueIcon(n.errCents! > 0 ? HueIcons.arrowUpward : HueIcons.arrowDownward, size: 11, color: scheme.onSurfaceVariant),
-                                if (n.verdictCode == 'ok' && n.vibrato) HueIcon(HueIcons.waves, size: 11, color: scheme.onSurfaceVariant),
-                                const SizedBox(width: 3),
-                                Text(
-                                  n.verdictCode == 'unclear' || n.errCents == null
-                                      ? _verdictLabel(n.verdictCode)
-                                      : '${n.errCents! > 0 ? '+' : ''}${n.errCents!.toStringAsFixed(0)}c',
-                                  style: const TextStyle(fontSize: AppFontSize.xs),
-                                ),
-                              ],
+                OverlayPitchChart(result: result),
+                _buildWordScore(result, section),
+                if (result.notes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final n in result.notes)
+                        Tooltip(
+                          message: _noteTooltip(n),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(AppRadius.xl),
+                            onTap: n.refEnd > n.refStart ? () => _playRefSegment(n.refStart, n.refEnd, section) : null,
+                            child: Chip(
+                              backgroundColor: _verdictColor(n.verdictCode),
+                              label: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (n.errCents != null && (n.verdictCode == 'off' || n.verdictCode == 'octave' || n.verdictCode == 'minor'))
+                                    HueIcon(n.errCents! > 0 ? HueIcons.arrowUpward : HueIcons.arrowDownward, size: 11, color: scheme.onSurfaceVariant),
+                                  if (n.verdictCode == 'ok' && n.vibrato) HueIcon(HueIcons.waves, size: 11, color: scheme.onSurfaceVariant),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    n.verdictCode == 'unclear' || n.errCents == null
+                                        ? _verdictLabel(n.verdictCode)
+                                        : '${n.errCents! > 0 ? '+' : ''}${n.errCents!.toStringAsFixed(0)}c',
+                                    style: const TextStyle(fontSize: AppFontSize.xs),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
               ],
             ],
             ],
@@ -2999,11 +3343,21 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
   }
 
   Widget _buildTakeScoreRow(LessonSection section) {
-    final results = _takeResults[section.index];
-    if (results == null || results.isEmpty) return const SizedBox.shrink();
+    final allTakeResults = _takeResults[section.index];
+    if (allTakeResults == null || allTakeResults.isEmpty) return const SizedBox.shrink();
+    final effectiveEngine = _effectiveEngine(context, listen: true);
+    final filtered = <int, PracticeResult>{};
+    for (final entry in allTakeResults.entries) {
+      final res = entry.value[effectiveEngine];
+      if (res != null) filtered[entry.key] = res;
+    }
+    if (filtered.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
-    final entries = results.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
-    final best = entries.reduce((a, b) => a.value.metrics.score >= b.value.metrics.score ? a : b);
+    final entries = filtered.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+    final validEntries = entries.where((e) => e.value.metrics.scoreValid).toList();
+    final bestKey = validEntries.isEmpty
+        ? null
+        : validEntries.reduce((a, b) => a.value.metrics.score >= b.value.metrics.score ? a : b).key;
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.xs),
       child: Wrap(
@@ -3022,6 +3376,7 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
                   if (idx >= 0) _selectedTake[section.index] = idx;
                 }
                 _results[section.index] = e.value;
+                _selectedAnchorIndex = null;
               }),
               child: Container(
                 constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
@@ -3030,20 +3385,24 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (e.key == best.key) ...[
+                    if (bestKey != null && e.key == bestKey) ...[
                       HueIcon(HueIcons.workspacePremium, size: 12, color: AppTheme.goldReadable(context)),
                       const SizedBox(width: 2),
                     ],
                     Text(
-                      'T${e.key}: ${e.value.metrics.score.toStringAsFixed(1)}',
+                      e.value.metrics.scoreValid
+                          ? 'T${e.key}: ${e.value.metrics.score.toStringAsFixed(1)}'
+                          : 'T${e.key}: —',
                       style: TextStyle(
                         fontSize: AppFontSize.xs,
                         fontWeight: FontWeight.w600,
-                        color: e.value.metrics.score >= 80
-                            ? AppTheme.statusReadable(context, AppStatusKind.success)
-                            : (e.value.metrics.score >= 60
-                                ? AppTheme.statusReadable(context, AppStatusKind.warning)
-                                : AppTheme.statusReadable(context, AppStatusKind.danger)),
+                        color: !e.value.metrics.scoreValid
+                            ? scheme.onSurfaceVariant
+                            : e.value.metrics.score >= 80
+                                ? AppTheme.statusReadable(context, AppStatusKind.success)
+                                : (e.value.metrics.score >= 60
+                                    ? AppTheme.statusReadable(context, AppStatusKind.warning)
+                                    : AppTheme.statusReadable(context, AppStatusKind.danger)),
                       ),
                     ),
                   ],
@@ -3347,6 +3706,195 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     );
   }
 
+  Widget _buildAiResultView(PracticeResult result, LessonSection section) {
+    final m = result.metrics;
+    final scheme = Theme.of(context).colorScheme;
+    final anchors = result.anchors;
+    final invalid = !m.scoreValid || m.qualityStatus != 'ok';
+    int? selectedIdx = _selectedAnchorIndex;
+    if (anchors.isNotEmpty && (selectedIdx == null || selectedIdx < 0 || selectedIdx >= anchors.length)) {
+      var worstIdx = 0;
+      var worstErr = -1;
+      for (var i = 0; i < anchors.length; i++) {
+        final absErr = anchors[i].error.abs();
+        if (absErr > worstErr) {
+          worstErr = absErr;
+          worstIdx = i;
+        }
+      }
+      selectedIdx = worstIdx;
+    }
+    final selectedAnchor = (anchors.isNotEmpty && selectedIdx != null) ? anchors[selectedIdx] : null;
+    final reasonCode = m.aiStatus.isNotEmpty
+        ? m.aiStatus
+        : (m.qualityIssues.isNotEmpty ? m.qualityIssues.first : '');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(strings.practiceAiScoreTitle, style: Theme.of(context).textTheme.titleSmall),
+            Chip(
+              label: Text(m.engineVersion, style: const TextStyle(fontSize: AppFontSize.xs)),
+              visualDensity: VisualDensity.compact,
+            ),
+            Chip(
+              label: Text(strings.practiceModeFreestyle, style: const TextStyle(fontSize: AppFontSize.xs)),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        if (m.truncated && m.uploadedSeconds != null && m.analyzedSeconds != null)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.xs),
+            child: Row(
+              children: [
+                HueIcon(HueIcons.contentCut, size: 12, color: AppTheme.statusReadable(context, AppStatusKind.warning)),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    strings.practiceTruncatedFlag(m.analyzedSeconds!, m.uploadedSeconds!),
+                    style: TextStyle(fontSize: AppFontSize.xs, color: AppTheme.statusReadable(context, AppStatusKind.warning)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: AppSpacing.sm),
+        if (invalid) ...[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _scoreBadge(strings.practiceScoreTotal, 0, scheme.primary, overrideText: '—'),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    color: AppTheme.statusReadable(context, AppStatusKind.warning).withAlpha(30),
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                  ),
+                  child: Row(
+                    children: [
+                      HueIcon(HueIcons.info, size: 14, color: AppTheme.statusReadable(context, AppStatusKind.warning)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          strings.practiceAiRetryReason(reasonCode),
+                          style: const TextStyle(fontSize: AppFontSize.sm),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          FilledButton.icon(
+            icon: const HueIcon(HueIcons.mic, size: 16, decorative: true),
+            label: Text(strings.practiceAiRecordAgain),
+            onPressed: _phraseLocked ? null : () => _toggleRecord(section),
+          ),
+        ] else ...[
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _scoreBadge(
+                strings.practiceScoreTotal,
+                m.score,
+                scheme.primary,
+                overrideText: m.score.toStringAsFixed(1),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(strings.practiceAiKeyShift(m.keyShiftCents), style: const TextStyle(fontSize: AppFontSize.sm)),
+                  if (m.coverage != null)
+                    Text(strings.practiceAiCoverage(m.coverage!), style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant)),
+                  Text(
+                    result.reference == 'sample' ? strings.practiceRefSample : strings.practiceRefOriginal,
+                    style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (anchors.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(strings.practiceAiAnchorsTitle, style: Theme.of(context).textTheme.labelLarge),
+            Text(strings.practiceAiAnchorHint, style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant)),
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < anchors.length; i++)
+                  ChoiceChip(
+                    selected: selectedIdx == i,
+                    backgroundColor: _verdictColor(anchors[i].verdict),
+                    selectedColor: _verdictColor(anchors[i].verdict),
+                    side: BorderSide(
+                      color: selectedIdx == i ? scheme.primary : Colors.transparent,
+                      width: selectedIdx == i ? 1.5 : 0,
+                    ),
+                    label: Text(
+                      '${anchors[i].ref.toStringAsFixed(1)}s ${anchors[i].verdict == 'ok' ? '✓' : (anchors[i].error > 0 ? '↑' : '↓')}',
+                      style: const TextStyle(fontSize: AppFontSize.xs),
+                    ),
+                    onSelected: (_) => setState(() => _selectedAnchorIndex = i),
+                  ),
+              ],
+            ),
+            if (selectedAnchor != null) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                strings.practiceAiAnchorDetail(
+                  selectedAnchor.ref,
+                  selectedAnchor.take,
+                  selectedAnchor.error,
+                  selectedAnchor.verdict,
+                ),
+                style: const TextStyle(fontSize: AppFontSize.sm),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    icon: const HueIcon(HueIcons.headphones, size: 16, decorative: true),
+                    label: Text(strings.practiceAiPlayRef),
+                    onPressed: _phraseLocked
+                        ? null
+                        : () => _playRefSegment(
+                              math.max(0.0, selectedAnchor.ref - 1.1),
+                              selectedAnchor.ref + 1.2,
+                              section,
+                              leadIn: 0,
+                            ),
+                  ),
+                  if (_selectedTakeRec(section.index) != null)
+                    OutlinedButton.icon(
+                      icon: const HueIcon(HueIcons.playArrow, size: 16, decorative: true),
+                      label: Text(strings.practiceAiPlayTake),
+                      onPressed: _phraseLocked ? null : () => _playTakeSegment(selectedAnchor.take, section),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ],
+    );
+  }
+
   Widget _buildResultSummary(PracticeResult result, LessonSection section) {
     final m = result.metrics;
     final scheme = Theme.of(context).colorScheme;
@@ -3385,7 +3933,14 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            _scoreBadge(strings.practiceScoreTotal, m.score, scheme.primary),
+            _scoreBadge(
+              strings.practiceScoreTotal,
+              m.score,
+              scheme.primary,
+              overrideText: (!m.scoreValid || m.qualityStatus == 'retry_recording' || m.qualityStatus == 'insufficient_evidence')
+                  ? '—'
+                  : null,
+            ),
             _scoreBadge(strings.practiceScorePitch, m.pitchScore, AppTheme.goldReadable(context)),
             _scoreBadge(strings.practiceScoreRhythm, m.rhythmScore, ChartPalette.of(context).user),
             _scoreBadge(strings.practiceScoreStability, m.stabilityScore, scheme.tertiary),
@@ -3486,10 +4041,10 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
     );
   }
 
-  Widget _scoreBadge(String label, double value, Color color) {
+  Widget _scoreBadge(String label, double value, Color color, {String? overrideText}) {
     return Column(
       children: [
-        Text(value.toStringAsFixed(0), style: TextStyle(fontSize: AppFontSize.heading, fontWeight: FontWeight.bold, color: color)),
+        Text(overrideText ?? value.toStringAsFixed(0), style: TextStyle(fontSize: AppFontSize.heading, fontWeight: FontWeight.bold, color: color)),
         Text(label, style: const TextStyle(fontSize: AppFontSize.xs)),
       ],
     );
@@ -3498,26 +4053,32 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
   Widget _buildProgressCard() {
     final strings = this.strings;
     final scheme = Theme.of(context).colorScheme;
-    final history = _practiceHistory();
+    final canUseAi = _canUseAiPreview(context);
+    final effectiveEngine = _effectiveEngine(context, listen: true);
+    final engineLabel = effectiveEngine == _aiEngine ? strings.practiceEngineAiShort : strings.practiceEngineClassic;
+    final historyAll = _practiceHistory();
+    final engineHistory = historyAll.where((e) => e.engine == effectiveEngine).toList();
     final serverEntries = _serverProgress;
-    List<double> scores;
-    List<DateTime> pointDates;
-    String sourceLabel;
+    final engineServerEntries = serverEntries.where((e) => e.engine == effectiveEngine && e.scoreValid).toList();
+    final hasAnyServer = _serverProgressAvailable && serverEntries.isNotEmpty;
     final tzOffset = DateTime.now().timeZoneOffset;
-    if (_serverProgressAvailable && serverEntries.isNotEmpty) {
-      final es = serverEntries.take(10).toList().reversed.toList();
+    if (!hasAnyServer && historyAll.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    List<double> scores = const [];
+    List<DateTime> pointDates = const [];
+    String sourceLabel;
+    if (hasAnyServer) {
+      final es = engineServerEntries.take(10).toList().reversed.toList();
       scores = es.map((e) => e.score).toList();
       pointDates = es.map((e) => parsePracticeDate(e.createdAt, utcOffset: tzOffset)).whereType<DateTime>().toList();
-      sourceLabel = serverEntries.any((e)=>e.pending)
-          ? (strings.pendingScores)
-          : serverEntries.any((e)=>e.takeId.isNotEmpty)
-            ? (strings.includesLocalScores)
-            : strings.practiceServerProgress;
+      sourceLabel = engineServerEntries.any((e) => e.pending)
+          ? strings.pendingScores
+          : engineServerEntries.any((e) => e.takeId.isNotEmpty)
+              ? strings.includesLocalScores
+              : strings.practiceServerProgress;
     } else {
-      if (history.isEmpty) {
-        return const SizedBox.shrink();
-      }
-      final es = history.take(10).toList().reversed.toList();
+      final es = engineHistory.take(10).toList().reversed.toList();
       scores = es.map((e) => e.score ?? 0).toList();
       pointDates = es.map((e) => e.at).toList();
       sourceLabel = strings.practiceLocalProgress;
@@ -3529,19 +4090,28 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
         dayOffsets.add(d.difference(base).inMinutes / 1440.0);
       }
     }
-    final avgList = _serverProgressAvailable && serverEntries.isNotEmpty
-        ? serverEntries.take(5).map((e) => e.score).toList()
-        : history.take(5).map((e) => e.score ?? 0).toList();
+    final avgList = hasAnyServer
+        ? engineServerEntries.take(5).map((e) => e.score).toList()
+        : engineHistory.take(5).map((e) => e.score ?? 0).toList();
     final avg = avgList.length >= 2 ? (avgList.reduce((a, b) => a + b) / avgList.length).toStringAsFixed(1) : null;
     final dates = <DateTime>[];
+    final seenTakes = <String>{};
     if (_serverProgressAvailable) {
-      for (final e in _allProgress) {
+      for (var i = 0; i < _allProgress.length; i++) {
+        final e = _allProgress[i];
+        final key = e.takeId.isNotEmpty ? e.takeId : 'srv_${i}_${e.lessonId}_${e.section}_${e.createdAt}';
+        if (!seenTakes.add(key)) continue;
         final d = parsePracticeDate(e.createdAt, utcOffset: tzOffset);
         if (d != null) dates.add(d);
       }
     } else {
-      for (final e in context.read<HistoryService>().entries) {
-        if (e.kind == 'practice') dates.add(e.at);
+      final entries = context.read<HistoryService>().entries;
+      for (var i = 0; i < entries.length; i++) {
+        final e = entries[i];
+        if (e.kind != 'practice') continue;
+        final key = e.takeId.isNotEmpty ? e.takeId : (e.id.isNotEmpty ? e.id : 'loc_$i');
+        if (!seenTakes.add(key)) continue;
+        dates.add(e.at);
       }
     }
     final stats = practiceStatsFromDates(dates, _serverToday ?? DateTime.now());
@@ -3566,6 +4136,11 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(strings.practiceProgressTitle, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      if (canUseAi)
+                        Chip(
+                          label: Text(engineLabel, style: const TextStyle(fontSize: AppFontSize.xs)),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       Text('($sourceLabel)', style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onSurfaceVariant)),
                     ],
                   ),
@@ -3623,32 +4198,36 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
               ],
             ),
             const SizedBox(height: 8),
-            SizedBox(
-              height: 90,
-              child: scores.length >= 2
-                  ? _ProgressLineChart(scores: scores, dayOffsets: dayOffsets)
-                  : Text('${strings.practiceLastScore}: ${scores.last.toStringAsFixed(1)}'),
-            ),
-            const SizedBox(height: 6),
-            if (_serverProgressAvailable && serverEntries.isNotEmpty)
-              for (final e in serverEntries.take(6))
-                _buildProgressEntryRow(
-                  scheme: scheme,
-                  timeLabel: e.createdAt.length >= 16 ? e.createdAt.substring(0, 16) : e.createdAt,
-                  title: strings.practiceHistoryPhrase(_selected?.title ?? '', e.section + 1),
-                  score: e.score,
-                  lessonId: e.lessonId,
-                )
-            else
-              for (final e in history.take(6))
-                _buildProgressEntryRow(
-                  scheme: scheme,
-                  timeLabel:
-                      '${e.at.day.toString().padLeft(2, '0')}/${e.at.month.toString().padLeft(2, '0')} ${e.at.hour.toString().padLeft(2, '0')}:${e.at.minute.toString().padLeft(2, '0')}',
-                  title: e.title,
-                  score: e.score ?? 0,
-                  lessonId: e.detail,
-                ),
+            if (scores.isEmpty)
+              Text(strings.practiceProgressEmptyForEngine, style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant))
+            else ...[
+              SizedBox(
+                height: 90,
+                child: scores.length >= 2
+                    ? _ProgressLineChart(scores: scores, dayOffsets: dayOffsets)
+                    : Text('${strings.practiceLastScore}: ${scores.last.toStringAsFixed(1)}'),
+              ),
+              const SizedBox(height: 6),
+              if (hasAnyServer)
+                for (final e in engineServerEntries.take(6))
+                  _buildProgressEntryRow(
+                    scheme: scheme,
+                    timeLabel: e.createdAt.length >= 16 ? e.createdAt.substring(0, 16) : e.createdAt,
+                    title: strings.practiceHistoryPhrase(_selected?.title ?? '', e.section + 1),
+                    score: e.score,
+                    lessonId: e.lessonId,
+                  )
+              else
+                for (final e in engineHistory.take(6))
+                  _buildProgressEntryRow(
+                    scheme: scheme,
+                    timeLabel:
+                        '${e.at.day.toString().padLeft(2, '0')}/${e.at.month.toString().padLeft(2, '0')} ${e.at.hour.toString().padLeft(2, '0')}:${e.at.minute.toString().padLeft(2, '0')}',
+                    title: e.title,
+                    score: e.score ?? 0,
+                    lessonId: e.detail,
+                  ),
+            ],
           ],
         ),
       ),

@@ -191,29 +191,59 @@ def _record_ip_failure(store: dict, key: str) -> None:
         store[key] = stamps
 
 
-def get_valid_invite_codes(db=None) -> List[str]:
-    codes: List[str] = []
-    if db is not None:
-        try:
-            codes.extend(crud.unused_invite_codes(db))
-        except Exception:
-            logger.warning("failed to read invite codes from database", exc_info=True)
+def _external_invite_sources() -> List[tuple[str, str]]:
+    items: List[tuple[str, str]] = []
+    seen = set()
     codes_path = Path(__file__).resolve().parent.parent.parent / "INVITATION_CODES.json"
     if codes_path.exists():
         try:
             data = json.loads(codes_path.read_text(encoding="utf-8"))
             file_codes = data.get("valid_codes", [])
             if isinstance(file_codes, list):
-                codes.extend(str(c).strip() for c in file_codes if str(c).strip())
+                for raw in file_codes:
+                    c = str(raw).strip()
+                    if c and c not in seen:
+                        seen.add(c)
+                        items.append((c, "file"))
         except Exception:
             logger.warning(
                 "INVITATION_CODES.json is malformed; falling back to configured invite codes",
                 exc_info=True,
             )
     if settings.invite_codes:
-        codes.extend(c.strip() for c in settings.invite_codes.split(",") if c.strip())
+        for raw in settings.invite_codes.split(","):
+            c = raw.strip()
+            if c and c not in seen:
+                seen.add(c)
+                items.append((c, "config"))
+    return items
+
+
+def _beta_cutoff_utc():
+    from datetime import datetime, timezone
+
+    raw = (getattr(settings, "beta_invite_cutoff_utc", "") or "2026-12-30T17:00:00Z").strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def get_valid_invite_codes(db=None) -> List[str]:
+    codes: List[str] = []
+    revoked: set[str] = set()
+    if db is not None:
+        try:
+            codes.extend(crud.unused_invite_codes(db))
+            revoked.update(crud.revoked_invite_codes_map(db).keys())
+        except Exception:
+            logger.warning("failed to read invite codes from database", exc_info=True)
+    for c, _src in _external_invite_sources():
+        codes.append(c)
     seen = set()
-    return [c for c in codes if not (c in seen or seen.add(c))]
+    return [c for c in codes if c not in revoked and not (c in seen or seen.add(c))]
 
 
 _PBKDF2_GATE = threading.Semaphore(max(2, min(8, os.cpu_count() or 4)))
@@ -290,7 +320,7 @@ class RegisterRequest(BaseModel):
     username: str
     email: str
     password: str
-    invite_code: str
+    invite_code: Optional[str] = ""
 
 
 class LoginRequest(BaseModel):
@@ -442,9 +472,9 @@ def _validate_registration_input(u: str, e: str, p: str) -> str:
     if u.lower() in RESERVED_USERNAMES:
         raise HTTPException(status_code=400, detail="username is reserved")
     admin_lower = settings.admin_truong_username.lower()
-    if u.lower() == admin_lower and u != settings.admin_truong_username:
+    if u.lower() == admin_lower:
         raise HTTPException(status_code=400, detail="username conflicts with the admin truong account")
-    if u.lower().replace(".", "").replace("_", "") == admin_lower and u.lower() != admin_lower:
+    if u.lower().replace(".", "").replace("_", "").replace("-", "") == admin_lower:
         raise HTTPException(status_code=400, detail="username impersonates the admin truong account")
     try:
         normalized_email = validate_real_email(e)
@@ -459,8 +489,26 @@ def _validate_registration_input(u: str, e: str, p: str) -> str:
 
 
 def _validate_registration_db(db: Session, u: str, e: str, c: str) -> None:
-    if c not in get_valid_invite_codes(db):
-        raise HTTPException(status_code=400, detail="invalid invitation code")
+    if c:
+        if crud.is_code_revoked(db, c):
+            raise HTTPException(status_code=400, detail="invitation code revoked")
+        db_inv = crud.get_invite_code(db, c)
+        if db_inv is not None:
+            now = crud._utc_now()
+            if getattr(db_inv, "revoked_at", None) is not None:
+                raise HTTPException(status_code=400, detail="invitation code revoked")
+            if db_inv.expires_at is not None and db_inv.expires_at <= now:
+                raise HTTPException(status_code=400, detail="invitation code expired")
+            max_uses = 1 if getattr(db_inv, "max_uses", None) is None else int(db_inv.max_uses)
+            used_count = int(getattr(db_inv, "used_count", 0) or 0)
+            if max_uses == 1 and db_inv.used_by is not None and used_count == 0:
+                used_count = 1
+            if max_uses > 0 and used_count >= max_uses:
+                raise HTTPException(status_code=400, detail="invitation code exhausted")
+        else:
+            ext = dict(_external_invite_sources())
+            if c not in ext:
+                raise HTTPException(status_code=400, detail="invalid invitation code")
     if crud.get_user(db, u):
         raise HTTPException(status_code=409, detail="username already exists")
     if crud.get_user_by_email(db, e):
@@ -472,7 +520,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
     u = req.username.strip()
     e = req.email.strip().lower()
     p = req.password
-    c = req.invite_code.strip()
+    c = (req.invite_code or "").strip()
 
     if not rate_limit.hit_and_allow(f"register-ip:{_client_ip(request)}", max(1, settings.register_ip_rate_limit)):
         security_log.security_event("register_ip_flood", ip=_client_ip(request))
@@ -512,21 +560,39 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
             raise
 
         from sqlalchemy import update
-        from ..database.models import InviteCode, User
+        from ..database.models import BetaAuditLog, InviteCode, User
 
+        used_db_invite = False
+        grant_beta = False
         with write_slot:
             try:
-                if crud.get_invite_code(db, c) is not None:
-                    now = crud._utc_now()
-                    res = db.execute(
-                        update(InviteCode)
-                        .where(InviteCode.code == c, *crud._active_invite_filters(InviteCode, now))
-                        .values(used_count=InviteCode.used_count + 1, used_by=u, used_at=now)
-                    )
-                    if res.rowcount == 0:
+                now = crud._utc_now()
+                invite_internal_id: Optional[str] = None
+                if c:
+                    if crud.is_code_revoked(db, c):
                         db.rollback()
-                        security_log.security_event("invite_code_conflict", code=f"{c[:4]}***", username=u)
-                        raise HTTPException(status_code=409, detail="invitation code unavailable")
+                        raise HTTPException(status_code=400, detail="invitation code revoked")
+                    db_inv = crud.get_invite_code(db, c)
+                    if db_inv is not None:
+                        res = db.execute(
+                            update(InviteCode)
+                            .where(InviteCode.id == db_inv.id, *crud._active_invite_filters(InviteCode, now))
+                            .values(used_count=InviteCode.used_count + 1, used_by=u, used_at=now)
+                        )
+                        if res.rowcount == 0:
+                            db.rollback()
+                            security_log.security_event("invite_code_conflict", code=f"{c[:4]}***", username=u)
+                            raise HTTPException(status_code=409, detail="invitation code unavailable")
+                        invite_internal_id = db_inv.id
+                        used_db_invite = True
+                    else:
+                        ext = dict(_external_invite_sources())
+                        src = ext.get(c)
+                        if not src:
+                            db.rollback()
+                            raise HTTPException(status_code=400, detail="invalid invitation code")
+                        invite_internal_id = f"external:{src}"
+                    grant_beta = now >= _beta_cutoff_utc()
                 safe_email = e or f"{u}@no-email.local"
                 user = User(
                     username=u,
@@ -534,8 +600,29 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
                     password_hash=pw_hash or hash_password(p),
                     must_change_password=0,
                     role="user",
+                    is_beta=1 if grant_beta else 0,
+                    beta_source="invite" if grant_beta else "",
+                    beta_invite_id=invite_internal_id if grant_beta else None,
+                    beta_updated_at=now if grant_beta else None,
+                    beta_updated_by=None,
                 )
                 db.add(user)
+                db.flush()
+                if grant_beta:
+                    db.add(
+                        BetaAuditLog(
+                            actor_user_id=None,
+                            actor_username="system:invite",
+                            actor_role="system",
+                            target_user_id=user.id,
+                            target_username=user.username,
+                            old_is_beta=0,
+                            new_is_beta=1,
+                            source="invite",
+                            invite_id=invite_internal_id,
+                            created_at=now,
+                        )
+                    )
                 db.commit()
                 db.refresh(user)
             except IntegrityError:
@@ -545,13 +632,22 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
                 security_log.security_event("register_failed", ip=_client_ip(request), username=u, detail="duplicate")
                 raise HTTPException(status_code=409, detail="username or email already exists")
 
+    if used_db_invite or grant_beta:
+        from . import admin as admin_api
+
+        admin_api.invalidate_stats_cache()
     _clear_failures(key)
-    security_log.security_event("register_success", ip=_client_ip(request), username=u, user_id=user.id)
+    event_fields = {"ip": _client_ip(request), "username": u, "user_id": user.id}
+    if grant_beta:
+        event_fields["is_beta"] = True
+        event_fields["beta_source"] = "invite"
+    security_log.security_event("register_success", **event_fields)
     return {
         "id": user.id,
         "username": user.username,
         "email": user.email,
         "role": _role_of(user),
+        "is_beta": bool(getattr(user, "is_beta", 0)),
         "must_change_password": _must_change(user),
         "token": make_token_for(user),
     }
@@ -618,6 +714,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         "username": user.username,
         "email": user.email,
         "role": _role_of(user),
+        "is_beta": bool(getattr(user, "is_beta", 0)),
         "must_change_password": _must_change(user),
         "avatar": _avatar_public_url(user),
         "token": make_token_for(user),
@@ -634,6 +731,8 @@ def get_me(request: Request, db: Session = Depends(get_db)):
         "username": user.username,
         "email": user.email,
         "role": _role_of(user),
+        "is_beta": bool(getattr(user, "is_beta", 0)),
+        "beta_source": getattr(user, "beta_source", "") or "",
         "must_change_password": _must_change(user),
         "avatar": _avatar_public_url(user),
         "storage_used_bytes": crud.user_storage_bytes(db, user.id),
@@ -782,12 +881,20 @@ def _generate_invite_code() -> str:
     return "HUE-" + "".join(secrets.choice(alphabet) for _ in range(8))
 
 
-def _invite_to_dict(row, now=None) -> dict:
+class InviteRevokeCodeRequest(BaseModel):
+    code: str
+
+
+def _invite_to_dict(row, now=None, revoked_map=None) -> dict:
     ref = now or crud._utc_now()
     max_uses = 1 if getattr(row, "max_uses", None) is None else int(row.max_uses)
     used_count = int(getattr(row, "used_count", 0) or 0)
     if max_uses == 1 and used_count == 0 and row.used_by is not None:
         used_count = 1
+    rev_entry = revoked_map.get(row.code) if revoked_map is not None else None
+    revoked_at = getattr(row, "revoked_at", None) or (rev_entry.revoked_at if rev_entry is not None else None)
+    revoked_by = getattr(row, "revoked_by", None) or (rev_entry.revoked_by if rev_entry is not None else None)
+    revoked = revoked_at is not None
     expired = bool(row.expires_at is not None and row.expires_at <= ref)
     exhausted = max_uses > 0 and used_count >= max_uses
     remaining_uses = None if max_uses == 0 else max(0, max_uses - used_count)
@@ -795,15 +902,43 @@ def _invite_to_dict(row, now=None) -> dict:
         "id": row.id,
         "code": row.code,
         "note": row.note or "",
+        "source": "db",
         "max_uses": max_uses,
         "used_count": used_count,
         "remaining_uses": remaining_uses,
         "used": exhausted,
         "expired": expired,
-        "active": not expired and not exhausted,
+        "revoked": revoked,
+        "revoked_at": (revoked_at.isoformat() + "Z") if revoked_at else None,
+        "revoked_by": revoked_by or "",
+        "active": not revoked and not expired and not exhausted,
         "expires_at": (row.expires_at.isoformat() + "Z") if row.expires_at else None,
         "used_at": str(row.used_at) if row.used_at else None,
         "created_at": str(row.created_at),
+    }
+
+
+def _external_invite_dict(code: str, source: str, rev_entry=None) -> dict:
+    revoked = rev_entry is not None
+    revoked_at = rev_entry.revoked_at if rev_entry is not None else None
+    revoked_by = rev_entry.revoked_by if rev_entry is not None else None
+    return {
+        "id": "",
+        "code": code,
+        "note": "",
+        "source": source,
+        "max_uses": 0,
+        "used_count": 0,
+        "remaining_uses": None,
+        "used": False,
+        "expired": False,
+        "revoked": revoked,
+        "revoked_at": (revoked_at.isoformat() + "Z") if revoked_at else None,
+        "revoked_by": revoked_by or "",
+        "active": not revoked,
+        "expires_at": None,
+        "used_at": None,
+        "created_at": "",
     }
 
 
@@ -826,13 +961,21 @@ def list_invites(limit: int = 50, offset: int = 0, admin_id: str = Depends(requi
     from ..database.models import InviteCode
 
     now = crud._utc_now()
+    revoked_map = crud.revoked_invite_codes_map(db)
     base = db.query(InviteCode).order_by(InviteCode.created_at.desc())
     total = base.count()
     safe_offset = max(0, min(int(offset), 10**9))
     rows = base.offset(safe_offset).limit(max(1, min(limit, 200))).all()
+    existing_codes = {r[0] for r in db.query(InviteCode.code).all()}
+    external_items = [
+        _external_invite_dict(code, src, revoked_map.get(code))
+        for code, src in _external_invite_sources()
+        if code not in existing_codes
+    ]
     return {
         "total": total,
-        "items": [_invite_to_dict(r, now=now) for r in rows],
+        "items": [_invite_to_dict(r, now=now, revoked_map=revoked_map) for r in rows],
+        "external_items": external_items,
     }
 
 
@@ -844,6 +987,8 @@ def create_invite(req: InviteCreateRequest, staff_id: str = Depends(require_staf
     if req.max_uses < 0 or req.max_uses > 10000:
         raise HTTPException(status_code=400, detail="max_uses must be 0 or 1-10000")
     expires_at = _resolve_invite_expiry(req.expires_minutes, req.expires_hours)
+    if crud.is_code_revoked(db, code):
+        raise HTTPException(status_code=409, detail="invitation code was revoked and cannot be recreated")
     if crud.get_invite_code(db, code):
         raise HTTPException(status_code=409, detail="code already exists")
     try:
@@ -859,6 +1004,9 @@ def create_invite(req: InviteCreateRequest, staff_id: str = Depends(require_staf
             )
     except IntegrityError:
         raise HTTPException(status_code=409, detail="code already exists")
+    from . import admin as admin_api
+
+    admin_api.invalidate_stats_cache()
     security_log.security_event(
         "invite_created",
         actor=staff_id,
@@ -869,8 +1017,56 @@ def create_invite(req: InviteCreateRequest, staff_id: str = Depends(require_staf
     return _invite_to_dict(row)
 
 
+@router.post("/invites/revoke-code")
+def revoke_invite_code(
+    req: InviteRevokeCodeRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+):
+    code = (req.code or "").strip()
+    if not code or len(code) > 128:
+        raise HTTPException(status_code=400, detail="code must be 1-128 characters")
+    ext_map = dict(_external_invite_sources())
+    with _invite_lock:
+        with write_slot:
+            db_row = crud.get_invite_code(db, code)
+            source = "db" if db_row is not None else ext_map.get(code, "external")
+            rev = crud.revoke_invite_by_code(db, code, admin_id, source=source)
+    from . import admin as admin_api
+
+    admin_api.invalidate_stats_cache()
+    security_log.security_event("invite_revoked", admin=admin_id, code=f"{code[:4]}***", source=rev.source)
+    return {
+        "id": db_row.id if db_row is not None else "",
+        "code": rev.code,
+        "source": rev.source,
+        "revoked": True,
+        "revoked_at": (rev.revoked_at.isoformat() + "Z") if rev.revoked_at else None,
+        "revoked_by": rev.revoked_by or "",
+        "active": False,
+    }
+
+
+@router.post("/invites/{invite_id}/revoke")
+def revoke_invite(
+    invite_id: str,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+):
+    with _invite_lock:
+        with write_slot:
+            row = crud.revoke_invite_by_id(db, invite_id, admin_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="invite not found")
+    from . import admin as admin_api
+
+    admin_api.invalidate_stats_cache()
+    security_log.security_event("invite_revoked", admin=admin_id, invite_id=row.id, code=f"{row.code[:4]}***")
+    return _invite_to_dict(row)
+
+
 @router.delete("/invites/{invite_id}")
-def delete_invite(invite_id: str, admin_id: str = Depends(require_admin), db: Session = Depends(get_db), _write_slot: None = Depends(acquire_write_slot)):
+def delete_invite(invite_id: str, admin_id: str = Depends(require_admin_fresh), db: Session = Depends(get_db), _write_slot: None = Depends(acquire_write_slot)):
     from ..database.models import InviteCode
 
     row = db.get(InviteCode, invite_id)
@@ -878,6 +1074,9 @@ def delete_invite(invite_id: str, admin_id: str = Depends(require_admin), db: Se
         raise HTTPException(status_code=404, detail="invite not found")
     db.delete(row)
     db.commit()
+    from . import admin as admin_api
+
+    admin_api.invalidate_stats_cache()
     security_log.security_event("invite_deleted", admin=admin_id, invite_id=invite_id)
     return {"deleted": invite_id}
 
@@ -1045,9 +1244,9 @@ def admin_create_user(req: AdminCreateUserRequest, admin_id: str = Depends(requi
     if u.lower() in RESERVED_USERNAMES:
         raise HTTPException(status_code=400, detail="username is reserved")
     admin_lower = settings.admin_truong_username.lower()
-    if u.lower() == admin_lower and u != settings.admin_truong_username:
+    if u.lower() == admin_lower:
         raise HTTPException(status_code=400, detail="username conflicts with the admin truong account")
-    if u.lower().replace(".", "").replace("_", "") == admin_lower and u.lower() != admin_lower:
+    if u.lower().replace(".", "").replace("_", "").replace("-", "") == admin_lower:
         raise HTTPException(status_code=400, detail="username impersonates the admin truong account")
     role = (req.role or "user").strip().lower()
     if role not in ("user", "worker"):
@@ -1113,7 +1312,121 @@ def revoke_all_tokens(request: Request, db: Session = Depends(get_db), _write_sl
     return {"revoked": True}
 
 
+class BetaStatusRequest(BaseModel):
+    is_beta: bool
+
+
+@router.patch("/users/{user_id}/beta")
+def set_user_beta(
+    user_id: str,
+    req: BetaStatusRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    from ..database.models import BetaAuditLog
+
+    actor = _bearer_user(request, db)
+    _enforce_must_change(request, actor)
+    if crud.is_admin_user(actor):
+        ts = _admin_unlocks.get(actor.id)
+        if ts is None or time.time() - ts > settings.admin_unlock_window_seconds:
+            raise HTTPException(status_code=403, detail="admin reauth required")
+        actor_role = "admin"
+    elif (actor.role or "user") == "worker":
+        actor_role = "worker"
+    else:
+        raise HTTPException(status_code=403, detail="staff only")
+
+    changed = False
+    with write_slot:
+        target = crud.get_user_by_id(db, user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="user not found")
+        if target.id == actor.id:
+            raise HTTPException(status_code=400, detail="cannot change own beta status")
+        if _role_of(target) != "user":
+            raise HTTPException(status_code=400, detail="beta status applies to regular users only")
+        old_beta = bool(getattr(target, "is_beta", 0))
+        new_beta = bool(req.is_beta)
+        if old_beta != new_beta:
+            now = crud._utc_now()
+            target.is_beta = 1 if new_beta else 0
+            target.beta_source = actor_role
+            target.beta_updated_at = now
+            target.beta_updated_by = actor.id
+            db.add(
+                BetaAuditLog(
+                    actor_user_id=actor.id,
+                    actor_username=actor.username,
+                    actor_role=actor_role,
+                    target_user_id=target.id,
+                    target_username=target.username,
+                    old_is_beta=1 if old_beta else 0,
+                    new_is_beta=1 if new_beta else 0,
+                    source=actor_role,
+                    invite_id=None,
+                    created_at=now,
+                )
+            )
+            db.commit()
+            db.refresh(target)
+            changed = True
+    if changed:
+        from . import admin as admin_api
+
+        admin_api.invalidate_stats_cache()
+        security_log.security_event(
+            "user_beta_changed",
+            actor_id=actor.id,
+            actor_role=actor_role,
+            user_id=target.id,
+            username=target.username,
+            is_beta=bool(target.is_beta),
+        )
+    return {
+        "id": target.id,
+        "username": target.username,
+        "role": "user",
+        "is_beta": bool(getattr(target, "is_beta", 0)),
+        "beta_source": getattr(target, "beta_source", "") or "",
+        "beta_updated_at": (target.beta_updated_at.isoformat() + "Z") if getattr(target, "beta_updated_at", None) else None,
+    }
+
+
+@router.get("/beta-audit")
+def list_beta_audit(
+    limit: int = 50,
+    offset: int = 0,
+    user_id: str = "",
+    staff_id: str = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    total, items = crud.list_beta_audit_logs(
+        db,
+        limit=max(1, min(limit, 200)),
+        offset=max(0, offset),
+        user_id=user_id,
+    )
+    return {"items": items, "total": total}
+
+
 @router.get("/users")
-def list_users(limit: int = 50, offset: int = 0, staff_id: str = Depends(require_staff), db: Session = Depends(get_db)):
-    total, rows = crud.list_users(db, limit=max(1, min(limit, 200)), offset=max(0, offset))
+def list_users(
+    limit: int = 50,
+    offset: int = 0,
+    beta: str = "all",
+    q: str = "",
+    staff_id: str = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    viewer = crud.get_user_by_id(db, staff_id)
+    minimal = not crud.is_admin_user(viewer)
+    total, rows = crud.list_users(
+        db,
+        limit=max(1, min(limit, 200)),
+        offset=max(0, offset),
+        beta_filter=beta,
+        q=q,
+        minimal=minimal,
+    )
     return {"items": rows, "total": total}

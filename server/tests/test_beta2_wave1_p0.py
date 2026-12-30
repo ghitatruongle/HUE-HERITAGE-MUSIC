@@ -108,11 +108,8 @@ def test_p0_sample_word_feedback_and_cache_invalidation(monkeypatch):
         db.close()
 
     client = TestClient(create_app())
-    reg = client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "admin@x.com", "password": "AdminWave1#2026", "invite_code": "TESTINVITE"},
-    )
-    assert reg.status_code == 200
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminWave1#2026", email="admin@x.com")
     client = TestClient(create_app())
     login = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "AdminWave1#2026"})
     assert login.status_code == 200
@@ -200,12 +197,9 @@ def test_p0_security_restored_url_idor_and_practice_midi_signed_and_admin_must_c
         db.close()
 
     client = TestClient(create_app())
-    reg_a = client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "adm@x.com", "password": "AdminSec1#2026", "invite_code": "TESTINVITE"},
-    )
-    assert reg_a.status_code == 200
-    adm_tok = reg_a.json()["token"]
+    from _admin_bootstrap import bootstrap_test_admin
+    reg_a = bootstrap_test_admin("AdminSec1#2026", email="adm@x.com")
+    adm_tok = reg_a["token"]
     adm_h = {"Authorization": f"Bearer {adm_tok}"}
 
     u_a = client.post(
@@ -241,7 +235,7 @@ def test_p0_security_restored_url_idor_and_practice_midi_signed_and_admin_must_c
 
     db = SessionLocal()
     try:
-        crud.set_must_change_password(db, reg_a.json()["id"], True)
+        crud.set_must_change_password(db, reg_a["id"], True)
     finally:
         db.close()
     assert client.post("/api/auth/invites", json={"note": "blocked"}, headers=adm_h).status_code == 403

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../api/api_client.dart';
 import '../../api/endpoints/auth_endpoints.dart';
 import '../../core/localization/app_strings.dart';
+import '../../services/admin_reauth.dart';
 import '../../services/clipboard_helper.dart';
 import '../../core/theme/app_theme.dart';
 import '../../services/locale_provider.dart';
@@ -25,6 +26,7 @@ class InviteManagerSection extends StatefulWidget {
 
 class _InviteManagerSectionState extends State<InviteManagerSection> {
   final List<InviteEntry> _invites = [];
+  final List<InviteEntry> _externalInvites = [];
   final Set<String> _busyIds = {};
   int _total = 0;
   bool _loading = false;
@@ -56,6 +58,9 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
         _invites
           ..clear()
           ..addAll(page.items);
+        _externalInvites
+          ..clear()
+          ..addAll(page.externalItems);
         _total = page.total;
       });
     } catch (_) {
@@ -144,85 +149,20 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
               padding: const EdgeInsets.only(bottom: AppSpacing.sm),
               child: ErrorPanel(message: strings.authInviteLoadFail, onRetry: _loading ? null : _reload),
             ),
-          if (_invites.isEmpty)
+          if (_invites.isEmpty && _externalInvites.isEmpty)
             EmptyState(icon: HueIcons.personAdd, title: strings.authInviteEmpty),
           for (final inv in _invites)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-              child: Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: AppSpacing.sm,
-                              runSpacing: AppSpacing.xs,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                SelectableText(
-                                  inv.code,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.md),
-                                ),
-                                _InviteStatusBadge(inv: inv, strings: strings),
-                              ],
-                            ),
-                            const SizedBox(height: AppSpacing.xs),
-                            Wrap(
-                              spacing: AppSpacing.md,
-                              runSpacing: AppSpacing.xs,
-                              children: [
-                                Text(
-                                  _usageLabel(strings, inv),
-                                  style: TextStyle(
-                                    fontSize: AppFontSize.xs,
-                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                                Text(
-                                  _expiryLabel(strings, inv),
-                                  style: TextStyle(
-                                    fontSize: AppFontSize.xs,
-                                    color: inv.expired
-                                        ? AppTheme.statusReadable(context, AppStatusKind.danger)
-                                        : Theme.of(context).colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (inv.note.isNotEmpty) ...[
-                              const SizedBox(height: AppSpacing.xs),
-                              Text(
-                                inv.note,
-                                style: TextStyle(
-                                  fontSize: AppFontSize.sm,
-                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        icon: const HueIcon(HueIcons.copy, size: 16),
-                        tooltip: strings.authInviteCopy,
-                        onPressed: () => _copyInvite(inv),
-                      ),
-                      if (!widget.workerMode)
-                        IconButton(
-                          icon: const HueIcon(HueIcons.delete, size: 16),
-                          tooltip: strings.authInviteDelete,
-                          onPressed: _busyIds.contains(inv.id) ? null : () => _deleteInvite(strings, inv),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
+            _buildInviteCard(context, strings, inv, external: false),
+          if (!widget.workerMode && _externalInvites.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              strings.authInviteExternalTitle,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppFontSize.sm),
             ),
+            const SizedBox(height: AppSpacing.xs),
+            for (final inv in _externalInvites)
+              _buildInviteCard(context, strings, inv, external: true),
+          ],
           if (!widget.workerMode && _invites.length < _total)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
@@ -251,6 +191,145 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
     );
   }
 
+  Widget _buildInviteCard(BuildContext context, AppStrings strings, InviteEntry inv, {required bool external}) {
+    final busyKey = external ? 'ext:${inv.code}' : inv.id;
+    final busy = _busyIds.contains(busyKey);
+    final sourceLabel = inv.source == 'file' ? strings.authInviteSourceFile : strings.authInviteSourceConfig;
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SelectableText(
+              inv.code,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: AppFontSize.md),
+            ),
+            if (external)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs, vertical: 0),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(AppRadius.xs),
+                ),
+                child: Text(
+                  sourceLabel,
+                  style: TextStyle(
+                    fontSize: AppFontSize.xs,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            _InviteStatusBadge(inv: inv, strings: strings),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Wrap(
+          spacing: AppSpacing.md,
+          runSpacing: AppSpacing.xs,
+          children: [
+            if (!external)
+              Text(
+                _usageLabel(strings, inv),
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            if (!external)
+              Text(
+                _expiryLabel(strings, inv),
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  color: inv.expired
+                      ? AppTheme.statusReadable(context, AppStatusKind.danger)
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            if (inv.revoked && inv.revokedAt != null)
+              Text(
+                _revokedLabel(strings, inv.revokedAt!),
+                style: TextStyle(
+                  fontSize: AppFontSize.xs,
+                  color: AppTheme.statusReadable(context, AppStatusKind.danger),
+                ),
+              ),
+          ],
+        ),
+        if (inv.note.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            inv.note,
+            style: TextStyle(
+              fontSize: AppFontSize.sm,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+    final actions = <Widget>[
+      IconButton(
+        icon: const HueIcon(HueIcons.copy, size: 16),
+        tooltip: strings.authInviteCopy,
+        onPressed: () => _copyInvite(inv),
+      ),
+      if (!widget.workerMode && inv.active)
+        IconButton(
+          icon: HueIcon(HueIcons.block, size: 16, color: AppTheme.statusReadable(context, AppStatusKind.danger)),
+          tooltip: strings.authInviteRevoke,
+          onPressed: busy ? null : () => _revokeInvite(strings, inv, external: external),
+        ),
+      if (!widget.workerMode && !external)
+        IconButton(
+          icon: const HueIcon(HueIcons.delete, size: 16),
+          tooltip: strings.authInviteDelete,
+          onPressed: busy ? null : () => _deleteInvite(strings, inv),
+        ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 380) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    info,
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(spacing: AppSpacing.xs, children: actions),
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: info),
+                  ...actions,
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatStamp(DateTime dt) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  String _revokedLabel(AppStrings strings, DateTime dt) =>
+      '${strings.authInviteRevokedAt} ${_formatStamp(dt)}';
+
   String _usageLabel(AppStrings strings, InviteEntry inv) {
     if (inv.maxUses == 0) {
       return '${inv.usedCount} · ${strings.authInviteUnlimited}';
@@ -261,9 +340,7 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
   String _expiryLabel(AppStrings strings, InviteEntry inv) {
     final dt = inv.expiresAt;
     if (dt == null) return strings.authInviteNeverExpires;
-    String two(int v) => v.toString().padLeft(2, '0');
-    final stamp = '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
-    return '${strings.authInviteExpiresAt} $stamp';
+    return '${strings.authInviteExpiresAt} ${_formatStamp(dt)}';
   }
 
   Future<void> _copyInvite(InviteEntry inv) async {
@@ -319,6 +396,84 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
     }
   }
 
+  Future<void> _revokeInvite(AppStrings strings, InviteEntry inv, {required bool external}) async {
+    final busyKey = external ? 'ext:${inv.code}' : inv.id;
+    if (_busyIds.contains(busyKey) || !inv.active) return;
+    setState(() => _busyIds.add(busyKey));
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(strings.authInviteRevoke),
+          content: Text('${strings.authInviteRevokeConfirm}\n${inv.code}'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(strings.closeBtn)),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(strings.authInviteRevoke),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      final dio = context.read<ServerConfig>().api.dio;
+      final updated = await runWithAdminReauth(
+        context,
+        () => external
+            ? AuthEndpoints(dio).revokeInviteCode(inv.code)
+            : AuthEndpoints(dio).revokeInvite(inv.id),
+      );
+      if (!mounted) return;
+      setState(() {
+        if (external) {
+          final idx = _externalInvites.indexWhere((e) => e.code == inv.code);
+          if (idx >= 0) {
+            _externalInvites[idx] = InviteEntry(
+              id: '',
+              code: inv.code,
+              note: inv.note,
+              source: inv.source,
+              used: inv.used,
+              maxUses: inv.maxUses,
+              usedCount: inv.usedCount,
+              remainingUses: inv.remainingUses,
+              expired: inv.expired,
+              revoked: true,
+              revokedAt: updated.revokedAt,
+              revokedBy: updated.revokedBy,
+              active: false,
+              expiresAt: inv.expiresAt,
+            );
+          }
+        } else {
+          final idx = _invites.indexWhere((e) => e.id == inv.id);
+          if (idx >= 0) {
+            _invites[idx] = updated;
+          }
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${strings.authInviteRevokedDone}: ${inv.code}')),
+      );
+    } on AdminReauthCancelled {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(strings.adminReauthCancelled)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiClient.describe(e))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(busyKey));
+    }
+  }
+
   Future<void> _deleteInvite(AppStrings strings, InviteEntry inv) async {
     if (_busyIds.contains(inv.id)) return;
     setState(() => _busyIds.add(inv.id));
@@ -336,12 +491,14 @@ class _InviteManagerSectionState extends State<InviteManagerSection> {
       );
       if (!mounted || confirmed != true) return;
       final dio = context.read<ServerConfig>().api.dio;
-      await AuthEndpoints(dio).deleteInvite(inv.id);
+      await runWithAdminReauth(context, () => AuthEndpoints(dio).deleteInvite(inv.id));
       if (!mounted) return;
       setState(() {
         _invites.removeWhere((e) => e.id == inv.id);
         _total = _total > 0 ? _total - 1 : 0;
       });
+    } on AdminReauthCancelled {
+      return;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -365,7 +522,11 @@ class _InviteStatusBadge extends StatelessWidget {
     final IconData icon;
     final AppStatusKind kind;
     final String label;
-    if (inv.expired) {
+    if (inv.revoked) {
+      icon = HueIcons.block;
+      kind = AppStatusKind.danger;
+      label = strings.authInviteRevoked;
+    } else if (inv.expired) {
       icon = HueIcons.historyToggleOff;
       kind = AppStatusKind.danger;
       label = strings.authInviteExpired;
@@ -384,7 +545,13 @@ class _InviteStatusBadge extends StatelessWidget {
       children: [
         HueIcon(icon, size: 14, color: color),
         const SizedBox(width: AppSpacing.xs),
-        Text(label, style: TextStyle(fontSize: AppFontSize.xs, color: color)),
+        Flexible(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: AppFontSize.xs, color: color),
+          ),
+        ),
       ],
     );
   }

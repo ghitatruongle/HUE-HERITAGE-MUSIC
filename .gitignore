@@ -14,6 +14,7 @@
 .antigravity/
 .system_generated/
 node_modules/
+.cloudflared/
 
 # ------------------------------------------------------------
 # 0.1. CẤU HÌNH API/MÁY CHỦ RIÊNG TƯ (GHITA_API)
@@ -31,6 +32,9 @@ server/INVITATION_CODES.json
 !server/INVITATION_CODES.example.json
 .hue_auth.json
 **/.hue_auth.json
+HHM-*/
+transfer-*/
+test_account_*.json
 
 # ------------------------------------------------------------
 # 1. TÀI LIỆU NỘI BỘ, GHI CHÚ VÀ BẢN THẢO RIÊNG TƯ
@@ -55,6 +59,7 @@ scratch/**
 *.scratch.*
 *.tmp
 *.temp
+*.part
 *.bak
 *.backup
 *.swp
@@ -75,12 +80,16 @@ scratch/**
 *.crt
 *.p12
 *.pfx
+*.p8
+*.cer
+*.mobileprovision
 credentials.json
 credentials*.json
 token.json
 auth.json
 service_account*.json
 client_secrets*.json
+kaggle.json
 
 # ------------------------------------------------------------
 # 3. HỆ ĐIỀU HÀNH & TRÌNH SOẠN THẢO (OS & IDE)
@@ -496,6 +505,15 @@ training/GHM V1 Preview/**
 training/GHM V1/**
 !training/GHM V1/**/
 !training/GHM V1/**/.gitkeep
+training/GHM Vocal*/**
+!training/GHM Vocal*/**/
+!training/GHM Vocal*/**/.gitkeep
+yin_cache/
+rmvpe_cache/
+rvc_rmvpe.py
+rmvpe.py
+kernel-metadata.json
+dataset-metadata.json
 training/exports/
 training/checkpoints/
 outputs/

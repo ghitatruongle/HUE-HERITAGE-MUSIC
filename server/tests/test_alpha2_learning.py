@@ -348,8 +348,8 @@ def test_lesson_sections_resampled_16k(_auth_env):
 
 def test_sample_upload_flow_and_practice_reference(_auth_env):
     client = TestClient(create_app())
-    admin = _register(client, "ghitatruongle")
-    _promote_admin("ghitatruongle")
+    from _admin_bootstrap import bootstrap_test_admin
+    admin = bootstrap_test_admin("secret123", email="gt@x.com")
     ah = {"Authorization": f"Bearer {admin['token']}"}
     lid = _upload_lesson(client, "Sample flow", _tone_wav([220.0, 330.0]), headers=ah)
 
@@ -391,8 +391,8 @@ def test_sample_upload_flow_and_practice_reference(_auth_env):
 
 def test_sample_visibility_and_signed_url(_auth_env):
     client = TestClient(create_app())
-    admin = _register(client, "ghitatruongle")
-    _promote_admin("ghitatruongle")
+    from _admin_bootstrap import bootstrap_test_admin
+    admin = bootstrap_test_admin("secret123", email="gt@x.com")
     ah = {"Authorization": f"Bearer {admin['token']}"}
     client.post("/api/auth/admin-unlock", json={"password": "secret123"}, headers=ah)
 
@@ -434,9 +434,8 @@ def test_practice_sessions_and_my_progress(_auth_env):
     r = client.get("/api/lessons/my-progress", headers={"Authorization": f"Bearer {other['token']}"})
     assert r.json()["items"] == []
 
-    r = client.post("/api/auth/register", json={"username": "ghitatruongle", "email": "gt@x.com", "password": "secret123", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
-    _promote_admin("ghitatruongle")
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("secret123", email="gt@x.com")
     r = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "secret123"})
     assert r.status_code == 200, r.text
     ah = {"Authorization": f"Bearer {r.json()['token']}"}
@@ -452,8 +451,8 @@ def test_practice_sessions_and_my_progress(_auth_env):
 
 def test_body_limit_large_uploads(_auth_env):
     client = TestClient(create_app())
-    admin = _register(client, "ghitatruongle")
-    _promote_admin("ghitatruongle")
+    from _admin_bootstrap import bootstrap_test_admin
+    admin = bootstrap_test_admin("secret123", email="gt@x.com")
     ah = {"Authorization": f"Bearer {admin['token']}"}
     lid = _upload_lesson(client, "BigBody", _tone_wav([261.6, 392.0]), headers=ah)
     big = _tone_wav([220.0], tone_len=115, gap=0.0)

@@ -197,11 +197,8 @@ def test_local_source_respects_admin_only_visibility_and_sing_original_uses_cove
     finally:
         db.close()
 
-    r_adm = client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "adm_wlc@t.com", "password": "AdminWlc#2026", "invite_code": "TESTINVITE"},
-    )
-    assert r_adm.status_code == 200, r_adm.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminWlc#2026", email="adm_wlc@t.com")
     client = TestClient(create_app())
     adm = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "AdminWlc#2026"}).json()
     ah = {"Authorization": f"Bearer {adm['token']}"}
@@ -327,10 +324,8 @@ def test_clean_lyrics_filters_stage_notes_and_vocal_demucs_rebuild_and_manual_ed
     finally:
         db.close()
 
-    assert client.post(
-        "/api/auth/register",
-        json={"username": "ghitatruongle", "email": "adm_align@t.com", "password": "AdminAlign#2026", "invite_code": "TESTINVITE"},
-    ).status_code == 200
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminAlign#2026", email="adm_align@t.com")
     client = TestClient(create_app())
     adm = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "AdminAlign#2026"}).json()
     ah = {"Authorization": f"Bearer {adm['token']}"}

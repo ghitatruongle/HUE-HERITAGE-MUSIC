@@ -275,16 +275,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant),
                         ),
                       const SizedBox(height: AppSpacing.xs),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(AppRadius.xs),
-                        ),
-                        child: Text(
-                          roleLabel,
-                          style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
-                        ),
+                      Wrap(
+                        spacing: AppSpacing.xs,
+                        runSpacing: AppSpacing.xs,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(AppRadius.xs),
+                            ),
+                            child: Text(
+                              roleLabel,
+                              style: TextStyle(fontSize: AppFontSize.xs, color: scheme.onPrimaryContainer, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (auth.isBeta)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                              decoration: BoxDecoration(
+                                color: AppTheme.goldReadable(context).withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(AppRadius.xs),
+                                border: Border.all(color: AppTheme.goldReadable(context).withValues(alpha: 0.6)),
+                              ),
+                              child: Text(
+                                strings.authBetaBadge,
+                                style: TextStyle(
+                                  fontSize: AppFontSize.xs,
+                                  color: AppTheme.goldReadable(context),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),

@@ -42,7 +42,8 @@ def test_sqli_register_422_echo_inert_json_db_intact():
 
 def test_sqli_audit_echo_admin_only_json_inert():
     client = TestClient(app)
-    admin_token = _register(client, "ghitatruongle")
+    from _admin_bootstrap import bootstrap_test_admin
+    admin_token = bootstrap_test_admin("secret123")["token"]
     db = SessionLocal()
     try:
         u = db.query(User).filter(User.username == "ghitatruongle").one()

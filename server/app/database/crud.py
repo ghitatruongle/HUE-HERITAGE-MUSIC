@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
-from .models import MusicDispatch, OfflineProgress, HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess, SystemSetting
+from .models import MusicDispatch, OfflineProgress, HeritageItem, AudioFile, User, Task, PracticeSession, CrashReport, ArtifactOwner, ArtifactAccess, SystemSetting, InviteCode, RevokedInviteCode, BetaAuditLog
 
 
 METADATA_FIELDS = [
@@ -247,8 +247,33 @@ def get_user_by_id(db: Session, user_id: str):
     return db.get(User, user_id)
 
 
-def list_users(db: Session, limit: int = 0, offset: int = 0):
-    base = db.query(User).order_by(User.created_at)
+def list_users(
+    db: Session,
+    limit: int = 0,
+    offset: int = 0,
+    beta_filter: str = "all",
+    q: str = "",
+    minimal: bool = False,
+):
+    base = db.query(User)
+    bf = (beta_filter or "all").strip().lower()
+    if bf == "beta":
+        base = base.filter(User.is_beta == 1)
+    elif bf == "non_beta":
+        base = base.filter(or_(User.is_beta == 0, User.is_beta.is_(None)))
+    term = (q or "").strip().lower()
+    if term:
+        like = "%" + _escape_like(term) + "%"
+        if minimal:
+            base = base.filter(func.lower(User.username).like(like, escape="\\"))
+        else:
+            base = base.filter(
+                or_(
+                    func.lower(User.username).like(like, escape="\\"),
+                    func.lower(User.email).like(like, escape="\\"),
+                )
+            )
+    base = base.order_by(User.created_at)
     total = base.count()
     query = base
     if offset and int(offset) > 0:
@@ -256,18 +281,81 @@ def list_users(db: Session, limit: int = 0, offset: int = 0):
     if limit and int(limit) > 0:
         query = query.limit(max(1, int(limit)))
     rows = query.all()
-    return total, [
-        {
+    items = []
+    for u in rows:
+        entry = {
             "id": u.id,
             "username": u.username,
-            "email": u.email,
+            "email": "" if minimal else u.email,
             "role": u.role or "user",
             "active": (u.active if u.active is not None else 1) == 1,
-            "must_change_password": bool(getattr(u, "must_change_password", 0)),
+            "is_beta": bool(getattr(u, "is_beta", 0)),
+            "beta_source": getattr(u, "beta_source", "") or "",
+            "beta_updated_at": (u.beta_updated_at.isoformat() + "Z") if getattr(u, "beta_updated_at", None) else None,
             "avatar": f"/api/avatars/{u.id}" if (getattr(u, "avatar", "") or "") else "",
             "created_at": str(u.created_at),
         }
-        for u in rows
+        if not minimal:
+            entry["must_change_password"] = bool(getattr(u, "must_change_password", 0))
+        items.append(entry)
+    return total, items
+
+
+def bootstrap_admin_truong(db: Session, password_hash: str, email: str = "", role: str = "admin"):
+    from ..config import settings
+
+    username = settings.admin_truong_username
+    safe_email = (email or "").strip().lower() or f"{username}@no-email.local"
+    target_role = role if role in ("admin", "user") else "admin"
+    existing = db.query(User).filter(func.lower(User.username) == username.lower()).first()
+    if existing is not None:
+        existing.username = username
+        existing.email = safe_email
+        existing.password_hash = password_hash
+        existing.role = target_role
+        existing.active = 1
+        existing.must_change_password = 0
+        existing.token_epoch = (existing.token_epoch or 0) + 1
+        db.commit()
+        db.refresh(existing)
+        return existing
+    user = User(
+        username=username,
+        email=safe_email,
+        password_hash=password_hash,
+        must_change_password=0,
+        role=target_role,
+        active=1,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def list_beta_audit_logs(db: Session, limit: int = 50, offset: int = 0, user_id: str = ""):
+    base = db.query(BetaAuditLog)
+    uid = (user_id or "").strip()
+    if uid:
+        base = base.filter(BetaAuditLog.target_user_id == uid)
+    base = base.order_by(BetaAuditLog.created_at.desc(), BetaAuditLog.id.desc())
+    total = base.count()
+    rows = base.offset(_clamp_offset(offset)).limit(max(1, min(int(limit), 200))).all()
+    return total, [
+        {
+            "id": r.id,
+            "actor_user_id": r.actor_user_id,
+            "actor_username": r.actor_username or "",
+            "actor_role": r.actor_role or "",
+            "target_user_id": r.target_user_id,
+            "target_username": r.target_username or "",
+            "old_is_beta": bool(r.old_is_beta),
+            "new_is_beta": bool(r.new_is_beta),
+            "source": r.source or "",
+            "invite_id": r.invite_id,
+            "created_at": (r.created_at.isoformat() + "Z") if r.created_at else None,
+        }
+        for r in rows
     ]
 
 
@@ -516,6 +604,8 @@ def get_invite_code(db: Session, code: str):
 def invite_is_active(row, now: Optional[datetime] = None) -> bool:
     if row is None:
         return False
+    if getattr(row, "revoked_at", None) is not None:
+        return False
     ref = now or _utc_now()
     if row.expires_at is not None and row.expires_at <= ref:
         return False
@@ -528,17 +618,80 @@ def invite_is_active(row, now: Optional[datetime] = None) -> bool:
     return True
 
 
-def _active_invite_filters(InviteCode, now: datetime):
+def _active_invite_filters(invite_cls, now: datetime):
     return (
-        or_(InviteCode.expires_at.is_(None), InviteCode.expires_at > now),
-        or_(InviteCode.max_uses == 0, InviteCode.used_count < InviteCode.max_uses),
-        or_(InviteCode.max_uses != 1, InviteCode.used_by.is_(None)),
+        invite_cls.revoked_at.is_(None),
+        or_(invite_cls.expires_at.is_(None), invite_cls.expires_at > now),
+        or_(invite_cls.max_uses == 0, invite_cls.used_count < invite_cls.max_uses),
+        or_(invite_cls.max_uses != 1, invite_cls.used_by.is_(None)),
     )
 
 
+def is_code_revoked(db: Session, code: str) -> bool:
+    c = (code or "").strip()
+    if not c:
+        return False
+    if db.get(RevokedInviteCode, c) is not None:
+        return True
+    return (
+        db.query(InviteCode.id)
+        .filter(InviteCode.code == c, InviteCode.revoked_at.isnot(None))
+        .first()
+        is not None
+    )
+
+
+def revoked_invite_codes_map(db: Session) -> dict[str, RevokedInviteCode]:
+    return {r.code: r for r in db.query(RevokedInviteCode).all()}
+
+
+def revoke_invite_by_id(db: Session, invite_id: str, admin_id: str):
+    row = db.get(InviteCode, invite_id)
+    if not row:
+        return None
+    now = _utc_now()
+    if row.revoked_at is None:
+        row.revoked_at = now
+        row.revoked_by = admin_id
+    if db.get(RevokedInviteCode, row.code) is None:
+        db.add(
+            RevokedInviteCode(
+                code=row.code,
+                revoked_at=row.revoked_at,
+                revoked_by=row.revoked_by,
+                source="db",
+            )
+        )
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def revoke_invite_by_code(db: Session, code: str, admin_id: str, source: str = "external"):
+    c = (code or "").strip()
+    now = _utc_now()
+    db_row = db.query(InviteCode).filter(InviteCode.code == c).first()
+    if db_row is not None and db_row.revoked_at is None:
+        db_row.revoked_at = now
+        db_row.revoked_by = admin_id
+    rev = db.get(RevokedInviteCode, c)
+    if rev is None:
+        rev = RevokedInviteCode(
+            code=c,
+            revoked_at=db_row.revoked_at if db_row is not None and db_row.revoked_at is not None else now,
+            revoked_by=db_row.revoked_by if db_row is not None and db_row.revoked_by else admin_id,
+            source=source,
+        )
+        db.add(rev)
+    db.commit()
+    db.refresh(rev)
+    return rev
+
+
 def mark_invite_used(db: Session, code: str, user_id: str) -> bool:
-    from ..database.models import InviteCode
     from sqlalchemy import update
+    if is_code_revoked(db, code):
+        return False
     now = _utc_now()
     result = db.execute(
         update(InviteCode)
@@ -550,16 +703,24 @@ def mark_invite_used(db: Session, code: str, user_id: str) -> bool:
 
 
 def unused_invite_codes(db: Session):
-    from ..database.models import InviteCode
     now = _utc_now()
-    rows = db.query(InviteCode.code).filter(*_active_invite_filters(InviteCode, now)).all()
+    revoked_subq = db.query(RevokedInviteCode.code)
+    rows = (
+        db.query(InviteCode.code)
+        .filter(*_active_invite_filters(InviteCode, now), ~InviteCode.code.in_(revoked_subq))
+        .all()
+    )
     return [row.code for row in rows]
 
 
 def count_active_invites(db: Session) -> int:
-    from ..database.models import InviteCode
     now = _utc_now()
-    return db.query(InviteCode).filter(*_active_invite_filters(InviteCode, now)).count()
+    revoked_subq = db.query(RevokedInviteCode.code)
+    return (
+        db.query(InviteCode)
+        .filter(*_active_invite_filters(InviteCode, now), ~InviteCode.code.in_(revoked_subq))
+        .count()
+    )
 
 
 def create_task(db: Session, kind: str, params: Optional[dict] = None, user_id: Optional[str] = None):
@@ -687,6 +848,24 @@ def practice_take_id(user_id: str, take_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"hhm/practice/{user_id}/{take_id}"))
 
 
+def practice_session_id(
+    user_id: str,
+    take_id: str,
+    engine: str = "classic",
+    engine_version: str = "",
+    mode: str = "standard",
+) -> str:
+    clean_engine = (engine or "classic").strip().lower() or "classic"
+    if clean_engine == "classic":
+        return practice_take_id(user_id, take_id)
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"hhm/practice/{user_id}/{take_id}/{clean_engine}/{engine_version}/{mode}",
+        )
+    )
+
+
 def create_practice_session(
     db: Session,
     user_id: Optional[str],
@@ -700,7 +879,11 @@ def create_practice_session(
     metrics: Optional[dict] = None,
     user_midi: str = "",
     take_id: str = "",
+    engine: str = "classic",
+    engine_version: str = "",
+    mode: str = "standard",
 ):
+    clean_engine = (engine or "classic").strip().lower() or "classic"
     row = PracticeSession(
         user_id=user_id,
         lesson_id=lesson_id,
@@ -714,12 +897,19 @@ def create_practice_session(
         user_midi=user_midi or "",
     )
     if take_id and user_id:
-        row.id = practice_take_id(user_id, take_id)
+        row.id = practice_session_id(
+            user_id,
+            take_id,
+            engine=clean_engine,
+            engine_version=engine_version,
+            mode=mode,
+        )
         previous = db.get(PracticeSession, row.id)
         if previous is not None:
             row.created_at = previous.created_at
         row = db.merge(row)
-        db.query(OfflineProgress).filter_by(user_id=user_id, take_id=take_id).delete()
+        if clean_engine == "classic":
+            db.query(OfflineProgress).filter_by(user_id=user_id, take_id=take_id).delete()
     else:
         db.add(row)
     db.commit()
@@ -794,6 +984,8 @@ def list_practice_sessions(db: Session, user_id: str, lesson_id: Optional[str] =
 
 def practice_session_to_dict(row: PracticeSession) -> dict:
     metrics = _safe_json_loads(row.metrics_json)
+    engine = str(metrics.get("engine") or "classic")
+    engine_version = str(metrics.get("engine_version") or metrics.get("scoring_version") or "dsp_v2")
     return {
         "id": row.id,
         "take_id": str(metrics.get("take_id") or ""),
@@ -805,6 +997,13 @@ def practice_session_to_dict(row: PracticeSession) -> dict:
         "rhythm_score": row.rhythm_score,
         "stability_score": row.stability_score,
         "reference": row.reference,
+        "engine": engine,
+        "engine_version": engine_version,
+        "mode": str(metrics.get("mode") or "standard"),
+        "score_valid": bool(metrics.get("score_valid", True)),
+        "quality_status": str(metrics.get("quality_status") or "ok"),
+        "key_shift_cents": metrics.get("key_shift_cents"),
+        "coverage": metrics.get("coverage"),
         "metrics": metrics,
         "created_at": str(row.created_at),
     }

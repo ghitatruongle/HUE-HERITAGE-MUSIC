@@ -8,6 +8,7 @@ from app.database import crud
 from app.database.models import HeritageItem, User
 from app.database.session import SessionLocal
 from app.main import create_app
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +50,7 @@ def _login(client, identifier, password="secret123"):
 
 def _admin_ready():
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     token = _login(client, settings.admin_truong_username)["token"]
     r = client.post("/api/auth/admin-unlock", json={"password": "secret123"}, headers={"Authorization": f"Bearer {token}"})

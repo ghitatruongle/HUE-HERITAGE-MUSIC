@@ -9,6 +9,7 @@ from app.database import crud
 from app.database.models import User
 from app.database.session import SessionLocal
 from app.main import create_app
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +49,7 @@ def test_db_promoted_ghost_admin_blocked_by_staff_and_role_gates(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username, "AdminPass#2026x")
+    bootstrap_test_admin("AdminPass#2026x")
     ghost = _register(client, "ghostadmin1", "GhostPass#2026x")
     client = TestClient(create_app())
 

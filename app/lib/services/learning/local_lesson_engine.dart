@@ -204,10 +204,40 @@ class LocalLessonEngine {
 
   static double _toCents(double freq) => freq <= 0 ? 0.0 : 1200.0 * math.log(freq / 440.0) / math.ln2;
 
+  static List<double> _smoothPreserveGaps(List<double> times, List<double> f0, int window) {
+    final sm = _smoothSeries(f0, window);
+    final n = f0.length;
+    if (n == 0) return sm;
+    final step = times.length > 1 ? (times[1] - times[0]) : 0.032;
+    final safeStep = step > 0.0 ? step : 0.032;
+    final minGapFrames = math.max(2, (0.048 / safeStep).round());
+    final out = List<double>.from(sm);
+    var i = 0;
+    while (i < n) {
+      if (f0[i] <= 0) {
+        var j = i;
+        while (j < n && f0[j] <= 0) {
+          j++;
+        }
+        if ((j - i) >= minGapFrames) {
+          for (var k = i; k < j; k++) {
+            out[k] = 0.0;
+          }
+        }
+        i = j;
+      } else {
+        i++;
+      }
+    }
+    return out;
+  }
+
   static List<_NoteSpan> _segmentNotes(List<double> times, List<double> f0) {
     if (times.isEmpty || f0.isEmpty) return const [];
-    final smooth = _smoothSeries(f0, 17);
     final step = times.length > 1 ? (times[1] - times[0]) : 0.032;
+    final safeStep = step > 0.0 ? step : 0.032;
+    final smoothWin = (((0.272 / safeStep).round()) | 1).clamp(5, 19);
+    final smooth = _smoothPreserveGaps(times, f0, smoothWin);
     final raw = <_NoteSpan>[];
     var start = -1;
     var frames = <double>[];
@@ -263,7 +293,8 @@ class LocalLessonEngine {
         final delta = (_toCents(nt.medianF0) - _toCents(a.medianF0)).abs();
         final durA = a.end - a.start;
         final durB = nt.end - nt.start;
-        if (gap < 0.09 && delta < 120.0) {
+        final mergeCents = (durA >= 0.35 && durB >= 0.35) ? 80.0 : 120.0;
+        if (gap < 0.09 && delta < mergeCents) {
           final w = math.max(1e-6, durA + durB);
           merged[merged.length - 1] = _NoteSpan(
             start: a.start,
@@ -489,7 +520,204 @@ class LocalLessonEngine {
     return out;
   }
 
-  static Map<int, int> _matchNotes(List<_NoteSpan> ref, List<_NoteSpan> take, double shift) {
+  static double _pearsonCorr(List<double> a, List<double> b) {
+    final n = a.length;
+    if (n < 2 || b.length != n) return 0.0;
+    var ma = 0.0;
+    var mb = 0.0;
+    for (var i = 0; i < n; i++) {
+      ma += a[i];
+      mb += b[i];
+    }
+    ma /= n;
+    mb /= n;
+    var num = 0.0;
+    var da = 0.0;
+    var db = 0.0;
+    for (var i = 0; i < n; i++) {
+      final xa = a[i] - ma;
+      final xb = b[i] - mb;
+      num += xa * xb;
+      da += xa * xa;
+      db += xb * xb;
+    }
+    final den = math.sqrt(da * db);
+    if (den < 1e-12) return 0.0;
+    return num / den;
+  }
+
+  static double _stdDev(List<double> xs) {
+    if (xs.length < 2) return 0.0;
+    final mean = xs.reduce((a, b) => a + b) / xs.length;
+    var s = 0.0;
+    for (final x in xs) {
+      final d = x - mean;
+      s += d * d;
+    }
+    return math.sqrt(s / xs.length);
+  }
+
+  static List<double> _resampleLinear(List<double> src, int outLen) {
+    final out = List<double>.filled(outLen, 0.0);
+    if (src.isEmpty) return out;
+    if (src.length == 1) {
+      out.fillRange(0, outLen, src.first);
+      return out;
+    }
+    final scale = (src.length - 1) / (outLen - 1);
+    for (var i = 0; i < outLen; i++) {
+      final pos = i * scale;
+      final lo = pos.floor();
+      final hi = math.min(src.length - 1, lo + 1);
+      final frac = pos - lo;
+      out[i] = src[lo] * (1.0 - frac) + src[hi] * frac;
+    }
+    return out;
+  }
+
+  static bool _isReversedMelody(List<double> refF0, List<double> userF0) {
+    final rc = [for (final f in refF0) if (f > 0) _toCents(f)];
+    final uc = [for (final f in userF0) if (f > 0) _toCents(f)];
+    if (rc.length < 12 || uc.length < 12) return false;
+    if (_stdDev(rc) < 80.0 || _stdDev(uc) < 80.0) return false;
+    final r64 = _resampleLinear(rc, 64);
+    final u64 = _resampleLinear(uc, 64);
+    if (_stdDev(r64) < 1e-6 || _stdDev(u64) < 1e-6) return false;
+    final corrFwd = _pearsonCorr(r64, u64);
+    final corrRev = _pearsonCorr(r64, u64.reversed.toList());
+    return corrRev >= 0.65 && (corrRev - corrFwd) >= 0.45 && corrFwd <= 0.25;
+  }
+
+  static Float64List? _decodeWavMono4k(Uint8List wav) {
+    if (wav.length < 44) return null;
+    final bd = ByteData.sublistView(wav);
+    if (wav[0] != 0x52 || wav[1] != 0x49 || wav[2] != 0x46 || wav[3] != 0x46) return null;
+    if (wav[8] != 0x57 || wav[9] != 0x41 || wav[10] != 0x56 || wav[11] != 0x45) return null;
+    var offset = 12;
+    var channels = 1;
+    var sr = 16000;
+    var bits = 16;
+    var format = 1;
+    int? dataStart;
+    int? dataLen;
+    while (offset + 8 <= wav.length) {
+      final id = String.fromCharCodes(wav.sublist(offset, offset + 4));
+      final size = bd.getUint32(offset + 4, Endian.little);
+      if (id == 'fmt ') {
+        if (offset + 8 + size > wav.length || size < 16) return null;
+        format = bd.getUint16(offset + 8, Endian.little);
+        channels = bd.getUint16(offset + 10, Endian.little);
+        sr = bd.getUint32(offset + 12, Endian.little);
+        bits = bd.getUint16(offset + 22, Endian.little);
+      } else if (id == 'data') {
+        dataStart = offset + 8;
+        dataLen = size;
+        break;
+      }
+      offset += 8 + size + (size % 2);
+    }
+    if (dataStart == null || dataLen == null || format != 1 || bits != 16 || sr <= 0 || channels <= 0) {
+      return null;
+    }
+    final maxLen = wav.length - dataStart;
+    if (maxLen <= 0) return null;
+    final actualLen = (dataLen <= 0 || dataLen > maxLen) ? maxLen : dataLen;
+    final totalFrames = actualLen ~/ (2 * channels);
+    final maxFrames = math.min(totalFrames, sr * 16);
+    if (maxFrames <= 0) return null;
+    final bin = math.max(1, (sr / 4000.0).round());
+    final outLen = maxFrames ~/ bin;
+    if (outLen <= 1) return null;
+    final raw = Float64List(outLen);
+    for (var i = 0; i < outLen; i++) {
+      var chSum = 0.0;
+      final frameOff = dataStart + (i * bin) * channels * 2;
+      for (var c = 0; c < channels; c++) {
+        chSum += bd.getInt16(frameOff + c * 2, Endian.little);
+      }
+      raw[i] = chSum / channels / 32768.0;
+    }
+    final diff = Float64List(outLen - 1);
+    for (var i = 0; i < diff.length; i++) {
+      diff[i] = raw[i + 1] - raw[i];
+    }
+    return diff;
+  }
+
+  static bool _bytesEqual(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static double _lagCorr(Float64List r, Float64List u, int start, int winLen, int lag, double mr, double mu) {
+    final aLo = lag < 0 ? -lag : 0;
+    final bLo = lag > 0 ? lag : 0;
+    final len = winLen - lag.abs();
+    if (len < 1500) return 0.0;
+    var num = 0.0;
+    var ea = 0.0;
+    var eb = 0.0;
+    for (var i = 0; i < len; i++) {
+      final xa = r[start + aLo + i] - mr;
+      final xb = u[start + bLo + i] - mu;
+      num += xa * xb;
+      ea += xa * xa;
+      eb += xb * xb;
+    }
+    final den = math.sqrt(ea * eb);
+    if (den <= 1e-9) return 0.0;
+    return (num / den).abs();
+  }
+
+  static bool _detectReferenceBleed(Uint8List refWav, Uint8List userWav) {
+    if (_bytesEqual(refWav, userWav)) return false;
+    final r = _decodeWavMono4k(refWav);
+    final u = _decodeWavMono4k(userWav);
+    if (r == null || u == null) return false;
+    final n = math.min(r.length, u.length);
+    if (n < 6000) return false;
+    final winLen = math.min(n, 8000);
+    final start = (n - winLen) ~/ 2;
+    var mr = 0.0;
+    var mu = 0.0;
+    for (var i = 0; i < winLen; i++) {
+      mr += r[start + i];
+      mu += u[start + i];
+    }
+    mr /= winLen;
+    mu /= winLen;
+    final maxLag = math.min(2000, winLen ~/ 4);
+    final lags = <double>[];
+    var bestLag = 0;
+    var bestVal = 0.0;
+    for (var lag = -maxLag; lag <= maxLag; lag += 2) {
+      final v = _lagCorr(r, u, start, winLen, lag, mr, mu);
+      lags.add(v);
+      if (v > bestVal) {
+        bestVal = v;
+        bestLag = lag;
+      }
+    }
+    for (var lag = bestLag - 3; lag <= bestLag + 3; lag++) {
+      if (lag < -maxLag || lag > maxLag) continue;
+      final v = _lagCorr(r, u, start, winLen, lag, mr, mu);
+      if (v > bestVal) bestVal = v;
+    }
+    if (lags.isEmpty) return false;
+    lags.sort();
+    final p95 = lags[(lags.length * 0.95).floor().clamp(0, lags.length - 1)];
+    return bestVal >= 0.45 && (bestVal / math.max(p95, 0.02)) >= 4.5;
+  }
+
+  static Map<int, int> _matchNotes(
+    List<_NoteSpan> ref,
+    List<_NoteSpan> take,
+    double shift, {
+    bool isFreestyle = false,
+  }) {
     final n = ref.length;
     final m = take.length;
     if(n == 0 || m == 0) return {};
@@ -505,7 +733,9 @@ class LocalLessonEngine {
           choices[i][j]=1;
         }
         final error=(_toCents(take[j-1].medianF0)+shift-r).abs();
-        final cost= error<=700 ? error : (error-1200).abs()<=150 ? 300.0 : double.infinity;
+        final cost = isFreestyle
+            ? (error <= 900.0 ? error : double.infinity)
+            : (error <= 700.0 ? error : ((error - 1200.0).abs() <= 150.0 ? 300.0 : double.infinity));
         if(last[j-1]+cost < row[j]){
           row[j]=last[j-1]+cost;
           choices[i][j]=2;
@@ -530,6 +760,7 @@ class LocalLessonEngine {
     required Uint8List rawBytes,
     double speed = 1.0,
     String mode = 'standard',
+    Uint8List? referenceWavBytes,
   }) async {
     final sp = speed.isFinite ? speed.clamp(0.4, 1.5) : 1.0;
     final isFreestyle = mode.trim().toLowerCase() == 'freestyle';
@@ -609,7 +840,7 @@ class LocalLessonEngine {
     final takeAnchorCents = <double?>[];
     final shiftOffsetCents = isFreestyle ? -keyShiftCents : (octaveExp * 1200.0);
 
-    final pairs = _matchNotes(refNotes,takeNotes,shiftOffsetCents);
+    final pairs = _matchNotes(refNotes, takeNotes, shiftOffsetCents, isFreestyle: isFreestyle);
     for (final (index,rn) in refNotes.indexed) {
       refAnchorCents.add(_toCents(rn.medianF0));
       final takeIndex = pairs[index];
@@ -652,7 +883,10 @@ class LocalLessonEngine {
       String vCode;
       String verdict;
       final hints = <String>[];
-      if (absE <= 35.0) {
+      if (absE >= 1050.0 && absE <= 1350.0 && !isFreestyle) {
+        vCode = 'octave';
+        verdict = 'Sai quãng tám';
+      } else if (absE <= 35.0) {
         vCode = 'ok';
         verdict = 'Chuẩn';
       } else if (absE <= 65.0) {
@@ -685,11 +919,47 @@ class LocalLessonEngine {
     }
 
     final qualityIssues = <String>[];
-    if (pitch.quality.clipRatio > 0.025) qualityIssues.add('clipped');
-    if (pitch.quality.rmsDb < -38.0) qualityIssues.add('too_quiet');
-    if (pitch.quality.voicedRatio < 0.15) qualityIssues.add('low_voiced_ratio');
-    if (pitch.quality.meanClarity < 0.28) qualityIssues.add('low_clarity');
-    var qualityStatus = qualityIssues.isEmpty ? 'ok' : 'retry_recording';
+    var qualityStatus = 'ok';
+    if (pitch.quality.clipRatio > 0.025) {
+      qualityIssues.add('clipped');
+      qualityStatus = 'retry_recording';
+    }
+    if (pitch.quality.rmsDb < -38.0) {
+      qualityIssues.add('too_quiet');
+      qualityStatus = 'retry_recording';
+    }
+    if (pitch.quality.voicedRatio < 0.15) {
+      qualityIssues.add('low_voiced_ratio');
+      qualityStatus = 'retry_recording';
+    }
+    if (pitch.quality.meanClarity < 0.28) {
+      qualityIssues.add('low_clarity');
+      qualityStatus = 'retry_recording';
+    }
+    double refIqrCents = 0.0;
+    if (refVoiced.length >= 4) {
+      final rcSorted = [for (final f in refVoiced) _toCents(f)]..sort();
+      final q1 = rcSorted[(rcSorted.length * 0.25).floor().clamp(0, rcSorted.length - 1)];
+      final q3 = rcSorted[(rcSorted.length * 0.75).floor().clamp(0, rcSorted.length - 1)];
+      refIqrCents = q3 - q1;
+    }
+    if (refIqrCents >= 150.0 && pitch.quality.f0IqrCents < 25.0) {
+      if (pitch.quality.meanClarity < 0.4) {
+        qualityIssues.add('flat_contour_low_clarity');
+        qualityStatus = 'retry_recording';
+      } else {
+        qualityIssues.add('flat_pitch');
+        if (qualityStatus == 'ok') qualityStatus = 'insufficient_evidence';
+      }
+    }
+    if (_isReversedMelody(refF0, userF0)) {
+      qualityIssues.add('reversed_phrase');
+      qualityStatus = 'retry_recording';
+    }
+    if (referenceWavBytes != null && _detectReferenceBleed(referenceWavBytes, wav)) {
+      qualityIssues.add('reference_bleed');
+      qualityStatus = 'retry_recording';
+    }
 
     final meanAbsCents = absErrors.isEmpty
         ? 120.0
@@ -722,9 +992,12 @@ class LocalLessonEngine {
       if (fs.qualityStatus != 'ok' && qualityStatus == 'ok') {
         qualityStatus = fs.qualityStatus;
       }
-      if (freestyleScore != null) {
-        totalScore = freestyleScore;
-      }
+    }
+    if (qualityStatus != 'ok') {
+      freestyleScore = null;
+    }
+    if (isFreestyle) {
+      totalScore = (qualityStatus == 'ok' && freestyleScore != null) ? freestyleScore : 0.0;
     }
 
     final lines = section.lyrics
@@ -847,6 +1120,7 @@ class LocalLessonEngine {
         freestyleScore: freestyleScore,
         qualityStatus: qualityStatus,
         qualityIssues: qualityIssues,
+        scoreValid: qualityStatus == 'ok',
         scoringVersion: 'dsp_v2',
       ),
       refTimes: refTimes,

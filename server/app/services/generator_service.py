@@ -299,10 +299,18 @@ def _resolve_cover_source(db, kind: str, extra: dict) -> tuple[str, str]:
     return "cover", str((manager.original_dir() / item.filename).resolve())
 
 
-def _trim_cover_source_if_needed(src_path: str, tid: str) -> tuple[str, Optional[Path]]:
+def _trim_cover_source_if_needed(src_path: str, tid: str, target_duration: Optional[float] = None) -> tuple[str, Optional[Path]]:
     if not src_path:
         return "", None
     max_sec = float(getattr(settings, "acestep_cover_max_src_seconds", 78.0) or 78.0)
+    if target_duration is not None:
+        try:
+            req_sec = float(target_duration)
+            if req_sec > 0:
+                cap = max(10.0, req_sec)
+                max_sec = min(max_sec, cap) if max_sec > 0 else cap
+        except (TypeError, ValueError):
+            pass
     if max_sec <= 0:
         return src_path, None
     try:
@@ -333,6 +341,14 @@ def _trim_cover_source_if_needed(src_path: str, tid: str) -> tuple[str, Optional
             return str(trimmed.resolve()), trimmed
         except Exception:
             return src_path, None
+
+
+def _should_invalidate_engine(exc: Exception) -> bool:
+    import httpx
+
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None and 400 <= exc.response.status_code < 500:
+        return False
+    return True
 
 
 def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", strength=0.8, extra=None, kind="generate"):
@@ -385,7 +401,7 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
         engine_prompt = _prepend_trigger_tag(folded, extra_data, is_inst)
         task_type, src_audio_path = _resolve_cover_source(db, kind, extra_data)
         if task_type == "cover" and src_audio_path:
-            src_audio_path, trimmed_path = _trim_cover_source_if_needed(src_audio_path, tid)
+            src_audio_path, trimmed_path = _trim_cover_source_if_needed(src_audio_path, tid, target_duration=duration)
         vocal_language = str(extra_data.get("vocal_language") or "vi").strip() or "vi"
         gen_kwargs = {
             "lora": lora,
@@ -440,7 +456,8 @@ def _run_generation_core(tid, db_task_id, prompt, duration, seed, lora="", stren
     except Exception as e:
         from ..services.task_error import safe_task_error
 
-        ace_step_engine.invalidate_availability()
+        if _should_invalidate_engine(e):
+            ace_step_engine.invalidate_availability()
         safe_err = safe_task_error(e)
         with TASKS_LOCK:
             task = TASKS.get(tid)

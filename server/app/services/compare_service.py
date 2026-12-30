@@ -81,9 +81,83 @@ def invalidate_reference(prefix: str) -> None:
             _REF_CACHE.pop(k, None)
 
 
+def _downsample_bleed_sig(samples, sr):
+    if sr <= 0 or samples is None or len(samples) == 0:
+        return None
+    try:
+        import numpy as _np
+
+        arr = _np.asarray(samples, dtype=_np.float32)
+        if sr > 8000:
+            step = max(1, int(round(sr / 8000.0)))
+            arr = arr[::step]
+        return arr.copy()
+    except Exception:
+        return None
+
+
+def _detect_reference_bleed(ref_sig, user_sig) -> bool:
+    if ref_sig is None or user_sig is None:
+        return False
+    try:
+        import numpy as _np
+
+        n = min(len(ref_sig), len(user_sig), 8000 * 16)
+        if n < 12000:
+            return False
+        a = _np.diff(_np.asarray(ref_sig[:n], dtype=_np.float64))
+        b = _np.diff(_np.asarray(user_sig[:n], dtype=_np.float64))
+        a = a - _np.mean(a)
+        b = b - _np.mean(b)
+        na = float(_np.linalg.norm(a))
+        nb = float(_np.linalg.norm(b))
+        if na < 1e-6 or nb < 1e-6:
+            return False
+        nfft = 1 << int(_np.ceil(_np.log2(2 * len(a))))
+        corr = _np.fft.irfft(_np.fft.rfft(b, nfft) * _np.conj(_np.fft.rfft(a, nfft)), nfft)
+        max_lag = min(4000, len(a) // 2)
+        win = _np.abs(_np.concatenate([corr[:max_lag], corr[-max_lag:]])) / (na * nb)
+        if win.size == 0:
+            return False
+        peak = float(_np.max(win))
+        p95 = float(_np.percentile(win, 95))
+        return peak >= 0.45 and (peak / max(p95, 0.02)) >= 5.0
+    except Exception:
+        return False
+
+
+def _is_reversed_melody(s_f0, u_f0) -> bool:
+    rc = [to_cents(v) for v in s_f0 if v > 0]
+    uc = [to_cents(v) for v in u_f0 if v > 0]
+    if len(rc) < 12 or len(uc) < 12:
+        return False
+    try:
+        import numpy as _np
+
+        ra = _np.asarray(rc, dtype=_np.float64)
+        ua = _np.asarray(uc, dtype=_np.float64)
+        ra = ra - _np.mean(ra)
+        ua = ua - _np.mean(ua)
+        if float(_np.std(ra)) < 80.0 or float(_np.std(ua)) < 80.0:
+            return False
+        grid = _np.linspace(0.0, 1.0, 64)
+        r64 = _np.interp(grid, _np.linspace(0.0, 1.0, len(ra)), ra)
+        u64 = _np.interp(grid, _np.linspace(0.0, 1.0, len(ua)), ua)
+        if float(_np.std(r64)) < 1e-6 or float(_np.std(u64)) < 1e-6:
+            return False
+        corr_fwd = float(_np.corrcoef(r64, u64)[0, 1])
+        corr_rev = float(_np.corrcoef(r64, u64[::-1])[0, 1])
+        if not (math.isfinite(corr_fwd) and math.isfinite(corr_rev)):
+            return False
+        return corr_rev >= 0.65 and (corr_rev - corr_fwd) >= 0.45 and corr_fwd <= 0.25
+    except Exception:
+        return False
+
+
 def _reference_state(data, key=None):
+    raw_sha = hashlib.sha256(data).hexdigest()
     if key is None:
-        key = "sha:" + hashlib.sha256(data).hexdigest()
+        key = "sha:" + raw_sha
     with _REF_CACHE_LOCK:
         hit = _REF_CACHE.get(key)
     if hit is not None:
@@ -98,8 +172,18 @@ def _reference_state(data, key=None):
         samples, sr = pitch_service.resample_16k(samples, sr)
         times, f0 = pitch_service.estimate_f0(samples, sr, hop=256, fmin=70.0)
         quality = pitch_service.last_quality()
+        bleed_sig = _downsample_bleed_sig(samples, sr)
         if not times:
-            state = {"has_frames": False, "valid": False, "times": [], "f0": [], "onset_a": 0.0, "quality": quality}
+            state = {
+                "has_frames": False,
+                "valid": False,
+                "times": [],
+                "f0": [],
+                "onset_a": 0.0,
+                "quality": quality,
+                "raw_sha256": raw_sha,
+                "bleed_sig": bleed_sig,
+            }
         else:
             a, b = onset_trim(samples, sr)
             keep = [i for i, t in enumerate(times) if a - 0.001 <= t <= b + 0.001] if b > a else []
@@ -110,6 +194,8 @@ def _reference_state(data, key=None):
                 "f0": [f0[i] for i in keep],
                 "onset_a": a,
                 "quality": quality,
+                "raw_sha256": raw_sha,
+                "bleed_sig": bleed_sig,
             }
         with _REF_CACHE_LOCK:
             if len(_REF_CACHE) >= REF_CACHE_MAX:
@@ -268,6 +354,10 @@ def empty_result():
             "missing_notes": 0,
             "vibrato_rate": 0.0,
             "score": 0.0,
+            "score_valid": False,
+            "freestyle_score": None,
+            "quality_status": "retry_recording",
+            "quality_issues": ["low_voiced_ratio"],
             "summary_hint": "",
             "verdict_counts": {},
             "summary_codes": [],
@@ -427,7 +517,8 @@ def _merge_fragments(notes):
             delta = amt_service.cents_diff(nt["freq"], a["freq"])
             dur_a = a["end"] - a["start"]
             dur_b = nt["end"] - nt["start"]
-            if gap < REF_MERGE_GAP and delta < REF_MERGE_CENTS:
+            merge_cents = 80.0 if (dur_a >= 0.35 and dur_b >= 0.35) else REF_MERGE_CENTS
+            if gap < REF_MERGE_GAP and delta < merge_cents:
                 a["end"] = nt["end"]
                 w = max(1e-6, dur_a + dur_b)
                 m = (a["freq"] * dur_a + nt["freq"] * dur_b) / w
@@ -450,10 +541,42 @@ def _merge_fragments(notes):
     return out
 
 
+def _smooth_window_for_step(times) -> int:
+    step = float(times[1] - times[0]) if len(times) > 1 else 0.016
+    if step <= 0.0:
+        step = 0.016
+    return max(5, min(19, int(round(0.272 / step)) | 1))
+
+
+def _smooth_preserve_gaps(times, f0_raw, win):
+    sm = pitch_service.smooth_series(f0_raw, win)
+    n = len(f0_raw)
+    if n == 0:
+        return sm
+    step = float(times[1] - times[0]) if len(times) > 1 else 0.016
+    if step <= 0.0:
+        step = 0.016
+    min_gap_frames = max(2, int(round(0.048 / step)))
+    out = list(sm)
+    i = 0
+    while i < n:
+        if f0_raw[i] <= 0:
+            j = i
+            while j < n and f0_raw[j] <= 0:
+                j += 1
+            if (j - i) >= min_gap_frames:
+                for k in range(i, j):
+                    out[k] = 0.0
+            i = j
+        else:
+            i += 1
+    return out
+
+
 def _reference_notes(times, smooth7, f0_raw):
     if (settings.reference_segmentation or "").strip().lower() != "v2":
         return _filter_transition_notes(amt_service.segment_notes(times, smooth7))
-    heavy = pitch_service.smooth_series(f0_raw, REF_SMOOTH_WINDOW)
+    heavy = _smooth_preserve_gaps(times, f0_raw, _smooth_window_for_step(times))
     notes = _delta_segment(times, heavy)
     return _merge_fragments(notes)
 
@@ -514,21 +637,39 @@ def _match_note_sequences(ref_notes, user_notes, octave_normalize=True):
     return pairs
 
 
-def _evaluate_quality_gate(ref_quality, user_quality):
+def _evaluate_quality_gate(ref_quality, user_quality, reversed_phrase=False, bleed_detected=False):
     issues = []
+    status = "ok"
     if user_quality:
         if float(user_quality.get("clip_ratio") or 0.0) > 0.025:
             issues.append("clipped")
+            status = "retry_recording"
+        if "rms_db" in user_quality and float(user_quality.get("rms_db")) < -38.0:
+            issues.append("too_quiet")
+            status = "retry_recording"
         if float(user_quality.get("voiced_ratio") or 0.0) < 0.15:
             issues.append("low_voiced_ratio")
+            status = "retry_recording"
         if float(user_quality.get("mean_clarity") or 0.0) < 0.28:
             issues.append("low_clarity")
+            status = "retry_recording"
         ref_iqr = float((ref_quality or {}).get("f0_iqr_cents") or 0.0)
         usr_iqr = float(user_quality.get("f0_iqr_cents") or 0.0)
         usr_clarity = float(user_quality.get("mean_clarity") or 0.0)
-        if ref_iqr >= 150.0 and usr_iqr < 20.0 and usr_clarity < 0.4:
-            issues.append("flat_contour_low_clarity")
-    status = "retry_recording" if issues else "ok"
+        if ref_iqr >= 150.0 and usr_iqr < 25.0:
+            if usr_clarity < 0.4:
+                issues.append("flat_contour_low_clarity")
+                status = "retry_recording"
+            else:
+                issues.append("flat_pitch")
+                if status == "ok":
+                    status = "insufficient_evidence"
+    if reversed_phrase:
+        issues.append("reversed_phrase")
+        status = "retry_recording"
+    if bleed_detected:
+        issues.append("reference_bleed")
+        status = "retry_recording"
     return status, issues
 
 
@@ -589,6 +730,7 @@ def compare_contours(
     mode="standard",
     ref_quality=None,
     user_quality=None,
+    bleed_detected=False,
 ):
     if not s_times or not u_times:
         raise CompareEmptyError("no_voice", "empty pitch contour")
@@ -631,7 +773,7 @@ def compare_contours(
     mean_off = round(sum(offs) / len(offs), 3)
 
     ref_notes = _reference_notes(s_times, s_smooth, s_f0)
-    user_notes = _filter_transition_notes(amt_service.segment_notes(u_times, u_smooth))
+    user_notes = _reference_notes(u_times, u_smooth, u_f0)
 
     ref_step = (s_times[1] - s_times[0]) if len(s_times) > 1 else 0.016
     ref_voiced_seconds = sum(1 for v in s_f0 if v > 0) * ref_step
@@ -667,7 +809,13 @@ def compare_contours(
         ref_of_user[u_idx] = r_idx
         used_ref.add(r_idx)
 
-    quality_status, quality_issues = _evaluate_quality_gate(ref_quality, user_quality)
+    reversed_phrase = _is_reversed_melody(s_smooth, u_smooth)
+    quality_status, quality_issues = _evaluate_quality_gate(
+        ref_quality,
+        user_quality,
+        reversed_phrase=reversed_phrase,
+        bleed_detected=bleed_detected,
+    )
     freestyle_score = None
     if is_freestyle:
         ref_cents_list = [to_cents(rn["freq"]) for rn in ref_notes]
@@ -685,6 +833,8 @@ def compare_contours(
             global_oct_cents = -key_shift_cents
         if fs_res["quality_status"] != "ok" and quality_status == "ok":
             quality_status = fs_res["quality_status"]
+    if quality_status != "ok":
+        freestyle_score = None
 
     for u_idx, nt in enumerate(user_notes):
         r_idx = ref_of_user.get(u_idx, -1)
@@ -780,8 +930,8 @@ def compare_contours(
     vibrato_rate = round(sum(vibrato_rates) / len(vibrato_rates), 2) if vibrato_rates else 0.0
     ornament_bonus = min(5.0, ornament * 0.1)
 
-    if is_freestyle and freestyle_score is not None:
-        score = clamp_score(freestyle_score)
+    if is_freestyle:
+        score = clamp_score(freestyle_score) if (quality_status == "ok" and freestyle_score is not None) else 0.0
     elif ref_poor:
         score = clamp_score(pitch_score * WEIGHT_PITCH + rhythm_score * WEIGHT_RHYTHM + stability_score * WEIGHT_STABILITY + ornament_bonus)
     else:
@@ -861,6 +1011,7 @@ def compare_contours(
             "freestyle_score": freestyle_score,
             "quality_status": quality_status,
             "quality_issues": quality_issues,
+            "score_valid": quality_status == "ok",
             "scoring_version": "dsp_v2",
         },
         "sample": {"times": st, "f0": sf},
@@ -924,6 +1075,11 @@ def compare(sample_data, user_data, sample_key=None, include_warped_full=False, 
         u_times = [u_times[i] for i in u_keep]
     u_f0 = [u_f0[i] for i in u_keep]
     start_off = round(u_a * sp - state["onset_a"], 3)
+    user_sha = hashlib.sha256(user_data).hexdigest()
+    bleed_detected = False
+    if user_sha != state.get("raw_sha256"):
+        user_bleed_sig = _downsample_bleed_sig(u_samples, u_sr)
+        bleed_detected = _detect_reference_bleed(state.get("bleed_sig"), user_bleed_sig)
     result = compare_contours(
         s_times,
         s_f0,
@@ -935,6 +1091,7 @@ def compare(sample_data, user_data, sample_key=None, include_warped_full=False, 
         mode=mode,
         ref_quality=state.get("quality"),
         user_quality=u_quality,
+        bleed_detected=bleed_detected,
     )
     m = result.get("metrics")
     if m is not None:

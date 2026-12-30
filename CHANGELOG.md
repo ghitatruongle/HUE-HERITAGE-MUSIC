@@ -1,5 +1,28 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.10-alpha (2026-12-30)
+
+> Phát hành truy cập sớm **0.0.10-alpha**: mở đăng ký không cần mã mời · tự cấp tư cách **`users-beta`** cho mã mời hợp lệ từ `31/12/2026 00:00` giờ Việt Nam (`2026-12-30T17:00:00Z`) · dừng mã khẩn cấp (DB, tệp và cấu hình) và xác thực lại khi xóa mã · bộ chọn máy chấm **YIN + Viterbi + DTW (`ghm_vocal_v1_preview_yin_v1`)** cạnh máy chấm hiện hành (`classic` / `dsp_v2`) kèm công tắc Admin · sửa đối xứng phân đoạn & cổng chất lượng chấm hát · tăng độ bền AI Engine & Cover.
+
+### 1 — Tài khoản, đăng ký mở & `users-beta` (`A-14`, `A-15`)
+- `server/app/api/auth.py`, `admin.py`, `crud.py`, `models.py`, `session.py`, `config.py`, `setup_admin.py`, `login_screen.dart`, `settings_screen.dart`, `account_manager_section.dart`, `invite_manager_section.dart`: bỏ bắt buộc mã mời khi đăng ký (thiếu/rỗng mã tạo tài khoản `user` thường); chặn tên admin trưởng trong đăng ký công khai kể cả trên DB trống và tách thiết lập quản trị ra CLI `server/tools/setup_admin.py`
+- Mã mời hợp lệ dùng khi đăng ký từ mốc `2026-12-30T17:00:00Z` tự cấp `is_beta = true` (tách riêng với vai trò `user`/`worker`/`admin`) trong cùng giao dịch tạo tài khoản và trừ lượt, kèm bảng lịch sử `beta_audit_logs`
+- Cộng tác viên (`worker`) đang hoạt động được tạo mã mời (`require_staff`) và trực tiếp cấp/thu hồi riêng tư cách `users-beta` trên tài khoản `user` thường qua `PATCH /api/auth/users/{user_id}/beta`; lọc danh sách theo `beta`/`q`
+- Admin trưởng dừng mã khẩn cấp trước hạn (hỗ trợ cả mã DB, tệp và cấu hình qua bảng `revoked_invite_codes`, giữ nguyên lịch sử và tư cách đã cấp) và xóa mã đều yêu cầu `require_admin_fresh` kết hợp `runWithAdminReauth` phía Flutter
+
+### 2 — Học hát Ca Huế: Sửa chấm điểm, Bộ chọn máy chấm & YIN + DTW (`A-08 B1`, `A-13`, `A-15`, `A-17`, `A-18`)
+- `compare_service.py`, `local_lesson_engine.dart`, `lessons.py`, `lesson.dart`, `compare_result.dart`: sửa bất đối xứng phân đoạn nốt tham chiếu/người hát trên server, đồng bộ Dart bỏ gập quãng tám ở `freestyle`, đóng rò rỉ điểm khi `score_valid = false`, bổ sung cổng từ chối `reversed_phrase` / `reference_bleed` / `too_quiet` và hiển thị `—` khi điểm không hợp lệ
+- `vocal_preview_service.py`, `lesson_api.dart`, `lesson_practice_view.dart`, `history_service.dart`, `offline_lesson_store.dart`, `progress_sync.dart`: tích hợp máy chấm thử nghiệm `ghm_vocal_v1_preview` dùng **YIN + Viterbi + DTW (`ghm_vocal_v1_preview_yin_v1`)** qua `GET /api/lessons/engines` và trường `engine` độc lập trên `POST /api/lessons/{lesson_id}/practice`, cache `.npy` nguyên tử riêng, khóa đồng thời độc lập (`429`), hiển thị riêng tiêu chí/mốc nghe lại và cho phép chấm lại cùng bản thu mà không nhân bản lượt; giữ `classic` (`dsp_v2`) làm mặc định và tách riêng khỏi đồng bộ `offline-progress`
+- Công tắc bật/tắt máy chấm AI trong **Admin → Tổng quan → Quản lý bảo trì tính năng** (`require_admin_fresh`), tự khóa lựa chọn phía Flutter khi máy chủ chưa sẵn sàng kèm nút kiểm tra lại
+
+### 3 — Độ bền AI Engine & Cover (`A-01`)
+- `server/app/ai/ace_step_engine.py`, `server/app/services/generator_service.py`: đồng bộ trạng thái LoRA từ `/v1/lora/status`, tăng timeout nạp/điều khiển LoRA (`120s`/`30s`), tự unload và thử lại khi gặp lỗi `400 already`, gửi audio Cover dạng multipart `ctx_audio` kèm MIME tương ứng, giới hạn thời lượng cắt nguồn Cover và không invalidate trạng thái khả dụng của engine với lỗi HTTP `4xx`
+
+### 4 — Giao diện, kiểm thử & vệ sinh kho mã nguồn
+- Sửa tràn ngang 320px EN trong `scale_practice_card.dart` (`Row` → `Wrap`), chuẩn hóa `AppSpacing` tại `account_manager_section.dart` và `invite_manager_section.dart` (đạt `design_token_gate_test.dart`)
+- Mở rộng `.gitignore` chặn tài sản vận hành, chứng chỉ/khóa ký, file tạm `*.part`, metadata Kaggle và cache phân tích (`yin_cache/`, `rmvpe_cache/`)
+- Bổ sung bộ kiểm thử `test_v009_engine_resilience.py`, `test_v010_vocal_b1_fixes.py`, `test_v010_a14_invites_and_beta.py`, `test_v010_a13_vocal_preview.py`, `v010_vocal_b1_fixes_test.dart`, `v010_a14_invites_and_beta_test.dart`, `v010_a13_engine_selector_test.dart` và chuyển các bài test server tạo admin sang helper `_admin_bootstrap.py`
+
 ## 0.0.9 (2026-12-28)
 
 > Phát hành **0.0.9**: chỉnh sửa mục **Giới thiệu** trực tiếp cho Admin và Cộng tác viên (gộp thay đổi theo phiên bản, báo xung đột, lịch sử chỉnh sửa) · tạo nhạc/Cover qua **Colab theo lô** có lịch phân việc, chống gửi trùng và trả lại hàng đợi khi lỗi · Lịch sử phân trang gọn nhẹ · web **ngoại tuyến cập nhật nguyên tử** · tách dữ liệu theo tài khoản/máy chủ, nhập dữ liệu cũ `0.0.8` có xác nhận chủ sở hữu · đồng bộ điểm luyện hát ngoại tuyến không trùng · hàng loạt bản vá độ tin cậy sau kiểm tra độc lập.

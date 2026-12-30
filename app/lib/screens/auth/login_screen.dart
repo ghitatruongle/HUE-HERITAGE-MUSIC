@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -48,7 +49,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   bool _obscureRegister = true;
   bool _obscureDialog = true;
   bool _onboardingShown = false;
+  bool _inviteError = false;
   String? _error;
+
+  static const Set<String> _inviteErrorDetails = {
+    'invalid invitation code',
+    'invitation code revoked',
+    'invitation code expired',
+    'invitation code exhausted',
+    'invitation code unavailable',
+  };
 
   @override
   void initState() {
@@ -129,6 +139,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     setState(() {
       _busy = true;
       _error = null;
+      _inviteError = false;
     });
 
     try {
@@ -142,6 +153,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         username: user.username,
         email: user.email,
         role: user.role,
+        isBeta: user.isBeta,
         mustChangePassword: user.mustChangePassword,
         avatar: user.avatar,
         serverUrl: server.baseUrl,
@@ -200,14 +212,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       setState(() => _error = strings.authErrPasswordShort);
       return;
     }
-    if (inviteCode.isEmpty) {
-      setState(() => _error = strings.authErrInvite);
-      return;
-    }
 
     setState(() {
       _busy = true;
       _error = null;
+      _inviteError = false;
     });
 
     try {
@@ -226,6 +235,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         username: user.username,
         email: user.email,
         role: user.role,
+        isBeta: user.isBeta,
         mustChangePassword: user.mustChangePassword,
         avatar: user.avatar,
         serverUrl: server.baseUrl,
@@ -235,7 +245,17 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _error = ApiClient.describe(e));
+        bool isInvErr = false;
+        if (inviteCode.isNotEmpty && e is DioException) {
+          final data = e.response?.data;
+          if (data is Map && data['detail'] is String) {
+            isInvErr = _inviteErrorDetails.contains((data['detail'] as String).trim());
+          }
+        }
+        setState(() {
+          _error = ApiClient.describe(e);
+          _inviteError = isInvErr;
+        });
       }
     } finally {
       if (mounted) {
@@ -401,9 +421,27 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ],
                             if (_error != null) ...[
                               Padding(
-                                padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+                                padding: EdgeInsets.only(bottom: _inviteError ? AppSpacing.sm : AppSpacing.lg),
                                 child: ErrorPanel(message: _error!),
                               ),
+                              if (_inviteError && _tabController.index == 1)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+                                  child: OutlinedButton.icon(
+                                    onPressed: _busy
+                                        ? null
+                                        : () {
+                                            _regInviteCodeCtrl.clear();
+                                            setState(() {
+                                              _inviteError = false;
+                                              _error = null;
+                                            });
+                                            unawaited(_submitRegister());
+                                          },
+                                    icon: const HueIcon(HueIcons.keyOff, size: 16),
+                                    label: Text(strings.authClearInviteAndRegister),
+                                  ),
+                                ),
                             ],
                             _buildBrandHeroCard(context, strings),
                             Card(
@@ -490,28 +528,52 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
               Text(auth.email!, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
             ],
             const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
-              decoration: BoxDecoration(
-                color: roleColor.withAlpha(40),
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(color: roleColor),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  HueIcon(roleIcon, size: 14, color: roleColor),
-                  const SizedBox(width: 6),
-                  Text(
-                    roleLabel,
-                    style: TextStyle(
-                      color: roleColor,
-                      fontSize: AppFontSize.sm,
-                      fontWeight: FontWeight.w600,
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    color: roleColor.withAlpha(40),
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: Border.all(color: roleColor),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      HueIcon(roleIcon, size: 14, color: roleColor),
+                      const SizedBox(width: 6),
+                      Text(
+                        roleLabel,
+                        style: TextStyle(
+                          color: roleColor,
+                          fontSize: AppFontSize.sm,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (auth.isBeta)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: AppTheme.goldReadable(context).withAlpha(40),
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      border: Border.all(color: AppTheme.goldReadable(context)),
+                    ),
+                    child: Text(
+                      strings.authBetaBadge,
+                      style: TextStyle(
+                        color: AppTheme.goldReadable(context),
+                        fontSize: AppFontSize.sm,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
             const SizedBox(height: 8),
             Container(
@@ -606,7 +668,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
           newPassword: newCtrl.text,
         );
         if (newToken.isNotEmpty) {
-          await auth.save(token: newToken, username: auth.username ?? '', email: auth.email, role: auth.role, avatar: auth.avatar, serverUrl: server.baseUrl);
+          await auth.save(token: newToken, username: auth.username ?? '', email: auth.email, role: auth.role, isBeta: auth.isBeta, avatar: auth.avatar, serverUrl: server.baseUrl);
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(strings.changePasswordDone)));
@@ -847,6 +909,9 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
         const SizedBox(height: 12),
         TextField(
           controller: _regInviteCodeCtrl,
+          onChanged: (_) {
+            if (_inviteError) setState(() => _inviteError = false);
+          },
           decoration: InputDecoration(
             labelText: strings.authInviteLabel,
             hintText: strings.authInviteHint,

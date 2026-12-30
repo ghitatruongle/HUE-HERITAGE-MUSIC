@@ -34,10 +34,8 @@ def cors_client(monkeypatch):
     finally:
         db.close()
     client = TestClient(create_app())
-    r = client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "x@x.com",
-        "password": "CsrfLock#2026", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("CsrfLock#2026", email="x@x.com")
     yield client
     db = SessionLocal()
     try:

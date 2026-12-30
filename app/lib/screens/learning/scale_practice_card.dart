@@ -119,24 +119,25 @@ class ScalePracticeCard extends StatelessWidget {
                 alignment: WrapAlignment.spaceBetween,
                 children: [
                   Text('${strings.practiceScaleNotes}: ${scale.noteNames.join(" - ")}', style: const TextStyle(fontSize: AppFontSize.sm)),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(strings.practiceTranspose, style: TextStyle(fontSize: AppFontSize.sm, color: scheme.onSurfaceVariant)),
-                      const SizedBox(width: 6),
                       Tooltip(
                         message: strings.practiceTranspose,
                         child: DropdownButton<int>(
-                        value: transpose,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final v in const [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6])
-                            DropdownMenuItem(value: v, child: Text(strings.practiceTransposeValue(v.toString()), style: const TextStyle(fontSize: AppFontSize.sm))),
-                        ],
-                        onChanged: locked ? null : (v) {
-                          if (v != null) onTransposeChanged(v);
-                        },
-                      ),
+                          value: transpose,
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            for (final v in const [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6])
+                              DropdownMenuItem(value: v, child: Text(strings.practiceTransposeValue(v.toString()), style: const TextStyle(fontSize: AppFontSize.sm))),
+                          ],
+                          onChanged: locked ? null : (v) {
+                            if (v != null) onTransposeChanged(v);
+                          },
+                        ),
                       ),
                     ],
                   ),

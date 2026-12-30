@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Học hát Ca Huế · Freestyle</title>
+<style>
+:root{font:16px/1.5 system-ui;color:#24233b;background:#f6f3ed;--ink:#423165;--line:#ded9cf}
+*{box-sizing:border-box}
+body{max-width:850px;margin:0 auto;padding:24px 20px 70px}
+header,.row,.actions,.pair{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:16px}
+header strong{letter-spacing:2px;color:var(--ink);font-size:13px}
+h1,h2,blockquote{font:normal 38px/1.2 Georgia,serif;margin:22px 0}
+h2{font-size:25px;margin:0 0 10px}
+blockquote{font-size:clamp(23px,4vw,32px);color:white;white-space:pre-line}
+small,label{color:#595467;font-size:14px}
+label{flex:1;min-width:125px}
+select,button{font:inherit;color:inherit;border:1px solid var(--line);background:white;padding:10px 14px;border-radius:11px;cursor:pointer}
+select{display:block;margin:5px 0 0;width:100%;font-size:16px;color:#24233b}
+button:hover{border-color:#77679b}
+button:disabled{cursor:default;opacity:.55}
+#songLabel{flex:2;min-width:220px}
+section{padding:22px;margin-top:18px;background:white;border:1px solid var(--line);border-radius:18px}
+#sample{background:linear-gradient(125deg,#33244e,#544078);color:white;border:0}
+#sample label,#sample small{color:#e6ddf6}
+#sample select{background:#ffffff14;color:white;border-color:#ffffff44}
+#sample option{color:#24233b}
+#sample .row{justify-content:space-between}
+#sample label{flex:0 1 165px}
+audio{width:100%;display:block;margin:12px 0}
+.actions{margin:15px 0}
+#record,#grade{background:var(--ink);color:white;font-weight:600;border-color:transparent}
+#record.active{background:#a33040}
+#status{color:#703254;min-height:1.5em;margin:8px 0 0}
+#score{font:normal 44px Georgia;color:var(--ink)}
+#markers{display:flex;gap:4px;flex-wrap:wrap;margin:14px 0}
+#markers button{flex:1;padding:8px 6px;background:#e3f1e9;color:#185337;border:0;font-size:14px}
+#markers .off{background:#ffe6de;color:#8e3019}
+#markers .minor{background:#fff2ce;color:#705300}
+#markers [aria-pressed=true]{outline:2px solid var(--ink)}
+#detail{margin:10px 0}
+[hidden]{display:none!important}
+@media(max-width:550px){body{padding:15px 12px 50px}section{padding:16px}h1{font-size:31px}.actions button{flex:auto}}
+</style>
+</head>
+<body>
+<header><strong>HUE HERITAGE MUSIC</strong><small>Thử nghiệm trên máy · RMVPE + DTW</small></header>
+<h1>Học hát Ca Huế</h1>
+<div class="row">
+<label id="songLabel">Bài hát<select id="song"></select></label>
+<label>Câu mẫu<select id="phrase"></select></label>
+<label>Tốc độ tập<select id="speed"><option value="0.75">0,75×</option><option value="0.9">0,9×</option><option value="1" selected>1×</option><option value="1.15">1,15×</option></select></label>
+</div>
+<section id="sample">
+<div class="row"><small id="referenceTime"></small><label><select aria-label="Nguồn âm thanh" id="source"><option value="true">Giọng tách</option><option value="false">Bản phối</option></select></label></div>
+<blockquote id="lyrics"></blockquote>
+<audio controls id="reference" preload="metadata"></audio>
+</section>
+<section>
+<h2>Đến lượt bạn</h2>
+<small>Nghe mẫu rồi hát một mình. Bạn có thể đổi tông, ngân và luyến theo cách riêng. Giữ giai điệu chính.</small>
+<div class="actions">
+<button type="button" id="record" disabled>● Thu giọng</button>
+<button id="upload" disabled>Chọn tệp âm thanh</button>
+<input type="file" accept="audio/*" hidden id="file">
+<small id="timer"></small>
+</div>
+<audio controls id="take" hidden></audio>
+<div id="status" role="status"></div>
+<small>Thu tối đa 60 giây. Âm thanh được xử lý trên Mac, chỉ giữ trong bộ nhớ khi thử.</small>
+</section>
+<section id="result" hidden>
+<h2>Giai điệu Freestyle</h2>
+<div class="row"><strong id="score"></strong><span id="shift"></span></div>
+<small>Điểm thử nghiệm dựa trên nốt trụ ước tính. Chọn một mốc để nghe và đối chiếu.</small>
+<div id="markers"></div>
+<div id="detail"></div>
+<div class="pair"><button id="playRef">Nghe mẫu</button><button id="playTake">Nghe bạn hát</button></div>
+</section>
+<script src="/lab.js"></script>
+</body></html>

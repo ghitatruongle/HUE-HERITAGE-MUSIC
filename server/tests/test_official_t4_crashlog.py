@@ -57,7 +57,8 @@ def test_crash_report_flow_admin_only_view(crash_env):
     assert r.status_code == 403
 
     admin_client = TestClient(create_app())
-    _register(admin_client, "ghitatruongle", "CrashAdmin#2026")
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("CrashAdmin#2026", email="t4admin@x.com")
     TestClient(create_app())
     _login(admin_client, "ghitatruongle", "CrashAdmin#2026")
     r = admin_client.get("/api/admin/crash-reports")
@@ -102,9 +103,8 @@ def test_crash_report_sqli_payload_stored_inert(crash_env):
         "summary": payload[:500], "detail": payload * 3})
     assert r.status_code == 200, r.text
     admin_client = TestClient(create_app())
-    admin_client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "sqliadmin@x.com",
-        "password": "CrashAdmin#2026", "invite_code": "TESTINVITE"})
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("CrashAdmin#2026", email="sqliadmin@x.com")
     TestClient(create_app())
     r = admin_client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "CrashAdmin#2026"})
     admin_client.headers.update({"Authorization": f"Bearer {r.json()['token']}"})

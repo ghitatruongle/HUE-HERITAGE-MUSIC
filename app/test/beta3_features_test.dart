@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -79,7 +80,7 @@ void main() {
   });
 
   test('Beta3 version bump and YouTube URL extraction', () {
-    expect(AppConstants.appVersion, '0.0.9');
+    expect(AppConstants.appVersion, '0.0.10-alpha');
     expect(
       YoutubeEmbedPlayer.extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s'),
       'dQw4w9WgXcQ',
@@ -425,9 +426,25 @@ void main() {
 
   testWidgets('Admin dashboard exposes maintenance switches and storage YouTube CTA for admin', (tester) async {
     const s = AppStrings('vi');
+    Future<void> settleDashboard() async {
+      if (!kIsWeb) {
+        await tester.pumpAndSettle();
+        return;
+      }
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+    }
+
+    var vocalEnabled = false;
     final server = ServerConfig();
     await server.load();
     server.api.dio.httpClientAdapter = _Beta3StubAdapter((options) async {
+      if (options.path == '/api/admin/vocal-preview') {
+        if (options.method == 'PATCH') vocalEnabled = options.data['enabled'] as bool;
+        return _jsonBody('{"enabled":$vocalEnabled,"ready":$vocalEnabled}');
+      }
       if (options.path.contains('/api/admin/stats')) {
         return _jsonBody('''{
           "users":{"total":2,"active":2,"workers":1},
@@ -469,15 +486,26 @@ void main() {
         child: MaterialApp(theme: AppTheme.lightTheme, home: const AdminScreen()),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleDashboard();
 
     expect(find.text(s.featureToggleTitle), findsOneWidget);
     expect(find.text(s.featureToggleCreationLabel), findsOneWidget);
     expect(find.text(s.featureToggleTranscriptionLabel), findsOneWidget);
     expect(find.text(s.featureTogglePublicAudioLabel), findsOneWidget);
+    final vocal = find.text(s.vocalPreviewAdminTitle);
+    await tester.ensureVisible(vocal);
+    await settleDashboard();
+    expect(find.text(s.vocalPreviewOff), findsOneWidget);
+    await tester.tap(vocal);
+    await settleDashboard();
+    expect(vocalEnabled, isTrue);
+    expect(find.text(s.vocalPreviewOn), findsOneWidget);
+    await tester.tap(vocal);
+    await settleDashboard();
+    expect(vocalEnabled, isFalse);
 
     await tester.tap(find.text(s.adminTabStorage));
-    await tester.pumpAndSettle();
+    await settleDashboard();
     expect(find.text(s.youtubeAddTitle), findsOneWidget);
     expect(find.text(s.libraryFilterMissingYoutube), findsOneWidget);
     expect(find.text(s.libraryAttachYoutubeBtn), findsOneWidget);

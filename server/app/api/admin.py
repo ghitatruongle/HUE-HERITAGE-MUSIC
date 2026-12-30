@@ -14,7 +14,7 @@ from ..database.session import acquire_write_slot, get_db
 from ..database import crud
 from ..database.models import AudioFile, HeritageItem, InviteCode, Task, User
 from .. import security_log
-from ..services import feature_flags, heritage_service
+from ..services import feature_flags, heritage_service, vocal_preview_service
 from .auth import require_admin, require_admin_fresh, require_staff
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -96,8 +96,14 @@ def admin_stats(refresh: int = 0, staff_id: str = Depends(require_staff), db: Se
     users_total = db.query(User).count()
     users_active = db.query(User).filter(User.active == 1).count()
     workers_active = db.query(User).filter(User.role == "worker", User.active == 1).count()
+    users_beta = db.query(User).filter(User.is_beta == 1, User.active == 1).count()
     payload = dict(cached)
-    payload["users"] = {"total": users_total, "active": users_active, "workers": workers_active}
+    payload["users"] = {
+        "total": users_total,
+        "active": users_active,
+        "workers": workers_active,
+        "beta": users_beta,
+    }
     return payload
 
 
@@ -325,6 +331,30 @@ def admin_security_summary(admin_id: str = Depends(require_admin)):
         "counts": counts,
         "last_admin_login": last_admin_login,
     }
+
+
+class VocalPreviewRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/vocal-preview")
+def vocal_preview_status(admin_id: str = Depends(require_admin), db: Session = Depends(get_db)):
+    enabled = vocal_preview_service.is_enabled(db)
+    return {"enabled": enabled, "ready": vocal_preview_service.engine_ready() if enabled else False}
+
+
+@router.patch("/vocal-preview")
+def update_vocal_preview(
+    req: VocalPreviewRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    if req.enabled and not vocal_preview_service.engine_ready():
+        raise HTTPException(status_code=503, detail="vocal preview engine unavailable")
+    crud.set_system_setting(db, vocal_preview_service.ENABLE_KEY, "true" if req.enabled else "false")
+    security_log.security_event("admin_vocal_preview_updated", admin=admin_id, enabled=req.enabled)
+    return {"enabled": req.enabled, "ready": req.enabled}
 
 
 class FeatureFlagsRequest(BaseModel):

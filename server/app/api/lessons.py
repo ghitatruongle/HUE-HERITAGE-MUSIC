@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -20,7 +21,15 @@ from ..rate_limit import RATE_LIMIT_DETAIL, RATE_LIMIT_HEADERS
 from ..config import SERVER_DIR, settings
 from ..database.session import acquire_write_slot, get_db
 from ..database import crud
-from ..services import compare_service, feature_flags, heritage_service, lesson_service, scale_service, user_inflight
+from ..services import (
+    compare_service,
+    feature_flags,
+    heritage_service,
+    lesson_service,
+    scale_service,
+    user_inflight,
+    vocal_preview_service,
+)
 from ..storage import manager
 from ..audio_access import require_audio_access, verify_path
 from .auth import require_user, resolve_bearer_user, require_admin, require_admin_fresh
@@ -439,6 +448,10 @@ def my_progress(
             "score": row.score, "pitch_score": row.pitch_score, "rhythm_score": row.rhythm_score,
             "stability_score": row.stability_score, "created_at": str(row.created_at),
             "reference": "local_offline",
+            "engine": vocal_preview_service.CLASSIC_ENGINE_ID,
+            "engine_version": vocal_preview_service.CLASSIC_ENGINE_VERSION,
+            "mode": "standard",
+            "score_valid": True,
         })
     items.sort(key=lambda entry: entry["created_at"], reverse=True)
     return {
@@ -447,6 +460,49 @@ def my_progress(
         "server_today": utc_today,
         "server_utc_now": utc_iso,
     }
+
+
+def _user_can_use_ai_preview(user) -> bool:
+    return (
+        user is not None
+        and getattr(user, "active", 1) != 0
+        and (
+            crud.is_admin_user(user)
+            or (user.role or "user") == "worker"
+            or bool(getattr(user, "is_beta", 0))
+        )
+    )
+
+
+class _AiReferenceMissingError(Exception):
+    pass
+
+
+@router.get("/engines")
+def list_scoring_engines(request: Request, db: Session = Depends(get_db)):
+    viewer = resolve_bearer_user(request, db)
+    engines = [
+        {
+            "id": vocal_preview_service.CLASSIC_ENGINE_ID,
+            "version": vocal_preview_service.CLASSIC_ENGINE_VERSION,
+            "available": True,
+            "modes": ["standard", "freestyle"],
+            "speed_min": 0.4,
+            "speed_max": 1.5,
+        }
+    ]
+    if _user_can_use_ai_preview(viewer):
+        engines.append(
+            {
+                "id": vocal_preview_service.ENGINE_ID,
+                "version": vocal_preview_service.ENGINE_VERSION,
+                "available": vocal_preview_service.is_available(db),
+                "modes": ["freestyle"],
+                "speed_min": vocal_preview_service.SPEED_MIN,
+                "speed_max": vocal_preview_service.SPEED_MAX,
+            }
+        )
+    return {"default": vocal_preview_service.CLASSIC_ENGINE_ID, "engines": engines}
 
 
 class SectionEditItem(BaseModel):
@@ -644,6 +700,35 @@ def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result
     from ..database.session import SessionLocal
 
     m = result["metrics"]
+    engine = str(result.get("engine") or m.get("engine") or vocal_preview_service.CLASSIC_ENGINE_ID)
+    engine_version = str(
+        result.get("engine_version")
+        or m.get("engine_version")
+        or m.get("scoring_version")
+        or vocal_preview_service.CLASSIC_ENGINE_VERSION
+    )
+    mode = str(m.get("mode") or "standard")
+    stored_metrics = {
+        "mean_abs_cents": m.get("mean_abs_cents"),
+        "ornament": m.get("ornament"),
+        "matched_notes": m.get("matched_notes"),
+        "unmatched_notes": m.get("unmatched_notes"),
+        "missing_notes": m.get("missing_notes"),
+        "summary_hint": m.get("summary_hint"),
+        "mode": mode,
+        "key_shift_cents": m.get("key_shift_cents", 0.0),
+        "quality_status": m.get("quality_status", "ok"),
+        "score_valid": bool(m.get("score_valid", True)),
+        "scoring_version": m.get("scoring_version", engine_version),
+        "engine": engine,
+        "engine_version": engine_version,
+        "ai_status": m.get("ai_status", ""),
+        "coverage": m.get("coverage"),
+        "reference_sha256": m.get("reference_sha256", ""),
+        "sample_rev": m.get("sample_rev", 0),
+        "speed": m.get("speed"),
+        **({"take_id": take_id} if take_id else {}),
+    }
     db2 = SessionLocal()
     try:
         crud.create_practice_session(
@@ -656,24 +741,34 @@ def _save_practice_session_db(user_id: str, lesson_id: str, section: int, result
             m.get("rhythm_score", 0.0),
             m.get("stability_score", 0.0),
             result.get("reference", "original"),
-            metrics={
-                "mean_abs_cents": m.get("mean_abs_cents"),
-                "ornament": m.get("ornament"),
-                "matched_notes": m.get("matched_notes"),
-                "unmatched_notes": m.get("unmatched_notes"),
-                "missing_notes": m.get("missing_notes"),
-                "summary_hint": m.get("summary_hint"),
-                "mode": m.get("mode", "standard"),
-                "key_shift_cents": m.get("key_shift_cents", 0.0),
-                "quality_status": m.get("quality_status", "ok"),
-                "scoring_version": m.get("scoring_version", "dsp_v2"),
-                **({"take_id": take_id} if take_id else {}),
-            },
+            metrics=stored_metrics,
             user_midi=result.get("user_midi", ""),
             take_id=take_id,
+            engine=engine,
+            engine_version=engine_version,
+            mode=mode,
         )
     finally:
         db2.close()
+
+
+def _verify_ai_preview_access(request: Request, user_id: Optional[str]) -> str:
+    from ..database.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        user = crud.get_user_by_id(db, user_id) if user_id else resolve_bearer_user(request, db)
+        if user is None:
+            raise HTTPException(status_code=401, detail="authentication required")
+        if getattr(user, "active", 1) == 0:
+            raise HTTPException(status_code=403, detail="account disabled")
+        if not _user_can_use_ai_preview(user):
+            raise HTTPException(status_code=403, detail="beta or staff access required for AI vocal preview")
+        if not vocal_preview_service.is_available(db):
+            raise HTTPException(status_code=503, detail="vocal preview engine unavailable")
+        return user.id
+    finally:
+        db.close()
 
 
 @router.post("/{lesson_id}/practice")
@@ -683,18 +778,31 @@ async def practice_section(
     section: int,
     speed: float = 1.0,
     take_id: str = "",
-    mode: str = "standard",
+    mode: Optional[str] = None,
+    engine: str = "classic",
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(require_user),
 ):
     if take_id and not re.fullmatch(r"[a-zA-Z0-9_-]{12,64}", take_id):
         raise HTTPException(status_code=400, detail="bad take id")
-    if not 0.4 <= speed <= 1.5:
-        raise HTTPException(status_code=400, detail="bad speed")
-    clean_mode = (mode or "standard").strip().lower()
-    if clean_mode not in ("standard", "freestyle"):
-        raise HTTPException(status_code=400, detail="bad mode")
-    item = await asyncio.to_thread(_load_practice_item, lesson_id, user_id, section)
+    clean_engine = (engine or vocal_preview_service.CLASSIC_ENGINE_ID).strip().lower() or vocal_preview_service.CLASSIC_ENGINE_ID
+    if clean_engine not in (vocal_preview_service.CLASSIC_ENGINE_ID, vocal_preview_service.ENGINE_ID):
+        raise HTTPException(status_code=400, detail="bad engine")
+    effective_user_id = user_id
+    if clean_engine == vocal_preview_service.ENGINE_ID:
+        effective_user_id = await asyncio.to_thread(_verify_ai_preview_access, request, user_id)
+        clean_mode = (mode or "freestyle").strip().lower()
+        if clean_mode != "freestyle":
+            raise HTTPException(status_code=400, detail="AI vocal preview supports freestyle mode only")
+        if not math.isfinite(speed) or not vocal_preview_service.SPEED_MIN <= speed <= vocal_preview_service.SPEED_MAX:
+            raise HTTPException(status_code=400, detail="speed must be between 0.5 and 1.5 for AI vocal preview")
+    else:
+        if not math.isfinite(speed) or not 0.4 <= speed <= 1.5:
+            raise HTTPException(status_code=400, detail="bad speed")
+        clean_mode = (mode or "standard").strip().lower()
+        if clean_mode not in ("standard", "freestyle"):
+            raise HTTPException(status_code=400, detail="bad mode")
+    item = await asyncio.to_thread(_load_practice_item, lesson_id, effective_user_id, section)
     if not item:
         raise HTTPException(status_code=404, detail="lesson not found")
     if manager.content_length_exceeds(request, MAX_BYTES):
@@ -702,6 +810,87 @@ async def practice_section(
     data = await manager.read_upload_limited(file, MAX_BYTES)
     if not manager.is_valid_audio_magic(data):
         raise HTTPException(status_code=400, detail="invalid audio format")
+
+    if clean_engine == vocal_preview_service.ENGINE_ID:
+        def _run_ai():
+            sha = item.sha256 or item.id
+            lesson = lesson_service.get_lesson(item)
+            section_info = None
+            for s in lesson.get("sections", []):
+                if s["index"] == section:
+                    section_info = s
+                    break
+            if section_info is None:
+                return None
+            sample_path = manager.lesson_sample_path(sha, section)
+            mix_path = lesson_service.lessons_dir() / sha / f"{section:02d}.wav"
+            ref_mix_bytes = mix_path.read_bytes() if mix_path.exists() else None
+            if sample_path.exists():
+                ref_vocal_bytes = sample_path.read_bytes()
+                reference_kind = "sample"
+                sample_rev = int(sample_path.stat().st_mtime_ns)
+            else:
+                vocal_path = lesson_service.lessons_dir() / sha / f"{section:02d}_vocal.wav"
+                if vocal_path.exists() and vocal_path.stat().st_size > 1600:
+                    ref_vocal_bytes = vocal_path.read_bytes()
+                    reference_kind = "vocal"
+                    sample_rev = 0
+                else:
+                    raise _AiReferenceMissingError()
+            result = vocal_preview_service.grade_audio(
+                ref_vocal_bytes,
+                data,
+                speed=speed,
+                ref_mix_bytes=ref_mix_bytes,
+            )
+            result["section"] = section_info
+            result["lesson_id"] = lesson_id
+            result["lesson_title"] = item.title
+            result["reference"] = reference_kind
+            result["metrics"]["sample_rev"] = sample_rev
+            return result
+
+        _practice_slot_acquire(effective_user_id)
+        if not vocal_preview_service.try_acquire_slot():
+            _practice_slot_release(effective_user_id)
+            raise HTTPException(
+                status_code=429,
+                detail=RATE_LIMIT_DETAIL,
+                headers=RATE_LIMIT_HEADERS,
+            )
+        try:
+            result = await asyncio.to_thread(_run_ai)
+        except _AiReferenceMissingError:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "ai_reference_missing", "message": "vocal reference unavailable for AI preview"},
+            )
+        except vocal_preview_service.VocalPreviewUnavailableError:
+            raise HTTPException(status_code=503, detail="vocal preview engine unavailable")
+        except vocal_preview_service.VocalPreviewBusyError:
+            raise HTTPException(
+                status_code=429,
+                detail=RATE_LIMIT_DETAIL,
+                headers=RATE_LIMIT_HEADERS,
+            )
+        except vocal_preview_service.VocalPreviewInputError:
+            raise HTTPException(status_code=400, detail="wav decode failed")
+        finally:
+            vocal_preview_service.release_slot()
+            _practice_slot_release(effective_user_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="section not found")
+        result["take_id"] = take_id
+        if effective_user_id and result.get("metrics") and result["metrics"].get("score_valid"):
+            try:
+                await asyncio.to_thread(_save_practice_session_db, effective_user_id, lesson_id, section, result, take_id)
+                result["progress_saved"] = True
+            except Exception:
+                result["progress_saved"] = False
+                logging.getLogger(__name__).warning("practice session save failed", exc_info=True)
+        else:
+            result["progress_saved"] = False
+        return result
 
     def _run():
         sha = item.sha256 or item.id
@@ -756,6 +945,16 @@ async def practice_section(
         result["lesson_id"] = lesson_id
         result["lesson_title"] = item.title
         result["reference"] = reference_kind
+        result["engine"] = vocal_preview_service.CLASSIC_ENGINE_ID
+        result["engine_version"] = vocal_preview_service.CLASSIC_ENGINE_VERSION
+        result.setdefault("anchors", [])
+        metrics = result.get("metrics")
+        if isinstance(metrics, dict):
+            metrics.setdefault("engine", vocal_preview_service.CLASSIC_ENGINE_ID)
+            metrics.setdefault("engine_version", vocal_preview_service.CLASSIC_ENGINE_VERSION)
+            metrics.setdefault("scoring_version", vocal_preview_service.CLASSIC_ENGINE_VERSION)
+            metrics.setdefault("mode", clean_mode)
+            metrics.setdefault("speed", round(float(speed), 3))
         result["words"] = lesson_service.word_feedback(section_for_words, result)
         result.pop("sample_full", None)
         result["words_alignment"] = lesson_service.WORDS_ALIGNMENT
@@ -774,7 +973,7 @@ async def practice_section(
                 logging.getLogger(__name__).warning("practice midi save failed", exc_info=True)
         return result
 
-    _practice_slot_acquire(user_id)
+    _practice_slot_acquire(effective_user_id)
     try:
         result = await user_inflight.run_dsp(_run)
     except compare_service.CompareEmptyError as e:
@@ -786,14 +985,14 @@ async def practice_section(
             raise HTTPException(status_code=400, detail="empty pitch contour (silence or unvoiced audio)")
         raise HTTPException(status_code=400, detail="wav decode failed")
     finally:
-        _practice_slot_release(user_id)
+        _practice_slot_release(effective_user_id)
     if result is None:
         raise HTTPException(status_code=404, detail="section not found")
     result["take_id"] = take_id
     result["progress_saved"] = True
-    if user_id and result.get("metrics"):
+    if effective_user_id and result.get("metrics"):
         try:
-            await asyncio.to_thread(_save_practice_session_db, user_id, lesson_id, section, result, take_id)
+            await asyncio.to_thread(_save_practice_session_db, effective_user_id, lesson_id, section, result, take_id)
             result["progress_saved"] = True
         except Exception:
             result["progress_saved"] = False

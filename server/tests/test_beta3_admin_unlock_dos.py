@@ -19,10 +19,8 @@ def admin_env(monkeypatch):
         db.close()
     app1 = create_app()
     client = TestClient(app1)
-    r = client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "a@x.com",
-        "password": "UnlockDos#2026", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("UnlockDos#2026", email="a@x.com")
     TestClient(create_app())
     r = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": "UnlockDos#2026"})
     assert r.status_code == 200, r.text

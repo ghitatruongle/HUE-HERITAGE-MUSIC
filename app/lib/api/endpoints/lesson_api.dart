@@ -38,12 +38,33 @@ class LessonApi {
     throw DioException(requestOptions: res.requestOptions, error: 'Invalid lesson response');
   }
 
+  Future<Set<String>?> availableEngines() async {
+    try {
+      final res = await dio.get('/api/lessons/engines');
+      final data = res.data;
+      if (data is Map && data['engines'] is List) {
+        final out = <String>{};
+        for (final entry in data['engines'] as List) {
+          if (entry is Map && entry['available'] == true) {
+            final id = entry['id']?.toString() ?? '';
+            if (id.isNotEmpty) out.add(id);
+          }
+        }
+        return out;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<PracticeResult> practiceBytes(
     String lessonId,
     int section,
     Uint8List bytes, {
     double speed = 1.0,
     String mode = 'standard',
+    String engine = 'classic',
     String takeId = '',
     void Function(int, int)? onProgress,
   }) async {
@@ -53,6 +74,9 @@ class LessonApi {
     final params = <String, dynamic>{'section': section, if(takeId.isNotEmpty) 'take_id':takeId};
     if ((speed - 1.0).abs() > 0.01) {
       params['speed'] = speed;
+    }
+    if (engine != 'classic') {
+      params['engine'] = engine;
     }
     if (mode != 'standard') {
       params['mode'] = mode;
@@ -77,6 +101,7 @@ class LessonApi {
     String path, {
     double speed = 1.0,
     String mode = 'standard',
+    String engine = 'classic',
     void Function(int, int)? onProgress,
   }) async {
     return practiceBytes(
@@ -85,6 +110,7 @@ class LessonApi {
       await XFile(path).readAsBytes(),
       speed: speed,
       mode: mode,
+      engine: engine,
       onProgress: onProgress,
     );
   }

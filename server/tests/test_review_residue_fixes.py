@@ -106,17 +106,9 @@ def test_crash_reports_list_omits_detail_by_design(monkeypatch):
         crud.create_crash_report(db, None, "0.0.5-alpha", "macos", "boom summary", "boom detail body")
     finally:
         db.close()
-    r = client.post(
-        "/api/auth/register",
-        json={
-            "username": settings.admin_truong_username,
-            "email": f"{settings.admin_truong_username}@gmail.com",
-            "password": "secret123",
-            "invite_code": "TESTINVITE",
-        },
-    )
-    assert r.status_code == 200, r.text
-    client2 = TestClient(create_app())  # boot thứ hai: promote admin trưởng
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("secret123", role="user")
+    client2 = TestClient(create_app())
     tok = client2.post(
         "/api/auth/login",
         json={"identifier": settings.admin_truong_username, "password": "secret123"},

@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pytest
 
+TESTS_DIR = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
 _tmp = Path(tempfile.mkdtemp(prefix="hue_heritage_test_"))
 _fd, _db_path = tempfile.mkstemp(suffix=".db", dir=_tmp)

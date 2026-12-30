@@ -893,7 +893,7 @@ class AppStrings {
 
   String get authScreenTitle => isVi ? 'Tài khoản & Xác thực' : 'Account & Authentication';
   String get authTabLogin => isVi ? 'Đăng nhập' : 'Sign In';
-  String get authTabRegister => isVi ? 'Đăng ký (Mã mời)' : 'Register (Invite Code)';
+  String get authTabRegister => isVi ? 'Đăng ký' : 'Register';
   String get authLoginIdLabel => isVi ? 'Tên tài khoản hoặc Email' : 'Username or Email';
   String get authLoginIdHint => isVi ? 'user123 hoặc abc@gmail.com' : 'user123 or abc@gmail.com';
   String get authPasswordLabel => isVi ? 'Mật khẩu' : 'Password';
@@ -902,16 +902,19 @@ class AppStrings {
   String get authUsernameLabel => isVi ? 'Tên tài khoản' : 'Username';
   String get authGmailLabel => 'Email';
   String get authGmailHint => isVi ? 'vidu@tenmien.vn' : 'you@example.com';
-  String get authInviteLabel => isVi ? 'Mã mời tham gia' : 'Invitation code';
+  String get authInviteLabel => isVi ? 'Mã mời (không bắt buộc)' : 'Invitation code (optional)';
   String get authInviteHint => isVi
-      ? 'Nhập mã mời do ban quản trị cấp (VD: QHH2026)'
-      : 'Enter the invite code issued by the admin (e.g. QHH2026)';
+      ? 'Để trống để đăng ký thường, hoặc nhập mã hợp lệ để nhận users-beta (từ 31/12/2026)'
+      : 'Leave blank for a regular account, or enter a valid code for users-beta (from Dec 31, 2026)';
+  String get authClearInviteAndRegister =>
+      isVi ? 'Xóa mã mời và đăng ký thường' : 'Clear code and register normally';
+  String get authBetaBadge => 'users-beta';
   String get authLoginBtn => isVi ? 'Đăng nhập' : 'Sign In';
   String get authRegisterBtn => isVi ? 'Đăng ký tài khoản' : 'Create Account';
   String get authGuestBtn => isVi ? 'Tiếp tục với tài khoản Khách' : 'Continue as Guest';
   String get authEntrySubtitle => isVi
-      ? 'Đăng nhập, đăng ký tài khoản bằng mã mời hoặc trải nghiệm ngay với tài khoản Khách.'
-      : 'Sign in, register with an invite code, or explore right away as a Guest.';
+      ? 'Đăng nhập, đăng ký tài khoản hoặc trải nghiệm ngay với tài khoản Khách.'
+      : 'Sign in, create an account, or explore right away as a Guest.';
   String get authGuestNote => isVi
       ? '* Tài khoản Khách cho phép nghe nhạc, học hát và thử tính năng mở nhưng không lưu lịch sử cá nhân.'
       : '* Guest mode lets you listen, practice, and explore open features without saving personal history.';
@@ -951,8 +954,8 @@ class AppStrings {
       ? 'Máy này chưa có kho bảo mật (keyring/libsecret trên Linux) nên không lưu được phiên đăng nhập. Hãy cài libsecret hoặc dùng Chế độ Khách.'
       : 'This machine has no secure keyring (libsecret on Linux), so sign-in cannot be saved. Install libsecret or use Guest Mode.';
   String get authRegisterFootnote => isVi
-      ? '* Mỗi email chỉ được tạo 1 tài khoản. Cần mã mời hợp lệ.'
-      : '* Each email can create only one account. A valid invite code is required.';
+      ? '* Mỗi email chỉ tạo 1 tài khoản. Mã mời không bắt buộc; mã hợp lệ từ 31/12/2026 (00:00 giờ VN) tự cấp users-beta.'
+      : '* Each email creates one account. Invite code is optional; valid codes from Dec 31, 2026 (00:00 ICT) grant users-beta.';
   String get authOrDivider => isVi ? 'HOẶC' : 'OR';
   String get authLogoutBtn => isVi ? 'Đăng xuất' : 'Sign Out';
   String get authGuestModeBtn => isVi ? 'Chế độ Khách' : 'Guest Mode';
@@ -1000,6 +1003,15 @@ class AppStrings {
   String get authInviteCopyFail => isVi ? 'Không sao chép được tự động — hãy ghi tay mã' : 'Auto-copy failed — please note the code manually';
   String get authInviteDelete => isVi ? 'Xóa mã' : 'Delete code';
   String get authInviteDeleteConfirm => isVi ? 'Xóa mã mời' : 'Delete invite code';
+  String get authInviteRevoke => isVi ? 'Vô hiệu hóa' : 'Disable';
+  String get authInviteRevoked => isVi ? 'Đã vô hiệu hóa' : 'Disabled';
+  String get authInviteRevokeConfirm =>
+      isVi ? 'Vô hiệu hóa ngay mã mời này (không ảnh hưởng tài khoản đã cấp)?' : 'Disable this invite code immediately (existing accounts remain unchanged)?';
+  String get authInviteRevokedDone => isVi ? 'Đã vô hiệu hóa mã mời' : 'Invite code disabled';
+  String get authInviteRevokedAt => isVi ? 'Dừng lúc:' : 'Disabled at:';
+  String get authInviteExternalTitle => isVi ? 'Mã cấu hình / tệp' : 'Config / file codes';
+  String get authInviteSourceFile => isVi ? 'Tệp' : 'File';
+  String get authInviteSourceConfig => isVi ? 'Cấu hình' : 'Config';
   String get authInviteCreated => isVi ? 'Đã tạo mã mời' : 'Invite code created';
   String get authInviteLoadFail => isVi ? 'Không tải được danh sách mã mời' : 'Failed to load invite codes';
   String get accountManagerLoadFail => isVi ? 'Không tải được danh sách tài khoản' : 'Failed to load accounts';
@@ -1022,8 +1034,17 @@ class AppStrings {
       ? 'Vô hiệu hóa/kích hoạt tài khoản, chọn cộng tác viên, hoặc đặt lại mật khẩu hộ.'
       : 'Disable/enable accounts, assign worker role, or reset a password.';
   String get accountManagerHintWorker => isVi
-      ? 'Chế độ cộng tác viên: chỉ xem danh sách tài khoản đã đăng ký.'
-      : 'Worker mode: view registered accounts only.';
+      ? 'Chế độ cộng tác viên: xem danh sách tối thiểu và cấp/thu hồi users-beta cho người dùng thường.'
+      : 'Worker mode: minimal account list with users-beta grant/revoke for regular users.';
+  String get accountBetaFilterAll => isVi ? 'Tất cả' : 'All';
+  String get accountBetaFilterOnly => 'users-beta';
+  String get accountBetaFilterNone => isVi ? 'Chưa beta' : 'Non-beta';
+  String get accountSearchHint => isVi ? 'Tìm theo tên tài khoản...' : 'Search username...';
+  String get accountGrantBeta => isVi ? 'Cấp beta' : 'Grant beta';
+  String get accountRevokeBeta => isVi ? 'Thu hồi beta' : 'Revoke beta';
+  String get accountBetaGrantConfirm => isVi ? 'Cấp tư cách users-beta cho' : 'Grant users-beta to';
+  String get accountBetaRevokeConfirm => isVi ? 'Thu hồi tư cách users-beta của' : 'Revoke users-beta from';
+  String get accountBetaUpdated => isVi ? 'Đã cập nhật users-beta cho' : 'Updated users-beta for';
   String get accountMakeWorker => isVi ? 'Chọn làm cộng tác viên' : 'Assign as worker';
   String get accountRevokeWorker => isVi ? 'Hạ về người dùng thường' : 'Set as regular user';
   String get accountRoleChangeTitle => isVi ? 'Thay đổi vai trò' : 'Change account role';
@@ -1293,6 +1314,10 @@ class AppStrings {
       ? 'Tính năng này hiện được quản trị viên tạm đóng để bảo trì và nâng cấp. Bạn vẫn có thể khám phá Kho di sản, Học hát Ca Huế và Phân tích âm thanh.'
       : 'This feature is temporarily closed by the administrator for maintenance and upgrades. You can still explore the Heritage Archive, Singing Practice, and Audio Analysis.';
   String get featureMaintenanceCheckBtn => isVi ? 'Kiểm tra lại trạng thái' : 'Check availability';
+  String get vocalPreviewAdminTitle => isVi ? 'Máy chấm YIN · GHM Vocal V1 Preview' : 'YIN scoring · GHM Vocal V1 Preview';
+  String get vocalPreviewOff => isVi ? 'Đang tắt' : 'Off';
+  String get vocalPreviewOn => isVi ? 'Đang bật cho beta, admin và cộng tác viên' : 'On for beta users, admins and staff';
+  String get vocalPreviewFailed => isVi ? 'Không thể bật máy chấm. Dịch vụ chưa sẵn sàng.' : 'Cannot enable scoring. The service is not ready.';
   String get featureToggleTitle => isVi ? 'Quản lý bảo trì tính năng' : 'Feature Maintenance Controls';
   String get featureToggleSubtitle => isVi
       ? 'Khi tắt, người dùng thường, tài khoản Khách và cộng tác viên sẽ thấy thông báo "Tính năng đang bảo trì". Chỉ quản trị trưởng được phép truy cập để kiểm tra.'
@@ -1507,6 +1532,12 @@ class AppStrings {
         case 'flat_pitch':
         case 'flat_contour_low_clarity':
           labels.add(isVi ? 'cao độ quá phẳng/đơn điệu' : 'pitch range too narrow');
+          break;
+        case 'reversed_phrase':
+          labels.add(isVi ? 'thứ tự giai điệu bị ngược so với bản mẫu' : 'melody order appears reversed');
+          break;
+        case 'reference_bleed':
+          labels.add(isVi ? 'tiếng nhạc mẫu lọt mic quá lớn' : 'reference playback dominates microphone');
           break;
         default:
           labels.add(code);
@@ -1769,4 +1800,94 @@ class AppStrings {
   String get practiceGradedNotSaved => isVi
       ? 'Đã chấm điểm nhưng chưa lưu được lên máy chủ. Điểm đã xếp hàng đồng bộ lại, không cần gửi lại bản thu.'
       : 'Graded, but saving to server failed. Score queued for sync without re-uploading audio.';
+  String get practiceEngineLabel => isVi ? 'Máy chấm' : 'Scoring engine';
+  String get practiceEngineClassic => isVi ? 'Máy chấm hiện tại' : 'Classic engine';
+  String get practiceEngineAi => isVi ? 'GHM Vocal V1 Preview · YIN Ca Huế' : 'GHM Vocal V1 Preview · YIN Ca Hue';
+  String get practiceEngineAiShort => isVi ? 'YIN Ca Huế Preview' : 'YIN Ca Hue Preview';
+  String get practiceAiUnavailable => isVi ? 'Tạm thời không khả dụng' : 'Temporarily unavailable';
+  String get practiceCheckEngine => isVi ? 'Kiểm tra lại máy chấm YIN' : 'Check YIN availability again';
+  String get practiceEngineAiMeta => isVi
+      ? 'Chế độ Freestyle · tốc độ 0,5–1,5× (cần mạng). Nên dùng tai nghe.'
+      : 'Freestyle mode · 0.5–1.5× speed (online). Use headphones for best results.';
+  String get practiceRegradeWithAi => isVi ? 'Chấm lại bằng YIN' : 'Re-grade with YIN';
+  String get practiceRegradeWithClassic => isVi ? 'Chấm lại bằng máy hiện tại' : 'Re-grade with classic';
+  String get practiceAiScoreTitle => isVi ? 'Giai điệu Freestyle (YIN)' : 'Freestyle melody (YIN)';
+  String practiceAiKeyShift(double cents) {
+    final st = cents / 100.0;
+    final sign = st > 0 ? '+' : '';
+    return isVi
+        ? 'Đã bù tông $sign${st.toStringAsFixed(1)} bán cung'
+        : 'Key shift $sign${st.toStringAsFixed(1)} st';
+  }
+  String practiceAiCoverage(double coverage) => isVi
+      ? 'Độ phủ: ${(coverage * 100).round()}%'
+      : 'Coverage: ${(coverage * 100).round()}%';
+  String get practiceAiAnchorsTitle => isVi ? 'Mốc nốt trụ' : 'Principal note anchors';
+  String get practiceAiAnchorHint => isVi
+      ? 'Điểm thử nghiệm dựa trên nốt trụ ước tính. Chọn một mốc để nghe và đối chiếu.'
+      : 'Preview score based on estimated principal notes. Select an anchor to listen and compare.';
+  String practiceAiAnchorDetail(double refSec, double takeSec, int errCents, String verdict) {
+    final assessment = verdict == 'ok'
+        ? (isVi ? 'gần đúng cao độ' : 'near target pitch')
+        : (errCents > 0
+            ? (isVi ? 'cao hơn khoảng ${errCents.abs()} cent' : 'about ${errCents.abs()} cents sharp')
+            : (isVi ? 'thấp hơn khoảng ${errCents.abs()} cent' : 'about ${errCents.abs()} cents flat'));
+    return isVi
+        ? 'Mẫu ${refSec.toStringAsFixed(2)}s · Bạn ${takeSec.toStringAsFixed(2)}s · $assessment'
+        : 'Ref ${refSec.toStringAsFixed(2)}s · You ${takeSec.toStringAsFixed(2)}s · $assessment';
+  }
+  String get practiceAiPlayRef => isVi ? 'Nghe mẫu' : 'Play reference';
+  String get practiceAiPlayTake => isVi ? 'Nghe bạn hát' : 'Play your take';
+  String get practiceAiRecordAgain => isVi ? 'Thu lại' : 'Record again';
+  String practiceAiRetryReason(String status) {
+    switch (status) {
+      case 'weak':
+        return isVi
+            ? 'Chưa nghe rõ giọng. Hãy đưa mic gần hơn và hát trọn câu.'
+            : 'Voice too faint. Move closer to the mic and sing the full phrase.';
+      case 'clipping':
+        return isVi
+            ? 'Âm thanh bị vỡ. Hãy lùi xa mic và thu lại.'
+            : 'Audio clipped. Move back from the mic and record again.';
+      case 'bleed':
+        return isVi
+            ? 'Bản mẫu lọt vào mic. Hãy thử dùng tai nghe rồi hát lại.'
+            : 'Reference audio leaked into the mic. Try headphones and sing again.';
+      case 'incomplete':
+        return isVi
+            ? 'Độ dài giọng hát khác nhiều so với mẫu. Kiểm tra câu và tốc độ đã chọn.'
+            : 'Singing duration differs sharply from reference. Check the phrase and speed.';
+      case 'flat':
+        return isVi
+            ? 'Đường cao độ gần như phẳng. Hãy thử thu lại rõ giai điệu.'
+            : 'Pitch contour is nearly flat. Record again with clear melody.';
+      case 'anchors':
+        return isVi
+            ? 'Chưa ghép được đủ nốt trụ. Hãy thử lại hoặc chọn câu khác.'
+            : 'Could not match enough principal notes. Try again or pick another phrase.';
+      case 'reversed':
+        return isVi
+            ? 'Thứ tự giai điệu khác nhiều so với mẫu. Hãy kiểm tra lại câu đã chọn.'
+            : 'Melody order differs sharply from reference. Check the selected phrase.';
+      case 'reference':
+        return isVi
+            ? 'Mẫu này thiếu dữ liệu cao độ. Hãy chọn câu khác.'
+            : 'Reference lacks usable pitch data. Pick another phrase.';
+      default:
+        return isVi
+            ? 'Chưa đủ dữ liệu. Hãy thu lại.'
+            : 'Insufficient evidence. Please record again.';
+    }
+  }
+  String get practiceSwitchToClassic => isVi ? 'Dùng máy chấm hiện tại' : 'Switch to classic engine';
+  String get practiceAiBetaRevoked => isVi
+      ? 'Quyền users-beta đã thay đổi. Bản thu được giữ lại — bạn có thể chấm bằng máy hiện tại.'
+      : 'users-beta access changed. Your recording is kept — you can grade with the classic engine.';
+  String get practiceRetryBtn => isVi ? 'Thử lại' : 'Retry';
+  String get practiceAiBusy => isVi
+      ? 'Máy chấm YIN đang xử lý lượt khác — vui lòng thử lại sau ít giây hoặc dùng máy chấm hiện tại.'
+      : 'YIN scoring engine is busy — retry shortly or switch to the classic engine.';
+  String get practiceProgressEmptyForEngine => isVi
+      ? 'Chưa có lượt chấm hợp lệ cho máy chấm này.'
+      : 'No valid scores yet for this scoring engine.';
 }

@@ -322,7 +322,18 @@ class LearningStats {
   }
 }
 
+typedef VocalPreviewStatus = ({bool enabled, bool ready});
+
 class AdminEndpoints {
+  Future<VocalPreviewStatus> vocalPreview({bool? enabled}) async {
+    const path = '/api/admin/vocal-preview';
+    final response = enabled == null
+        ? await dio.get(path)
+        : await dio.patch(path, data: {'enabled': enabled});
+    final data = response.data as Map;
+    return (enabled: data['enabled'] as bool, ready: data['ready'] as bool);
+  }
+
   final Dio dio;
 
   AdminEndpoints(this.dio);

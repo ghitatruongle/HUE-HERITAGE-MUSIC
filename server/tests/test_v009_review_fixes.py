@@ -41,13 +41,8 @@ def isolated_about(monkeypatch):
         db.query(User).delete()
         db.commit()
     client = TestClient(create_app())
-    r_adm = client.post("/api/auth/register", json={
-        "username": settings.admin_truong_username,
-        "email": "adm009@gmail.com",
-        "password": "AdminPass#2026x",
-        "invite_code": "TESTINVITE",
-    })
-    assert r_adm.status_code == 200, r_adm.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("AdminPass#2026x", email="adm009@gmail.com")
     client = TestClient(create_app())
     adm_tok = client.post(
         "/api/auth/login",

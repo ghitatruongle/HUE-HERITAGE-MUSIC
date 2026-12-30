@@ -18,6 +18,7 @@ class AuthService extends ChangeNotifier {
   static const String _userKey = 'hue_auth_user';
   static const String _emailKey = 'hue_auth_email';
   static const String _roleKey = 'hue_auth_role';
+  static const String _betaKey = 'hue_auth_is_beta';
   static const String _avatarKey = 'hue_auth_avatar';
   static const String _mcpKey = 'hue_auth_mcp';
   static const String _legacyFileName = '.hue_auth.json';
@@ -42,6 +43,7 @@ class AuthService extends ChangeNotifier {
   String? _username;
   String? _email;
   String _role = 'user';
+  bool _isBeta = false;
   String _avatar = '';
   bool _isGuest = false;
   bool _loaded = false;
@@ -67,6 +69,8 @@ class AuthService extends ChangeNotifier {
   String? get username => _username;
   String? get email => _email;
   String get role => _role;
+  bool get isBeta => !_isGuest && _isBeta;
+  bool get canUseBetaFeatures => isAdmin || isStaff || isBeta;
   String get avatar => _avatar;
   bool get isAdmin => _role == 'admin' && !_isGuest;
   bool get isStaff => !_isGuest && (_role == 'admin' || _role == 'worker');
@@ -107,6 +111,7 @@ class AuthService extends ChangeNotifier {
     String? username;
     String? email;
     String role = 'user';
+    String beta = '0';
     String mcp = '0';
     try {
       token = await _storage.read(key: _tokenKey);
@@ -114,6 +119,7 @@ class AuthService extends ChangeNotifier {
       username = await _storage.read(key: _userKey);
       email = await _storage.read(key: _emailKey);
       role = await _storage.read(key: _roleKey) ?? 'user';
+      beta = await _storage.read(key: _betaKey) ?? '0';
       _avatar = await _storage.read(key: _avatarKey) ?? '';
       mcp = await _storage.read(key: _mcpKey) ?? '0';
       if (token == null || token.isEmpty) {
@@ -127,6 +133,7 @@ class AuthService extends ChangeNotifier {
       username = null;
       email = null;
       role = 'user';
+      beta = '0';
       _avatar = '';
       mcp = '0';
       _secureStorageBroken = true;
@@ -139,6 +146,7 @@ class AuthService extends ChangeNotifier {
     _username = username;
     _email = email;
     _role = role;
+    _isBeta = beta == '1';
     _mustChangePassword = mcp == '1';
     await _probeSecureStorage();
     if (seq != _stateSeq) {
@@ -195,6 +203,7 @@ class AuthService extends ChangeNotifier {
         _email = (data['email'] ?? _email ?? '').toString();
         final freshRole = (data['role'] ?? _role).toString();
         _role = (freshRole == 'admin' || freshRole == 'worker') ? freshRole : 'user';
+        _isBeta = data['is_beta'] == true;
         _avatar = (data['avatar'] ?? '').toString();
         _mustChangePassword = data['must_change_password'] == true;
         final usedRaw = data['storage_used_bytes'];
@@ -223,6 +232,7 @@ class AuthService extends ChangeNotifier {
           await _storage.write(key: _userKey, value: _username ?? '');
           await _storage.write(key: _emailKey, value: _email ?? '');
           await _storage.write(key: _roleKey, value: _role);
+          await _storage.write(key: _betaKey, value: _isBeta ? '1' : '0');
           await _storage.write(key: _avatarKey, value: _avatar);
           await _storage.write(key: _mcpKey, value: _mustChangePassword ? '1' : '0');
         } on PlatformException {
@@ -272,6 +282,7 @@ class AuthService extends ChangeNotifier {
     _username = username;
     _email = email;
     _role = role ?? 'user';
+    _isBeta = false;
     _mustChangePassword = false;
     _isGuest = false;
     _loaded = true;
@@ -298,6 +309,7 @@ class AuthService extends ChangeNotifier {
     _username = displayName ?? AppStrings(lang).authGuestUsername;
     _email = null;
     _role = 'user';
+    _isBeta = false;
     _avatar = '';
     _isGuest = true;
     _mustChangePassword = false;
@@ -317,6 +329,7 @@ class AuthService extends ChangeNotifier {
       await _storage.delete(key: _userKey);
       await _storage.delete(key: _emailKey);
       await _storage.delete(key: _roleKey);
+      await _storage.delete(key: _betaKey);
       await _storage.delete(key: _avatarKey);
       await _storage.delete(key: _mcpKey);
     } catch (_) {}
@@ -327,6 +340,7 @@ class AuthService extends ChangeNotifier {
     required String username,
     String? email,
     String role = 'user',
+    bool isBeta = false,
     bool mustChangePassword = false,
     String avatar = '',
     String? serverUrl,
@@ -341,6 +355,7 @@ class AuthService extends ChangeNotifier {
     _username = username;
     _email = email ?? '';
     _role = (role == 'admin' || role == 'worker') ? role : 'user';
+    _isBeta = isBeta;
     _avatar = avatar;
     _isGuest = false;
     _mustChangePassword = mustChangePassword;
@@ -359,6 +374,7 @@ class AuthService extends ChangeNotifier {
       await _storage.write(key: _userKey, value: username);
       await _storage.write(key: _emailKey, value: email ?? '');
       await _storage.write(key: _roleKey, value: _role);
+      await _storage.write(key: _betaKey, value: _isBeta ? '1' : '0');
       await _storage.write(key: _avatarKey, value: _avatar);
       await _storage.write(key: _mcpKey, value: _mustChangePassword ? '1' : '0');
     } on PlatformException {
@@ -382,6 +398,7 @@ class AuthService extends ChangeNotifier {
     _username = null;
     _email = null;
     _role = 'user';
+    _isBeta = false;
     _avatar = '';
     _isGuest = false;
     _mustChangePassword = false;
@@ -399,6 +416,7 @@ class AuthService extends ChangeNotifier {
       await _storage.delete(key: _userKey);
       await _storage.delete(key: _emailKey);
       await _storage.delete(key: _roleKey);
+      await _storage.delete(key: _betaKey);
       await _storage.delete(key: _avatarKey);
       await _storage.delete(key: _mcpKey);
     } catch (_) {}

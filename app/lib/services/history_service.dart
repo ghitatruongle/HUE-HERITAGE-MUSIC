@@ -15,6 +15,10 @@ class HistoryEntry {
   final int? sectionIndex;
   final String detail;
   final String localFilePath;
+  final String engine;
+  final String engineVersion;
+  final String mode;
+  final String takeId;
 
   HistoryEntry({
     required this.id,
@@ -26,6 +30,10 @@ class HistoryEntry {
     this.sectionIndex,
     this.detail = '',
     this.localFilePath = '',
+    this.engine = 'classic',
+    this.engineVersion = '',
+    this.mode = '',
+    this.takeId = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -38,6 +46,10 @@ class HistoryEntry {
         if (sectionIndex != null) 'sectionIndex': sectionIndex,
         'detail': detail,
         if (localFilePath.isNotEmpty) 'localFilePath': localFilePath,
+        if (engine != 'classic') 'engine': engine,
+        if (engineVersion.isNotEmpty) 'engineVersion': engineVersion,
+        if (mode.isNotEmpty) 'mode': mode,
+        if (takeId.isNotEmpty) 'takeId': takeId,
       };
 
   static HistoryEntry fromJson(Map<String, dynamic> j) => HistoryEntry(
@@ -50,6 +62,10 @@ class HistoryEntry {
         sectionIndex: int.tryParse(j['sectionIndex']?.toString() ?? ''),
         detail: j['detail']?.toString() ?? '',
         localFilePath: j['localFilePath']?.toString() ?? '',
+        engine: j['engine']?.toString().isNotEmpty == true ? j['engine'].toString() : 'classic',
+        engineVersion: j['engineVersion']?.toString() ?? '',
+        mode: j['mode']?.toString() ?? '',
+        takeId: j['takeId']?.toString() ?? '',
       );
 }
 
@@ -218,6 +234,10 @@ class HistoryService extends ChangeNotifier {
         localFilePath: (localFilePath != null && localFilePath.isNotEmpty)
             ? localFilePath
             : _entries[idx].localFilePath,
+        engine: _entries[idx].engine,
+        engineVersion: _entries[idx].engineVersion,
+        mode: _entries[idx].mode,
+        takeId: _entries[idx].takeId,
       );
       notifyListeners();
       await _persist();

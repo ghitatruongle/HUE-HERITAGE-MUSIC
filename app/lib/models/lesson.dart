@@ -349,7 +349,14 @@ class PracticeMetrics {
   final double? freestyleScore;
   final String qualityStatus;
   final List<String> qualityIssues;
+  final bool scoreValid;
   final String scoringVersion;
+  final String engine;
+  final String engineVersion;
+  final String aiStatus;
+  final double? coverage;
+
+  bool get isAiPreview => engine == 'ghm_vocal_v1_preview';
 
   PracticeMetrics({
     required this.score,
@@ -376,8 +383,41 @@ class PracticeMetrics {
     this.freestyleScore,
     this.qualityStatus = 'ok',
     this.qualityIssues = const [],
+    this.scoreValid = true,
     this.scoringVersion = 'dsp_v2',
+    this.engine = 'classic',
+    this.engineVersion = 'dsp_v2',
+    this.aiStatus = '',
+    this.coverage,
   });
+}
+
+class PracticeAnchor {
+  final double ref;
+  final double take;
+  final int error;
+  final String verdict;
+
+  const PracticeAnchor({
+    required this.ref,
+    required this.take,
+    required this.error,
+    required this.verdict,
+  });
+
+  static PracticeAnchor? fromServerJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final refVal = double.tryParse(raw['ref']?.toString() ?? '');
+    final takeVal = double.tryParse(raw['take']?.toString() ?? '');
+    if (refVal == null || takeVal == null) return null;
+    final errNum = raw['error'] is num ? raw['error'] as num : num.tryParse(raw['error']?.toString() ?? '0');
+    return PracticeAnchor(
+      ref: refVal,
+      take: takeVal,
+      error: (errNum ?? 0).round(),
+      verdict: raw['verdict']?.toString() ?? 'ok',
+    );
+  }
 }
 
 class PracticeNote {
@@ -485,6 +525,9 @@ class PracticeResult {
   final String userMidi;
   final String reference;
   final bool progressSaved;
+  final String engine;
+  final String engineVersion;
+  final List<PracticeAnchor> anchors;
 
   PracticeResult({
     required this.metrics,
@@ -499,6 +542,9 @@ class PracticeResult {
     this.userMidi = '',
     this.reference = '',
     this.progressSaved = true,
+    this.engine = 'classic',
+    this.engineVersion = 'dsp_v2',
+    this.anchors = const [],
   });
 
   static List<String> _codeList(raw) {
@@ -585,6 +631,26 @@ class PracticeResult {
       }
     }
     final wordsAlignment = j['words_alignment']?.toString() ?? '';
+    final rawAnchors = j['anchors'];
+    final anchors = <PracticeAnchor>[];
+    if (rawAnchors is List) {
+      for (final a in rawAnchors) {
+        final anchor = PracticeAnchor.fromServerJson(a);
+        if (anchor != null) anchors.add(anchor);
+      }
+    }
+    final resolvedEngine = j['engine']?.toString().isNotEmpty == true
+        ? j['engine'].toString()
+        : (m is Map && m['engine']?.toString().isNotEmpty == true ? m['engine'].toString() : 'classic');
+    final resolvedEngineVersion = j['engine_version']?.toString().isNotEmpty == true
+        ? j['engine_version'].toString()
+        : (m is Map && m['engine_version']?.toString().isNotEmpty == true
+            ? m['engine_version'].toString()
+            : (m is Map && m['scoring_version']?.toString().isNotEmpty == true
+                ? m['scoring_version'].toString()
+                : 'dsp_v2'));
+    final resolvedCoverage = m is Map && m['coverage'] != null ? double.tryParse(m['coverage'].toString()) : null;
+    final resolvedAiStatus = m is Map ? (m['ai_status']?.toString() ?? '') : '';
     final section = j['section'];
     int sectionIndex = 0;
     if (section is Map) {
@@ -616,7 +682,12 @@ class PracticeResult {
         freestyleScore: m is Map && m['freestyle_score'] != null ? double.tryParse(m['freestyle_score'].toString()) : null,
         qualityStatus: m is Map ? (m['quality_status']?.toString() ?? 'ok') : 'ok',
         qualityIssues: m is Map ? PracticeResult._codeList(m['quality_issues']) : const [],
-        scoringVersion: m is Map ? (m['scoring_version']?.toString() ?? 'dsp_v2') : 'dsp_v2',
+        scoreValid: m is Map ? (m['score_valid'] != false) : true,
+        scoringVersion: m is Map ? (m['scoring_version']?.toString() ?? resolvedEngineVersion) : resolvedEngineVersion,
+        engine: resolvedEngine,
+        engineVersion: resolvedEngineVersion,
+        aiStatus: resolvedAiStatus,
+        coverage: resolvedCoverage,
       ),
       refTimes: times,
       refF0: ref,
@@ -629,6 +700,9 @@ class PracticeResult {
       userMidi: j['user_midi']?.toString() ?? '',
       reference: j['reference']?.toString() ?? '',
       progressSaved: j['progress_saved'] != false,
+      engine: resolvedEngine,
+      engineVersion: resolvedEngineVersion,
+      anchors: anchors,
     );
   }
 }
@@ -650,6 +724,17 @@ class ProgressEntry {
     'stability_score':stabilityScore,'created_at':createdAt,
   };
 
+  Map<String, dynamic> toLocalJson() => {
+    ...toJson(),
+    'pending': pending,
+    'engine': engine,
+    'engine_version': engineVersion,
+    'mode': mode,
+    'score_valid': scoreValid,
+    if (coverage != null) 'coverage': coverage,
+    if (keyShiftCents != null) 'key_shift_cents': keyShiftCents,
+  };
+
   final String lessonId;
   final int section;
   final double score;
@@ -657,6 +742,12 @@ class ProgressEntry {
   final double rhythmScore;
   final double stabilityScore;
   final String createdAt;
+  final String engine;
+  final String engineVersion;
+  final String mode;
+  final bool scoreValid;
+  final double? coverage;
+  final double? keyShiftCents;
 
   ProgressEntry({
     this.takeId = '',
@@ -668,17 +759,41 @@ class ProgressEntry {
     required this.rhythmScore,
     required this.stabilityScore,
     required this.createdAt,
+    this.engine = 'classic',
+    this.engineVersion = 'dsp_v2',
+    this.mode = 'standard',
+    this.scoreValid = true,
+    this.coverage,
+    this.keyShiftCents,
   });
 
-  static ProgressEntry fromJson(Map<String, dynamic> j) => ProgressEntry(
-        takeId: j['take_id']?.toString() ?? '',
-        pending: j['pending'] == true,
-        lessonId: j['lesson_id']?.toString() ?? '',
-        section: int.tryParse(j['section']?.toString() ?? '0') ?? 0,
-        score: double.tryParse(j['score']?.toString() ?? '0') ?? 0,
-        pitchScore: double.tryParse(j['pitch_score']?.toString() ?? '0') ?? 0,
-        rhythmScore: double.tryParse(j['rhythm_score']?.toString() ?? '0') ?? 0,
-        stabilityScore: double.tryParse(j['stability_score']?.toString() ?? '0') ?? 0,
-        createdAt: j['created_at']?.toString() ?? '',
-      );
+  static ProgressEntry fromJson(Map<String, dynamic> j) {
+    final metrics = j['metrics'] is Map ? j['metrics'] as Map : null;
+    final rawEngine = j['engine']?.toString() ?? metrics?['engine']?.toString() ?? '';
+    final rawVersion = j['engine_version']?.toString() ??
+        metrics?['engine_version']?.toString() ??
+        metrics?['scoring_version']?.toString() ??
+        '';
+    final rawMode = j['mode']?.toString() ?? metrics?['mode']?.toString() ?? '';
+    final rawValid = j.containsKey('score_valid') ? j['score_valid'] : metrics?['score_valid'];
+    final rawCov = j.containsKey('coverage') ? j['coverage'] : metrics?['coverage'];
+    final rawShift = j.containsKey('key_shift_cents') ? j['key_shift_cents'] : metrics?['key_shift_cents'];
+    return ProgressEntry(
+      takeId: j['take_id']?.toString() ?? '',
+      pending: j['pending'] == true,
+      lessonId: j['lesson_id']?.toString() ?? '',
+      section: int.tryParse(j['section']?.toString() ?? '0') ?? 0,
+      score: double.tryParse(j['score']?.toString() ?? '0') ?? 0,
+      pitchScore: double.tryParse(j['pitch_score']?.toString() ?? '0') ?? 0,
+      rhythmScore: double.tryParse(j['rhythm_score']?.toString() ?? '0') ?? 0,
+      stabilityScore: double.tryParse(j['stability_score']?.toString() ?? '0') ?? 0,
+      createdAt: j['created_at']?.toString() ?? '',
+      engine: rawEngine.isNotEmpty ? rawEngine : 'classic',
+      engineVersion: rawVersion.isNotEmpty ? rawVersion : 'dsp_v2',
+      mode: rawMode.isNotEmpty ? rawMode : 'standard',
+      scoreValid: rawValid == null ? true : rawValid != false,
+      coverage: rawCov == null ? null : double.tryParse(rawCov.toString()),
+      keyShiftCents: rawShift == null ? null : double.tryParse(rawShift.toString()),
+    );
+  }
 }

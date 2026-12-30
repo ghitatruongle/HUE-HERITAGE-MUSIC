@@ -12,6 +12,7 @@ from app.database.session import SessionLocal
 from app.main import create_app
 from app.api import auth as auth_api
 from app.services import generator_service
+from _admin_bootstrap import bootstrap_test_admin
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +54,7 @@ def _admin_client(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     client = TestClient(create_app())
     token = _login(client, settings.admin_truong_username)["token"]
     headers = {"Authorization": f"Bearer {token}"}
@@ -212,7 +213,7 @@ def test_admin_token_ttl_shorter_than_user(monkeypatch):
     monkeypatch.setattr(settings, "token_ttl_hours", 72, raising=False)
     monkeypatch.setattr(settings, "admin_token_ttl_hours", 8, raising=False)
     client = TestClient(create_app())
-    _register(client, settings.admin_truong_username)
+    bootstrap_test_admin("secret123")
     _register(client, "normaluser9")
     client = TestClient(create_app())
     admin_token = _login(client, settings.admin_truong_username)["token"]
@@ -1019,7 +1020,7 @@ def test_admin_promotion_invalidates_old_tokens(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
     client = TestClient(create_app())
-    body = _register(client, settings.admin_truong_username)
+    body = bootstrap_test_admin("secret123", role="user")
     old_token = body["token"]
 
     client2 = TestClient(create_app())

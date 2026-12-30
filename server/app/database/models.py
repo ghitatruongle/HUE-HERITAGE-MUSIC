@@ -18,6 +18,11 @@ class User(Base):
     token_epoch: Mapped[int] = mapped_column(Integer, default=0)
     must_change_password: Mapped[int] = mapped_column(Integer, default=0)
     avatar: Mapped[str] = mapped_column(String(256), default="")
+    is_beta: Mapped[int] = mapped_column(Integer, default=0)
+    beta_source: Mapped[str] = mapped_column(String(32), default="")
+    beta_invite_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    beta_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    beta_updated_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -123,6 +128,35 @@ class InviteCode(Base):
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     used_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class RevokedInviteCode(Base):
+    __tablename__ = "revoked_invite_codes"
+    code: Mapped[str] = mapped_column(String(128), primary_key=True)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    revoked_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="db")
+
+
+class BetaAuditLog(Base):
+    __tablename__ = "beta_audit_logs"
+    __table_args__ = (
+        Index("ix_beta_audit_target_created", "target_user_id", "created_at"),
+        Index("ix_beta_audit_created", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor_user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    actor_username: Mapped[str] = mapped_column(String(128), default="")
+    actor_role: Mapped[str] = mapped_column(String(16), default="")
+    target_user_id: Mapped[str] = mapped_column(String(64), index=True)
+    target_username: Mapped[str] = mapped_column(String(128), default="")
+    old_is_beta: Mapped[int] = mapped_column(Integer, default=0)
+    new_is_beta: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str] = mapped_column(String(32), default="")
+    invite_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

@@ -13,6 +13,7 @@ class CompareMetrics {
   final double? freestyleScore;
   final String qualityStatus;
   final List<String> qualityIssues;
+  final bool scoreValid;
 
   CompareMetrics({
     required this.meanAbsCents,
@@ -29,6 +30,7 @@ class CompareMetrics {
     this.freestyleScore,
     this.qualityStatus = 'ok',
     this.qualityIssues = const [],
+    this.scoreValid = true,
   });
 
   factory CompareMetrics.fromJson(Map<String, dynamic> json) {
@@ -48,6 +50,7 @@ class CompareMetrics {
       freestyleScore: (json['freestyle_score'] as num?)?.toDouble(),
       qualityStatus: json['quality_status']?.toString() ?? 'ok',
       qualityIssues: rawIssues is List ? [for (final x in rawIssues) x.toString()] : const [],
+      scoreValid: json['score_valid'] != false,
     );
   }
 }

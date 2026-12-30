@@ -42,10 +42,8 @@ def raid_client(monkeypatch):
     finally:
         db.close()
     client = TestClient(create_app())
-    r = client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "a@x.com",
-        "password": "SqliLock#2026", "invite_code": "TESTINVITE"})
-    assert r.status_code == 200, r.text
+    from _admin_bootstrap import bootstrap_test_admin
+    bootstrap_test_admin("SqliLock#2026", email="a@x.com")
     yield client
     db = SessionLocal()
     try:

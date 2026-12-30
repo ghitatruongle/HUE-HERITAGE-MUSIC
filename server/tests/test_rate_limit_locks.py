@@ -16,14 +16,9 @@ def _auth_on(monkeypatch):
 
 
 def _mk_admin(client, pw):
-    r = client.post("/api/auth/register", json={
-        "username": "ghitatruongle", "email": "ghitatruongle@x.local",
-        "password": pw, "invite_code": "TESTINVITE",
-    })
-    if r.status_code == 409:
-        r = client.post("/api/auth/login", json={"identifier": "ghitatruongle", "password": pw})
-    assert r.status_code == 200, r.text
-    tok = r.json()["token"]
+    from _admin_bootstrap import bootstrap_test_admin
+    adm = bootstrap_test_admin(pw, email="ghitatruongle@x.local")
+    tok = adm["token"]
     db = SessionLocal()
     try:
         from app.database import crud

@@ -69,6 +69,11 @@ MIGRATION_COLUMNS = {
         "token_epoch": "INTEGER DEFAULT 0 NOT NULL",
         "must_change_password": "INTEGER DEFAULT 0 NOT NULL",
         "avatar": "VARCHAR(256) DEFAULT '' NOT NULL",
+        "is_beta": "INTEGER DEFAULT 0 NOT NULL",
+        "beta_source": "VARCHAR(32) DEFAULT '' NOT NULL",
+        "beta_invite_id": "VARCHAR(64)",
+        "beta_updated_at": "DATETIME",
+        "beta_updated_by": "VARCHAR(64)",
     },
     "heritage_items": {
         "genre": "VARCHAR(128) DEFAULT '' NOT NULL",
@@ -104,6 +109,8 @@ MIGRATION_COLUMNS = {
         "max_uses": "INTEGER DEFAULT 1 NOT NULL",
         "used_count": "INTEGER DEFAULT 0 NOT NULL",
         "expires_at": "DATETIME",
+        "revoked_at": "DATETIME",
+        "revoked_by": "VARCHAR(64)",
     },
     "about_entries": {
         "sort_order": "INTEGER DEFAULT 0 NOT NULL",
@@ -163,6 +170,8 @@ PERFORMANCE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_artifact_access_user ON artifact_access (user_id)",
     "CREATE INDEX IF NOT EXISTS ix_users_role_active ON users (role, active)",
     "CREATE INDEX IF NOT EXISTS ix_about_entries_topic_sort ON about_entries (topic, sort_order, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_beta_audit_target_created ON beta_audit_logs (target_user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_beta_audit_created ON beta_audit_logs (created_at)",
 )
 
 

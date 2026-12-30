@@ -472,7 +472,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title=settings.app_name,
-        version="0.0.9",
+        version="0.0.10-alpha",
         docs_url="/docs" if docs_open else None,
         redoc_url="/redoc" if docs_open else None,
         openapi_url="/openapi.json" if docs_open else None,
@@ -524,8 +524,8 @@ def create_app() -> FastAPI:
         payload = {
             "status": "ok",
             "app": settings.app_name,
-            "version": "0.0.9",
-            "stage": "0.0.9",
+            "version": "0.0.10-alpha",
+            "stage": "0.0.10-alpha",
             "music_idempotency": True,
             "about_editable": True,
         }

@@ -22,8 +22,8 @@ Widget _wrapAbout(Widget child) {
 }
 
 void main() {
-  test('AppConstants version is 0.0.9', () {
-    expect(AppConstants.appVersion, '0.0.9');
+  test('AppConstants version is 0.0.10-alpha', () {
+    expect(AppConstants.appVersion, '0.0.10-alpha');
   });
 
   test('About content defines exactly 6 distinct bilingual cards', () {

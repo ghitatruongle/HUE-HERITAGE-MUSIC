@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show DioException;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -160,6 +161,9 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
   late Future<AdminStats> _future;
   AdminStats? _last;
   bool _togglingFeature = false;
+  VocalPreviewStatus? _vocalStatus;
+  bool _vocalBusy = false;
+  int _vocalRequest = 0;
   bool _fallbackCreationEnabled = true;
   bool _fallbackTranscriptionEnabled = true;
   bool _fallbackHeritageAudioPublic = false;
@@ -179,7 +183,45 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
     if (flags != null) {
       unawaited(flags.refresh(dio));
     }
+    if (_isAdminViewer(context, listen: false) && !_vocalBusy) {
+      unawaited(_loadVocalStatus());
+    }
     return AdminEndpoints(dio).stats();
+  }
+
+  Future<void> _loadVocalStatus() async {
+    final request = ++_vocalRequest;
+    final api = AdminEndpoints(context.read<ServerConfig>().api.dio);
+    VocalPreviewStatus? status;
+    try {
+      status = await api.vocalPreview();
+    } catch (_) {
+      status = null;
+    }
+    if (mounted && request == _vocalRequest) setState(() => _vocalStatus = status);
+  }
+
+  Future<void> _toggleVocal(bool enabled) async {
+    if (_vocalBusy) return;
+    final api = AdminEndpoints(context.read<ServerConfig>().api.dio);
+    final strings = context.read<LocaleProvider>().strings;
+    _vocalRequest++;
+    setState(() => _vocalBusy = true);
+    try {
+      final status = await runWithAdminReauth(context, () => api.vocalPreview(enabled: enabled));
+      if (mounted) setState(() => _vocalStatus = status);
+    } on AdminReauthCancelled {
+      return;
+    } catch (e) {
+      if (!mounted) return;
+      final message = enabled && e is DioException && e.response?.statusCode == 503
+          ? strings.vocalPreviewFailed
+          : ApiClient.describe(e);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      await _loadVocalStatus();
+    } finally {
+      if (mounted) setState(() => _vocalBusy = false);
+    }
   }
 
   Future<void> _toggleFeature({
@@ -359,6 +401,13 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
 
   Widget _buildFeatureMaintenanceCard(BuildContext context, dynamic strings) {
     final flags = FeatureFlagsProvider.maybeOf(context);
+    final vocal = _vocalStatus;
+    final vocalLabel = switch (vocal) {
+      null => strings.practiceAiUnavailable,
+      (enabled: false, ready: _) => strings.vocalPreviewOff,
+      (enabled: true, ready: true) => strings.vocalPreviewOn,
+      _ => strings.practiceAiUnavailable,
+    };
     final creationOn = flags?.creationEnabled ?? _fallbackCreationEnabled;
     final transcriptionOn = flags?.transcriptionEnabled ?? _fallbackTranscriptionEnabled;
     final publicAudioOn = flags?.heritageAudioPublic ?? _fallbackHeritageAudioPublic;
@@ -435,6 +484,26 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
               ),
               value: transcriptionOn,
               onChanged: _togglingFeature ? null : (v) => _toggleFeature(transcriptionEnabled: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: _vocalBusy
+                  ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  : vocal == null
+                      ? IconButton(
+                          tooltip: strings.practiceCheckEngine,
+                          icon: const HueIcon(HueIcons.refresh, size: 20),
+                          onPressed: _loadVocalStatus,
+                        )
+                      : HueIcon(HueIcons.autoAwesome, size: 20, color: vocal.ready ? okColor : scheme.onSurfaceVariant),
+              title: Text(strings.vocalPreviewAdminTitle,
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppFontSize.md)),
+              subtitle: Text(vocalLabel, style: TextStyle(
+                fontSize: AppFontSize.xs,
+                color: vocal?.ready == true ? okColor : scheme.onSurfaceVariant,
+              )),
+              value: vocal?.enabled ?? false,
+              onChanged: _vocalBusy || vocal == null ? null : _toggleVocal,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

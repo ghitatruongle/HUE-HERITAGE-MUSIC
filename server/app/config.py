@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     acestep_api_url: str = ""
     acestep_backend: str = "auto"
     invite_codes: str = ""
+    beta_invite_cutoff_utc: str = "2026-12-30T17:00:00Z"
     admin_truong_username: str = "ghitatruongle"
     pbkdf2_iterations: int = 600_000
     avatar_max_bytes: int = 2 * 1024 * 1024
@@ -88,6 +89,9 @@ class Settings(BaseSettings):
     admin_login_fail_ip_limit: int = 10
     acestep_cover_max_src_seconds: float = 78.0
     demucs_idle_unload_seconds: float = 600.0
+    vocal_preview_enabled: bool = False
+    vocal_preview_concurrency: int = 1
+    vocal_preview_max_seconds: float = 60.0
 
 
 settings = Settings()
