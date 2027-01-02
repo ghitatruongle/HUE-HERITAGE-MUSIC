@@ -3826,6 +3826,10 @@ class _LessonPracticeViewState extends State<_PracticeSession> with AutomaticKee
               ),
             ],
           ),
+          if (m.reviewQuarter != null && m.analyzedSeconds != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(strings.practiceAiReview(m.reviewQuarter!, m.analyzedSeconds!)),
+          ],
           if (anchors.isNotEmpty) ...[
             const SizedBox(height: AppSpacing.sm),
             Text(strings.practiceAiAnchorsTitle, style: Theme.of(context).textTheme.labelLarge),

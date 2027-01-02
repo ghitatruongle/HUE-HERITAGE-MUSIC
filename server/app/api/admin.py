@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +14,7 @@ from ..database.session import acquire_write_slot, get_db
 from ..database import crud
 from ..database.models import AudioFile, HeritageItem, InviteCode, Task, User
 from .. import security_log
-from ..services import feature_flags, heritage_service, vocal_preview_service
+from ..services import feature_flags, heritage_service, visits, vocal_preview_service
 from .auth import require_admin, require_admin_fresh, require_staff
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -98,6 +98,7 @@ def admin_stats(refresh: int = 0, staff_id: str = Depends(require_staff), db: Se
     workers_active = db.query(User).filter(User.role == "worker", User.active == 1).count()
     users_beta = db.query(User).filter(User.is_beta == 1, User.active == 1).count()
     payload = dict(cached)
+    payload["visits"] = visits.summary(db)
     payload["users"] = {
         "total": users_total,
         "active": users_active,
@@ -355,6 +356,22 @@ def update_vocal_preview(
     crud.set_system_setting(db, vocal_preview_service.ENABLE_KEY, "true" if req.enabled else "false")
     security_log.security_event("admin_vocal_preview_updated", admin=admin_id, enabled=req.enabled)
     return {"enabled": req.enabled, "ready": req.enabled}
+
+
+class HolidayThemeRequest(BaseModel):
+    holiday_theme: Literal["default", "new_year", "lunar_new_year"]
+
+
+@router.patch("/holiday-theme")
+def admin_update_holiday_theme(
+    req: HolidayThemeRequest,
+    admin_id: str = Depends(require_admin_fresh),
+    db: Session = Depends(get_db),
+    _write_slot: None = Depends(acquire_write_slot),
+):
+    crud.set_system_setting(db, "holiday_theme", req.holiday_theme)
+    security_log.security_event("admin_holiday_theme_updated", admin=admin_id, holiday_theme=req.holiday_theme)
+    return {"holiday_theme": req.holiday_theme}
 
 
 class FeatureFlagsRequest(BaseModel):

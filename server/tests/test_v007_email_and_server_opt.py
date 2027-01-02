@@ -200,5 +200,5 @@ def test_sqlite_performance_indexes_and_v007_health():
     client = TestClient(app)
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json()["version"] == "0.0.10-alpha"
-    assert r.json()["stage"] == "0.0.10-alpha"
+    assert r.json()["version"] == "0.0.10-beta"
+    assert r.json()["stage"] == "0.0.10-beta"

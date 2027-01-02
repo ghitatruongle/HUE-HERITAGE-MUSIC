@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     models_dir: Path = BASE_DIR / "models"
     secret_key: str = INSECURE_DEFAULT_SECRET_KEY
     auth_required: bool = True
-    token_ttl_hours: int = 24
-    admin_token_ttl_hours: int = 8
+    token_ttl_hours: int = 48
+    admin_token_ttl_hours: int = 48
     admin_unlock_window_seconds: int = 600
     worker_max_active: int = 5
     auth_flood_ip_limit: int = 120

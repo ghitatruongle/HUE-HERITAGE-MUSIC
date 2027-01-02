@@ -16,6 +16,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/localization/app_strings.dart';
 import '../../core/query_epoch.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/holiday_theme.dart';
 import '../../models/lesson.dart';
 import '../../services/admin_reauth.dart';
 import '../../services/auth_service.dart';
@@ -178,10 +179,11 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
   }
 
   Future<AdminStats> _load() async {
-    final dio = context.read<ServerConfig>().api.dio;
+    final server = context.read<ServerConfig>();
+    final dio = server.api.dio;
     final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
     if (flags != null) {
-      unawaited(flags.refresh(dio));
+      unawaited(flags.refresh(dio, serverUrl: server.baseUrl));
     }
     if (_isAdminViewer(context, listen: false) && !_vocalBusy) {
       unawaited(_loadVocalStatus());
@@ -224,6 +226,28 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
     }
   }
 
+  Future<void> _changeHoliday(HolidayTheme theme) async {
+    final flags = context.read<FeatureFlagsProvider>();
+    if (_togglingFeature || flags.holidayTheme == theme) return;
+    final server = context.read<ServerConfig>();
+    final sourceUrl = server.baseUrl;
+    final api = AdminEndpoints(server.api.dio);
+    setState(() => _togglingFeature = true);
+    try {
+      await runWithAdminReauth(context, () => api.updateHolidayTheme(theme.value));
+      if (!mounted || server.baseUrl != sourceUrl) return;
+      flags.applyHoliday(theme);
+    } on AdminReauthCancelled {
+      return;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ApiClient.describe(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _togglingFeature = false);
+    }
+  }
+
   Future<void> _toggleFeature({
     bool? creationEnabled,
     bool? transcriptionEnabled,
@@ -231,7 +255,9 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
   }) async {
     if (_togglingFeature) return;
     final strings = context.read<LocaleProvider>().strings;
-    final dio = context.read<ServerConfig>().api.dio;
+    final server = context.read<ServerConfig>();
+    final sourceUrl = server.baseUrl;
+    final dio = server.api.dio;
     final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
     setState(() => _togglingFeature = true);
     try {
@@ -243,7 +269,7 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
           heritageAudioPublic: heritageAudioPublic,
         ),
       );
-      if (!mounted) return;
+      if (!mounted || server.baseUrl != sourceUrl) return;
       final cVal = updated['creation_enabled'] ?? true;
       final tVal = updated['transcription_enabled'] ?? true;
       final pVal = updated['heritage_audio_public'] ?? false;
@@ -315,6 +341,36 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
     return ListView(
       padding: const EdgeInsets.all(AppSpacing.lg),
       children: [
+        if (s.visits.isNotEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text(strings.visitTitle, style: Theme.of(context).textTheme.titleMedium)),
+                  IconButton(
+                    tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+                    onPressed: _reload,
+                    icon: const HueIcon(HueIcons.refresh),
+                  ),
+                ]),
+                Row(children: [
+                  for (final (label, key) in [
+                    (strings.visitToday, 'today'),
+                    (strings.visitWeek, 'last_7_days'),
+                    (strings.visitTotal, 'total'),
+                  ])
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(label, style: Theme.of(context).textTheme.labelMedium),
+                      FittedBox(fit: BoxFit.scaleDown, child: Text('${s.visits[key] ?? 0}',
+                        style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: Theme.of(context).colorScheme.primary))),
+                    ])),
+                ]),
+                const SizedBox(height: AppSpacing.sm),
+                Text(strings.visitNote, style: Theme.of(context).textTheme.bodySmall),
+              ]),
+            ),
+          ),
         if (_isAdminViewer(context)) const ColabEntry(admin: true),
         Card(
           color: (s.engineOnline
@@ -343,6 +399,31 @@ class _DashboardTabState extends State<_DashboardTab> with AutomaticKeepAliveCli
         ),
         const SizedBox(height: 12),
         if (_isAdminViewer(context)) ...[
+          if (FeatureFlagsProvider.maybeOf(context) case final flags?) ...[
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(strings.holidayTitle, style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: AppSpacing.sm),
+                  Wrap(spacing: AppSpacing.sm, children: [
+                    for (final theme in HolidayTheme.values)
+                      ChoiceChip(
+                        label: Text(switch (theme) {
+                          HolidayTheme.standard => strings.holidayDefault,
+                          HolidayTheme.newYear => strings.holidayNewYear,
+                          HolidayTheme.lunarNewYear => strings.holidayLunar,
+                        }),
+                        selected: flags.holidayTheme == theme,
+                        onSelected: _togglingFeature || !flags.isLoaded ? null : (_) => _changeHoliday(theme),
+                      ),
+                  ]),
+                ]),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+          ],
           _buildFeatureMaintenanceCard(context, strings),
           const SizedBox(height: 12),
         ],

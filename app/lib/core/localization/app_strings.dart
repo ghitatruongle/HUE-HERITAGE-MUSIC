@@ -4,6 +4,18 @@ class AppStrings {
   const AppStrings(this.languageCode);
 
   bool get isVi => languageCode == 'vi';
+  String get visitTitle => isVi ? 'Lượt truy cập' : 'Visits';
+  String get visitToday => isVi ? 'Hôm nay' : 'Today';
+  String get visitWeek => isVi ? '7 ngày qua' : 'Last 7 days';
+  String get visitTotal => isVi ? 'Tổng cộng' : 'All time';
+  String get visitNote => isVi ? 'Giờ Việt Nam · Mỗi thiết bị tính tối đa 1 lượt trong 30 phút' : 'Vietnam time · Up to one visit per device every 30 minutes';
+  String get riverGreeting => isVi ? 'Âm sắc cố đô' : 'Sounds of Hue';
+  String get holidayTitle => isVi ? 'Giao diện ngày lễ' : 'Holiday theme';
+  String get holidayDefault => isVi ? 'Mặc định' : 'Default';
+  String get holidayNewYear => isVi ? 'Tết Dương lịch' : 'New Year';
+  String get holidayLunar => isVi ? 'Tết Âm lịch' : 'Lunar New Year';
+  String get holidayGreeting => isVi ? 'Chúc mừng năm mới' : 'Happy New Year';
+  String get lunarGreeting => isVi ? 'Xuân an khang' : 'Happy Lunar New Year';
   String get colabManage => isVi ? 'Quản lý hàng đợi Colab' : 'Manage Colab queue';
   String get colabEntry => isVi ? 'Tạo mới hoặc Cover theo đợt · Colab' : 'Batch generation or cover · Colab';
   String get colabUnavailable => isVi ? 'Máy chủ chưa hỗ trợ Colab.' : 'Colab is unavailable on this server.';
@@ -1314,7 +1326,7 @@ class AppStrings {
       ? 'Tính năng này hiện được quản trị viên tạm đóng để bảo trì và nâng cấp. Bạn vẫn có thể khám phá Kho di sản, Học hát Ca Huế và Phân tích âm thanh.'
       : 'This feature is temporarily closed by the administrator for maintenance and upgrades. You can still explore the Heritage Archive, Singing Practice, and Audio Analysis.';
   String get featureMaintenanceCheckBtn => isVi ? 'Kiểm tra lại trạng thái' : 'Check availability';
-  String get vocalPreviewAdminTitle => isVi ? 'Máy chấm YIN · GHM Vocal V1 Preview' : 'YIN scoring · GHM Vocal V1 Preview';
+  String get vocalPreviewAdminTitle => isVi ? 'Máy chấm YIN + AI · GHM Vocal V1 Preview' : 'YIN + AI scoring · GHM Vocal V1 Preview';
   String get vocalPreviewOff => isVi ? 'Đang tắt' : 'Off';
   String get vocalPreviewOn => isVi ? 'Đang bật cho beta, admin và cộng tác viên' : 'On for beta users, admins and staff';
   String get vocalPreviewFailed => isVi ? 'Không thể bật máy chấm. Dịch vụ chưa sẵn sàng.' : 'Cannot enable scoring. The service is not ready.';
@@ -1802,16 +1814,24 @@ class AppStrings {
       : 'Graded, but saving to server failed. Score queued for sync without re-uploading audio.';
   String get practiceEngineLabel => isVi ? 'Máy chấm' : 'Scoring engine';
   String get practiceEngineClassic => isVi ? 'Máy chấm hiện tại' : 'Classic engine';
-  String get practiceEngineAi => isVi ? 'GHM Vocal V1 Preview · YIN Ca Huế' : 'GHM Vocal V1 Preview · YIN Ca Hue';
-  String get practiceEngineAiShort => isVi ? 'YIN Ca Huế Preview' : 'YIN Ca Hue Preview';
+  String get practiceEngineAi => 'GHM Vocal V1 Preview · YIN + AI';
+  String get practiceEngineAiShort => 'YIN + AI Preview';
   String get practiceAiUnavailable => isVi ? 'Tạm thời không khả dụng' : 'Temporarily unavailable';
   String get practiceCheckEngine => isVi ? 'Kiểm tra lại máy chấm YIN' : 'Check YIN availability again';
   String get practiceEngineAiMeta => isVi
       ? 'Chế độ Freestyle · tốc độ 0,5–1,5× (cần mạng). Nên dùng tai nghe.'
       : 'Freestyle mode · 0.5–1.5× speed (online). Use headphones for best results.';
-  String get practiceRegradeWithAi => isVi ? 'Chấm lại bằng YIN' : 'Re-grade with YIN';
+  String get practiceRegradeWithAi => isVi ? 'Chấm lại bằng YIN + AI' : 'Re-grade with YIN + AI';
   String get practiceRegradeWithClassic => isVi ? 'Chấm lại bằng máy hiện tại' : 'Re-grade with classic';
   String get practiceAiScoreTitle => isVi ? 'Giai điệu Freestyle (YIN)' : 'Freestyle melody (YIN)';
+  String practiceAiReview(int quarter, double seconds) {
+    final start = (quarter * seconds / 4).toStringAsFixed(1);
+    final end = ((quarter + 1) * seconds / 4).toStringAsFixed(1);
+    return isVi
+        ? 'AI gợi ý nghe lại đoạn $start–$end giây trong bản thu. AI luôn chọn một đoạn, kể cả khi bạn hát đúng. Điểm do YIN + DTW tính.'
+        : 'AI suggests replaying $start–$end seconds of your recording. It picks a section even when you sing correctly. YIN + DTW calculates the score.';
+  }
+
   String practiceAiKeyShift(double cents) {
     final st = cents / 100.0;
     final sign = st > 0 ? '+' : '';

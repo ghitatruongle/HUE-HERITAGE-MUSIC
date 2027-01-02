@@ -450,7 +450,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                   isSelected ? item.selectedIcon : item.icon,
                   size: 22,
                   color: isSelected
-                      ? (isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple)
+                      ? (Theme.of(context).colorScheme.primary)
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                   decorative: true,
                 ),
@@ -491,7 +491,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                     isSelected ? item.selectedIcon : item.icon,
                     size: 20,
                     color: isSelected
-                        ? (isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple)
+                        ? (Theme.of(context).colorScheme.primary)
                         : Theme.of(context).colorScheme.onSurfaceVariant,
                     decorative: true,
                   ),
@@ -508,7 +508,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                             fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                             fontSize: AppFontSize.md,
                             color: isSelected
-                                ? (isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple)
+                                ? (Theme.of(context).colorScheme.primary)
                                 : Theme.of(context).colorScheme.onSurface,
                           ),
                         ),
@@ -533,7 +533,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold> {
                     width: 4,
                     height: 16,
                     decoration: BoxDecoration(
-                      color: isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple,
+                      color: Theme.of(context).colorScheme.primary,
                       borderRadius: BorderRadius.circular(AppRadius.xs),
                     ),
                   ),

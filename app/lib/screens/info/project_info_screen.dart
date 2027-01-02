@@ -239,7 +239,7 @@ class _OverviewCard extends StatelessWidget {
                             style: TextStyle(
                               fontSize: AppFontSize.xs,
                               fontWeight: FontWeight.w700,
-                              color: isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple,
+                              color: Theme.of(context).colorScheme.primary,
                             ),
                           ),
                         ),
@@ -308,7 +308,7 @@ class _PurposeCard extends StatelessWidget {
                     child: HueIcon(
                       items[i].icon,
                       size: 20,
-                      color: isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple,
+                      color: Theme.of(context).colorScheme.primary,
                       decorative: true,
                     ),
                   ),
@@ -429,7 +429,7 @@ class _FeatureTile extends StatelessWidget {
                     child: HueIcon(
                       item.icon,
                       size: 20,
-                      color: isDark ? AppTheme.primaryPurpleGlow : AppTheme.primaryPurple,
+                      color: Theme.of(context).colorScheme.primary,
                       decorative: true,
                     ),
                   ),

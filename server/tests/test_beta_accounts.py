@@ -170,7 +170,8 @@ def test_no_default_invite_code_left():
 
     fresh = Settings(_env_file=None)
     assert fresh.invite_codes == ""
-    assert fresh.token_ttl_hours == 24
+    assert fresh.token_ttl_hours == 48
+    assert fresh.admin_token_ttl_hours == 48
 
 
 def test_reserved_usernames_blocked(client):

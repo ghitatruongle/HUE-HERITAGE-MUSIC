@@ -354,6 +354,7 @@ class PracticeMetrics {
   final String engine;
   final String engineVersion;
   final String aiStatus;
+  final int? reviewQuarter;
   final double? coverage;
 
   bool get isAiPreview => engine == 'ghm_vocal_v1_preview';
@@ -388,6 +389,7 @@ class PracticeMetrics {
     this.engine = 'classic',
     this.engineVersion = 'dsp_v2',
     this.aiStatus = '',
+    this.reviewQuarter,
     this.coverage,
   });
 }
@@ -687,6 +689,7 @@ class PracticeResult {
         engine: resolvedEngine,
         engineVersion: resolvedEngineVersion,
         aiStatus: resolvedAiStatus,
+        reviewQuarter: m is Map ? int.tryParse(m['review_quarter'].toString()) : null,
         coverage: resolvedCoverage,
       ),
       refTimes: times,

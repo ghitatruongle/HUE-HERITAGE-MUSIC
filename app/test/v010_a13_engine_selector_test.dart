@@ -213,6 +213,8 @@ class _A13MockAdapter implements HttpClientAdapter {
             'score': aiScore,
             'score_valid': true,
             'ai_status': 'ok',
+            'review_quarter': 2,
+            'analyzed_seconds': 8.0,
             'quality_status': 'ok',
             'quality_issues': [],
             'key_shift_cents': 200.0,
@@ -451,7 +453,7 @@ void main() {
   testWidgets('Engine selector visibility by role and beta', (tester) async {
     await _pumpView(tester, adapter: _A13MockAdapter(meIsBeta: false), guest: true);
     expect(find.text('Máy chấm'), findsNothing);
-    expect(find.text('GHM Vocal V1 Preview · YIN Ca Huế'), findsNothing);
+    expect(find.text('GHM Vocal V1 Preview · YIN + AI'), findsNothing);
 
     await _pumpView(tester, adapter: _A13MockAdapter(meIsBeta: false), role: 'user', isBeta: false);
     expect(find.text('Máy chấm'), findsNothing);
@@ -464,7 +466,7 @@ void main() {
       await _pumpView(tester, adapter: _A13MockAdapter(), role: cfg.role, isBeta: cfg.isBeta);
       expect(find.text('Máy chấm'), findsOneWidget);
       expect(find.text('Máy chấm hiện tại'), findsWidgets);
-      expect(find.text('GHM Vocal V1 Preview · YIN Ca Huế'), findsOneWidget);
+      expect(find.text('GHM Vocal V1 Preview · YIN + AI'), findsOneWidget);
       final classicChip = tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Máy chấm hiện tại'));
       expect(classicChip.selected, isTrue);
     }
@@ -474,7 +476,7 @@ void main() {
   testWidgets('YIN unavailable and offline keep classic enabled until refresh', (tester) async {
     final adapter = _A13MockAdapter()..aiAvailable = false;
     await _pumpView(tester, adapter: adapter, role: 'user', isBeta: true, initialTakeBytes: _dummyWav());
-    final ai = find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế');
+    final ai = find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI');
     final refresh = find.byTooltip('Kiểm tra lại máy chấm YIN');
     expect(tester.widget<ChoiceChip>(ai).onSelected, isNull);
     expect(find.text('Tạm thời không khả dụng'), findsOneWidget);
@@ -503,8 +505,8 @@ void main() {
     await tester.pump();
     expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Tự do (dịch giọng)')).selected, isTrue);
 
-    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
-    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
+    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
     await tester.pump();
     expect(find.text('Chế độ Freestyle · tốc độ 0,5–1,5× (cần mạng). Nên dùng tai nghe.'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, 'Chuẩn'), findsNothing);
@@ -515,7 +517,7 @@ void main() {
 
     await tester.tap(find.widgetWithText(ChoiceChip, 'Chuẩn'));
     await tester.pump();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
     await tester.pump();
     await tester.tap(find.widgetWithText(ChoiceChip, 'Máy chấm hiện tại'));
     await tester.pump();
@@ -539,8 +541,8 @@ void main() {
     expect(find.text('81'), findsOneWidget);
     expect(find.byType(OverlayPitchChart), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Chấm lại bằng YIN'));
-    await tester.tap(find.text('Chấm lại bằng YIN'));
+    await tester.ensureVisible(find.text('Chấm lại bằng YIN + AI'));
+    await tester.tap(find.text('Chấm lại bằng YIN + AI'));
     await _settle(tester, 25);
 
     expect(adapter.practiceCalls.length, 2);
@@ -551,6 +553,7 @@ void main() {
 
     expect(find.text('92.4'), findsWidgets);
     expect(find.text('Độ phủ: 88%'), findsOneWidget);
+    expect(find.textContaining('AI gợi ý nghe lại đoạn 4.0–6.0'), findsOneWidget);
     expect(find.text('Đã bù tông +2.0 bán cung'), findsOneWidget);
     expect(find.text('Nghe mẫu'), findsOneWidget);
     expect(find.text('Nghe bạn hát'), findsOneWidget);
@@ -580,8 +583,8 @@ void main() {
       initialTakeBytes: _dummyWav(),
     );
 
-    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
-    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
+    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
     await tester.pump();
     await tester.ensureVisible(find.text('Chấm điểm'));
     await tester.tap(find.text('Chấm điểm'));
@@ -611,8 +614,8 @@ void main() {
         isBeta: true,
         initialTakeBytes: _dummyWav(),
       );
-      await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
-      await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
+      await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
       await tester.pump();
       await tester.ensureVisible(find.text('Chấm điểm'));
       await tester.tap(find.text('Chấm điểm'));
@@ -637,15 +640,15 @@ void main() {
       isBeta: true,
       initialTakeBytes: _dummyWav(),
     );
-    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
-    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Huế'));
+    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
     await tester.pump();
     await tester.ensureVisible(find.text('Chấm điểm'));
     await tester.tap(find.text('Chấm điểm'));
     await _settle(tester, 10);
 
     expect(ctx.auth.canUseBetaFeatures, isFalse);
-    expect(find.text('GHM Vocal V1 Preview · YIN Ca Huế'), findsNothing);
+    expect(find.text('GHM Vocal V1 Preview · YIN + AI'), findsNothing);
     expect(find.textContaining('Quyền users-beta đã thay đổi'), findsOneWidget);
     expect(find.text('Take 1'), findsOneWidget);
     await _finishWeb(tester);
@@ -663,9 +666,9 @@ void main() {
       initialTakeBytes: _dummyWav(),
     );
     expect(find.text('Scoring engine'), findsOneWidget);
-    expect(find.text('GHM Vocal V1 Preview · YIN Ca Hue'), findsOneWidget);
-    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Hue'));
-    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN Ca Hue'));
+    expect(find.text('GHM Vocal V1 Preview · YIN + AI'), findsOneWidget);
+    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'GHM Vocal V1 Preview · YIN + AI'));
     await tester.pump();
     await tester.ensureVisible(find.text('Grade'));
     await tester.tap(find.text('Grade'));

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import os
 import tempfile
@@ -10,6 +11,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from ..audio_dsp.vocal_features import describe, melody
 from ..config import settings
 from ..database import crud
 from ..storage import manager
@@ -18,7 +20,7 @@ from . import compare_service, freestyle_scorer, pitch_service
 CLASSIC_ENGINE_ID = "classic"
 CLASSIC_ENGINE_VERSION = "dsp_v2"
 ENGINE_ID = "ghm_vocal_v1_preview"
-ENGINE_VERSION = "ghm_vocal_v1_preview_yin_v1"
+ENGINE_VERSION = "ghm_vocal_v1_preview_yin_ai73_v1"
 SAMPLE_RATE = 16000
 SPEED_MIN = 0.5
 SPEED_MAX = 1.5
@@ -84,6 +86,29 @@ ENABLE_KEY = "vocal_preview_enabled"
 def is_enabled(db) -> bool:
     default = "true" if settings.vocal_preview_enabled else "false"
     return crud.get_system_setting(db, ENABLE_KEY, default) == "true"
+
+
+def review_quarter(reference, take):
+    from scipy.special import ndtr
+
+    path = Path(settings.models_dir) / "vocal-yin-73-e14.npz"
+    try:
+        weights = path.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(weights).hexdigest() != "1195d8419d9bfd4c861b1a0bb2baf3f8d4ec90cf7ab85f070e6b3827c112c221":
+        return None
+    try:
+        features = describe(melody(reference), melody(take))
+    except ValueError:
+        return None
+    with np.load(io.BytesIO(weights), allow_pickle=False) as model:
+        x = (features.astype(np.float32) - model["mean"]) / model["std"]
+        for layer in (0, 2):
+            x = x @ model[f"{layer}.weight"].T + model[f"{layer}.bias"]
+            x = x * ndtr(x)
+        scores = x @ model["4.weight"].T + model["4.bias"]
+    return int(np.argmax(scores))
 
 
 def engine_ready() -> bool:
@@ -398,6 +423,7 @@ def grade_audio(
             "score": score_val,
             "score_valid": score_valid,
             "ai_status": status,
+            "review_quarter": review_quarter(ref_hz, take_hz) if score_valid else None,
             "quality_status": quality_status,
             "quality_issues": quality_issues,
             "key_shift_cents": shift_val,

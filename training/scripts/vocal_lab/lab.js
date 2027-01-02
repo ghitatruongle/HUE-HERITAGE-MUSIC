@@ -100,6 +100,7 @@ function showGrade(data) {
   byId('score').textContent = data.score.toFixed(1) + ' / 100'
   const shift = data.shift / 100
   byId('shift').textContent = 'Đã bù tông ' + (shift > 0 ? '+' : '') + shift.toFixed(1) + ' bán âm'
+  byId('review').textContent = data.review || ''
   result.hidden = false
   const markers = byId('markers')
   markers.replaceChildren()

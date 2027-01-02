@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <b>Nền tảng số bảo tồn, học tập và sáng tạo âm nhạc truyền thống Huế (v0.0.10-alpha)</b><br>
-  <i>A Digital Platform for Preserving, Learning, and Creating Traditional Hue Music (v0.0.10-alpha)</i>
+  <b>Nền tảng số bảo tồn, học tập và sáng tạo âm nhạc truyền thống Huế (v0.0.10-beta)</b><br>
+  <i>A Digital Platform for Preserving, Learning, and Creating Traditional Hue Music (v0.0.10-beta)</i>
 </p>
 
 <p align="center">
@@ -31,16 +31,16 @@
 3. **Đo lường định lượng:** Học hát và ký âm dựa trên phân tích DSP (tách giọng Demucs, trích cao độ F0, căn chỉnh DTW theo tốc độ hát).
 4. **Con người là trung tâm:** Nghệ nhân và nhà nghiên cứu luôn giữ vai trò thẩm định cuối cùng.
 
-### 3. Tính năng chính (`0.0.10-alpha`)
+### 3. Tính năng chính (`0.0.10-beta`)
 | Nhóm | Tính năng | Mô tả ngắn |
 | :--- | :--- | :--- |
 | **Học và nghe** | **Giới thiệu** | 3 chủ đề song ngữ VI/EN: 6 loại hình âm nhạc truyền thống, 6 nhạc cụ và 3 nghệ nhân tiêu biểu; Admin và Cộng tác viên sửa trực tiếp (nhạc cụ/nghệ nhân có thể thêm mới) với khóa phiên bản, gộp trường độc lập và báo xung đột. |
 | **Học và nghe** | **Kho di sản** | Tìm kiếm tiếng Việt không dấu & lời hát phía server, lọc thể loại/sắp xếp/phân trang, yêu thích, liên kết nhanh học hát/cover, xóa bản tự tải lên và xem **YouTube ngay trong ứng dụng** (lưu vị trí xem tiếp). |
-| **Học và nghe** | **Học hát Ca Huế** | Đồng bộ đầy đủ câu mẫu đã duyệt trên iOS/Android/Desktop/Web, tải WAV ngoại tuyến (`practice.wav`), chấm điểm cao độ DTW (`classic` / `dsp_v2`), bộ chọn máy chấm thử nghiệm **YIN + Viterbi + DTW (`ghm_vocal_v1_preview_yin_v1`)** cho `users-beta`/nhân sự kèm công tắc Admin & luyện thang âm Ngũ cung Bắc/Nam. |
+| **Học và nghe** | **Học hát Ca Huế** | Đồng bộ đầy đủ câu mẫu đã duyệt trên iOS/Android/Desktop/Web, tải WAV ngoại tuyến (`practice.wav`), chấm điểm cao độ DTW (`classic` / `dsp_v2`), bộ chọn máy chấm thử nghiệm **YIN + Viterbi + DTW + gợi ý nghe lại AI (`ghm_vocal_v1_preview_yin_ai73_v1`)** cho `users-beta`/nhân sự kèm công tắc Admin & luyện thang âm Ngũ cung Bắc/Nam. |
 | **Học và nghe** | **Phân tích F0 & Ký âm** | Phân tích song song F0 & nhạc cụ Huế (kèm `LocalPitch` ngoại tuyến), nhận diện có cache SHA-256, `WaveformView` đa định dạng WAV, ký âm MIDI/MusicXML chuẩn và `SheetMusicView` (Khuông nhạc / Cuộn nốt, ký âm Tây / Huế). |
 | **Sáng tạo** | **Sáng tạo & Cover** | Sáng tác lời mới và Cover mang âm hưởng Huế từ bài di sản hoặc tệp âm thanh qua Server API, **Colab theo lô** (lịch phân việc, chống gửi trùng) hoặc **Local AI đa mô hình GGUF trực tiếp trên thiết bị**. |
 | **Sáng tạo** | **Phục dựng (Beta)** | Phục dựng stereo tối đa 180s với 3 preset (*Nhẹ*, *Cân bằng*, *Lưu trữ cổ*), khử click/pop & nhiễu Wiener mềm, tải/chia sẻ WAV và so sánh *Chuẩn/Tự do*. |
-| **Hệ thống** | **Điều phối âm thanh, Tài khoản & Song ngữ** | `AudioFocusCoordinator` + Mini-player toàn app, đăng ký không cần mã mời, tự cấp `users-beta` từ `31/12/2026 00:00` (giờ VN) & dừng mã khẩn cấp, kiểm tra email thật không OTP (RFC 7505), song ngữ Việt/Anh 100%, khởi động Web nhanh và ký phát hành Android Release. |
+| **Hệ thống** | **Giao diện ngày lễ, Lượt truy cập, Phiên đăng nhập & Song ngữ** | Giao diện **Mặc định / Tết Dương lịch / Tết Âm lịch** do Admin trưởng bật thủ công toàn máy chủ (giữ sáng/tối theo từng máy), thống kê lượt truy cập theo giờ Việt Nam cho Admin/Cộng tác viên, phiên web mặc định 48 giờ / ứng dụng cài đặt (chặn giả mạo header từ trình duyệt), `AudioFocusCoordinator` + Mini-player toàn app, đăng ký không cần mã mời, tự cấp `users-beta` từ `31/12/2026 00:00` (giờ VN) & dừng mã khẩn cấp, kiểm tra email thật không OTP (RFC 7505), song ngữ Việt/Anh 100%, khởi động Web nhanh và ký phát hành Android Release. |
 
 ### 4. Kiến trúc hệ thống & Hỗ trợ 6 nền tảng
 - **Ứng dụng đa nền tảng (Flutter):** Android 10+ (`arm64-v8a`, hỗ trợ căn trang 16 KB ELF), iOS 13+ (iPhone 11 trở lên), Windows x64, Linux x64, macOS Apple Silicon và Web.
@@ -72,10 +72,11 @@
 3. **Quantitative Measurement:** Singing practice and transcription rely on DSP (Demucs vocal separation, F0 pitch tracking, speed-aware DTW alignment).
 4. **Human in the Loop:** Artisans and researchers remain the final authority on cultural authenticity.
 
-### 3. Architecture & Features (`0.0.10-alpha`)
+### 3. Architecture & Features (`0.0.10-beta`)
 - **6 Platforms (Flutter):** Android 10+ (`arm64-v8a`, 16 KB ELF aligned), iOS 13+ (iPhone 11+), Windows x64, Linux x64, macOS Apple Silicon, and Web.
 - **On-Device Local AI (`acestep.cpp` + `ggml` + GGUF):** Multi-model GGUF catalog with SHA-256 verification and native Metal / Vulkan / CPU inference *(Web uses the Server API)*.
 - **FastAPI + SQLite + AI Server:** Role-based access control, DNS MX real-email validation without OTP, SQLite `vi_fold` accent-insensitive + lyrics search, server-side category/sort pagination, owner upload deletion, stereo 180s restoration presets, standard MusicXML export (ties, tempo, auto clef, polyphonic voices), cached Hue instrument detection, and `ACE-Step 1.5` + `GHM V1 Preview` synthesis.
+- **0.0.10-beta Highlights:** Admin-controlled holiday themes (`default` / `new_year` / `lunar_new_year`) with per-device light/dark retention and server-switch race protection, redesigned Home banner & shared layout, Vietnam-time staff visit counter (`daily_visits`), YIN + Viterbi + DTW scoring with optional SHA-256-verified AI review-quarter suggestions (`ghm_vocal_v1_preview_yin_ai73_v1`), and hardened web (48h) / native session lifetime checks.
 - **0.0.10-alpha Highlights:** Optional invite-code registration with automatic `users-beta` grant (effective `2026-12-30T17:00:00Z`), staff-scoped beta management and emergency invite revocation with `require_admin_fresh` re-auth, symmetric singing-score fixes and quality gates, optional **YIN + Viterbi + DTW (`ghm_vocal_v1_preview_yin_v1`)** engine selector with Admin feature switch and per-engine history, plus hardened AI Engine/Cover resilience.
 - **0.0.9 Highlights:** Admin/worker About editing with versioned conflict handling, batched Colab generation/cover with idempotent submissions, compact paginated history, account/server-scoped data with verified `0.0.8` legacy import, de-duplicated offline practice scores, and an atomically upgrading offline web shell.
 - **Unified UX & Localization:** Global `AudioFocusCoordinator` + Mini-player, persistent YouTube resume, full 100% VI/EN localization, faster Web startup, hardened CI/CD with PKCS#12 Android release signing, and `SHA256SUMS.txt`.

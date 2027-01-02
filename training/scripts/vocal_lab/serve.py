@@ -35,7 +35,12 @@ def grade(lab, key, samples, speed):
         reference = compare_service._downsample_bleed_sig(lab.samples(key, vocal), RATE)
         if compare_service._detect_reference_bleed(reference, signal):
             return retry("bleed")
-    return compare(lab.reference(key), lab.pitch(samples), speed)
+    reference = lab.reference(key)
+    take = lab.pitch(samples)
+    result = compare(reference, take, speed)
+    if result["score"] is not None and hasattr(lab, "suggest"):
+        result["review"] = lab.suggest(reference, take, len(samples) / RATE)
+    return result
 
 
 def create_app(lab):

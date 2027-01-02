@@ -10,7 +10,7 @@ import wave
 
 
 def read(host, path):
-    request = urllib.request.Request(host.rstrip("/") + path, headers={"User-Agent": "HueHeritageMusic-Audit/0.0.10-alpha"})
+    request = urllib.request.Request(host.rstrip("/") + path, headers={"User-Agent": "HueHeritageMusic-Audit/0.0.10-beta"})
     with urllib.request.urlopen(request, timeout=15) as response:
         return response.read(32 * 1024 * 1024)
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import '../core/constants/app_constants.dart';
 import '../services/auth_service.dart';
 import '../services/locale_provider.dart';
@@ -379,10 +380,13 @@ class _AuthInterceptor extends Interceptor {
     }
     options.cancelToken ??= _lifecycleCancel();
     final token = AuthService.currentToken;
+    final reqOrigin = ServerConfig.originOf(options.uri.toString());
+    final baseMatches = _baseOrigin.isEmpty || (reqOrigin.isNotEmpty && reqOrigin == _baseOrigin);
+    if (!kIsWeb && baseMatches && options.uri.path.startsWith('/api/auth/') && !options.headers.containsKey('X-Hue-Client')) {
+      options.headers['X-Hue-Client'] = 'native-app';
+    }
     if (token != null && token.isNotEmpty && !options.headers.containsKey('Authorization')) {
-      final reqOrigin = ServerConfig.originOf(options.uri.toString());
       final tokenOrigin = AuthService.currentTokenOrigin;
-      final baseMatches = _baseOrigin.isEmpty || (reqOrigin.isNotEmpty && reqOrigin == _baseOrigin);
       final tokenMatches = tokenOrigin == null || tokenOrigin.isEmpty || (reqOrigin.isNotEmpty && reqOrigin == tokenOrigin);
       if (baseMatches && tokenMatches) {
         options.headers['Authorization'] = 'Bearer $token';
@@ -425,7 +429,10 @@ class _AuthInterceptor extends Interceptor {
       final token = AuthService.currentToken ?? '';
       final res = await client.get(
         '${requestOptions.uri.origin}/api/auth/me',
-        options: Options(headers: {'Authorization': 'Bearer $token'}),
+        options: Options(headers: {
+          'Authorization': 'Bearer $token',
+          if (!kIsWeb) 'X-Hue-Client': 'native-app',
+        }),
       );
       if ((res.statusCode == 401 || res.statusCode == 403) && AuthService.currentToken == token) {
         await auth.clearToken(expired: true);

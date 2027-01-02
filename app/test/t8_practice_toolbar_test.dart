@@ -204,9 +204,9 @@ void main() {
     await tester.ensureVisible(listen);
     _T8MockAdapter.requests.clear();
     await tester.tap(listen);
-    for (var i = 0; i < 6; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump(const Duration(milliseconds: 60));
+    for (var i = 0; i < 60 && !_T8MockAdapter.requests.contains('/api/lessons/t8-lesson/sections/0/practice.wav'); i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
     }
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));

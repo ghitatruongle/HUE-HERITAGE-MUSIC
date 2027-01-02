@@ -1918,7 +1918,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
                             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
                             decoration: BoxDecoration(
                               color: _showOrnaments
-                                  ? AppTheme.primaryPurple.withAlpha(120)
+                                  ? Theme.of(context).colorScheme.primary.withAlpha(120)
                                   : _surfaceVariant,
                               borderRadius: BorderRadius.circular(AppRadius.sm),
                               border: Border.all(
@@ -2350,7 +2350,7 @@ class _CreationScreenState extends State<CreationScreen> with SingleTickerProvid
           constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
           decoration: BoxDecoration(
-            color: AppTheme.primaryPurple.withAlpha(60),
+            color: Theme.of(context).colorScheme.primary.withAlpha(60),
             borderRadius: BorderRadius.circular(AppRadius.sm),
             border: Border.all(color: Theme.of(context).colorScheme.primary.withAlpha(120)),
           ),

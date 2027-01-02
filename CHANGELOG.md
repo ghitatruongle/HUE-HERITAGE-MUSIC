@@ -1,5 +1,15 @@
 # CHANGELOG — HUE HERITAGE MUSIC
 
+## 0.0.10-beta (2027-01-02)
+
+> Phát hành truy cập sớm **0.0.10-beta**: giao diện ngày lễ (**Mặc định / Tết Dương lịch / Tết Âm lịch**) do Admin trưởng bật thủ công toàn máy chủ · thiết kế lại ba chủ đề & bố cục chung · thống kê lượt truy cập theo giờ Việt Nam (`daily_visits`) cho Admin/Cộng tác viên · gợi ý nghe lại AI (`review_quarter`) trên máy chấm thử nghiệm **`ghm_vocal_v1_preview_yin_ai73_v1`** · chính sách phiên web 48 giờ / ứng dụng cài đặt không hết hạn kèm siết chống giả mạo header trình duyệt.
+
+- Admin và worker xem lượt truy cập hôm nay, 7 ngày qua và tổng cộng trong Tổng quan theo giờ Việt Nam (`POST /api/system/visit`, bảng `daily_visits`, giới hạn tần suất phía server).
+- Admin trưởng chọn giao diện Mặc định, Tết Dương lịch hoặc Tết Âm lịch trong Tổng quan (`PATCH /api/admin/holiday-theme`, `require_admin_fresh`). Màu chủ đạo, điều hướng, nút và lời chúc trên trang chủ thay đổi theo lựa chọn, giữ nguyên chế độ sáng hoặc tối của từng thiết bị; tách trạng thái và chặn phản hồi trễ khi đổi máy chủ trong `FeatureFlagsProvider`.
+- Thiết kế lại ba chủ đề và bố cục chung trên trang chủ (tranh sông Hương, tháp Phước Duyên, lối tắt tự chia cột), căn phải cụm trạng thái/tài khoản trên màn rộng và gỡ mục mở trên điện thoại khỏi màn hình tải.
+- Cập nhật máy chấm thử nghiệm sang `ghm_vocal_v1_preview_yin_ai73_v1`: điểm vẫn do YIN + Viterbi + DTW tính, bổ sung gợi ý nghe lại AI (`review_quarter`) khi tệp trọng số `vocal-yin-73-e14.npz` tồn tại và khớp SHA-256 (giữ RMVPE/MERT ở phạm vi nghiên cứu ngoại tuyến).
+- Siết kiểm tra phiên đăng nhập: web mặc định 48 giờ (kiểm lại khi quay lại từ nền cách ít nhất 5 phút), chặn giả mạo `X-Hue-Client: native-app` từ trình duyệt kèm `Origin` hoặc `Sec-Fetch-*` (gồm `Sec-Fetch-Dest`/`Sec-Fetch-User`), từ chối `expires` âm và giữ `expires = 0` cho ứng dụng cài đặt (áp cho mọi vai trò theo quyết định chủ dự án).
+
 ## 0.0.10-alpha (2026-12-30)
 
 > Phát hành truy cập sớm **0.0.10-alpha**: mở đăng ký không cần mã mời · tự cấp tư cách **`users-beta`** cho mã mời hợp lệ từ `31/12/2026 00:00` giờ Việt Nam (`2026-12-30T17:00:00Z`) · dừng mã khẩn cấp (DB, tệp và cấu hình) và xác thực lại khi xóa mã · bộ chọn máy chấm **YIN + Viterbi + DTW (`ghm_vocal_v1_preview_yin_v1`)** cạnh máy chấm hiện hành (`classic` / `dsp_v2`) kèm công tắc Admin · sửa đối xứng phân đoạn & cổng chất lượng chấm hát · tăng độ bền AI Engine & Cover.

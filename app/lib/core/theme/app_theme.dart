@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 
+import 'holiday_theme.dart';
+
 class AppSpacing {
   static const double xs = 4;
   static const double sm = 8;
@@ -57,7 +59,11 @@ class AppTheme {
   static const String bodyFontFamily = 'BeVietnamPro';
   static const String monoFontFamily = 'JetBrainsMono';
 
-  static const Color primaryPurple = Color(0xFF603953);
+  static const dusk = [Color(0xFF35224E), Color(0xFFAE7192), Color(0xFFFFCB88), Color(0xFF392448)];
+  static const midnight = [Color(0xFF081837), Color(0xFF214789), Color(0xFF87CDEA), Color(0xFF071A38)];
+  static const spring = [Color(0xFF670C26), Color(0xFFD03B26), Color(0xFFFFAF56), Color(0xFF610F1D)];
+  static const silkRed = Color(0xFFEE4427);
+  static const Color primaryPurple = Color(0xFF60417E);
   static const Color primaryPurpleLight = Color(0xFF7B4A8B);
   static const Color primaryPurpleGlow = Color(0xFFE9C3DB);
   static const Color deepPurple = Color(0xFF33193D);
@@ -112,10 +118,10 @@ class AppTheme {
   static const Color darkTextPrimary = Color(0xFFF4EFEA);
   static const Color darkTextSecondary = Color(0xFFC8BCC4);
 
-  static const Color lightBg = Color(0xFFFBF8F2);
-  static const Color lightSurface = Color(0xFFFFFDF9);
-  static const Color lightSurfaceVariant = Color(0xFFF3EEE5);
-  static const Color lightBorder = Color(0xFFDFD7CA);
+  static const Color lightBg = Color(0xFFF7F5FA);
+  static const Color lightSurface = Color(0xFFFFFFFF);
+  static const Color lightSurfaceVariant = Color(0xFFEFEAF4);
+  static const Color lightBorder = Color(0xFFE1DBE7);
   static const Color lightTextPrimary = Color(0xFF28202B);
   static const Color lightTextSecondary = Color(0xFF5E5563);
 
@@ -167,7 +173,7 @@ class AppTheme {
   static const List<Color> brandGradientColorsLight = [
     Color(0xFF33193D),
     Color(0xFF492557),
-    Color(0xFF603953),
+    Color(0xFF60417E),
   ];
   static const LinearGradient brandGradient = LinearGradient(
     colors: brandGradientColors,
@@ -207,36 +213,53 @@ class AppTheme {
         elevation: 0,
         backgroundColor: colorScheme.surface,
         indicatorColor: colorScheme.primaryContainer,
+        iconTheme: WidgetStateProperty<IconThemeData>.fromMap({
+          WidgetState.selected: IconThemeData(color: colorScheme.primary),
+          WidgetState.any: IconThemeData(color: colorScheme.onSurfaceVariant),
+        }),
         labelTextStyle: WidgetStateProperty<TextStyle>.fromMap({
           WidgetState.selected: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.sm, fontWeight: FontWeight.w700, color: colorScheme.primary),
           WidgetState.any: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.sm, fontWeight: FontWeight.w500, color: colorScheme.onSurfaceVariant),
         }),
       );
 
-  static ThemeData get darkTheme {
-    const colorScheme = ColorScheme.dark(
-      primary: primaryPurpleGlow,
-      onPrimary: Color(0xFF170F1B),
-      primaryContainer: Color(0xFF423040),
-      onPrimaryContainer: Color(0xFFF1E2F7),
+  static ThemeData get darkTheme => darkFor(HolidayTheme.standard);
+
+  static ThemeData darkFor(HolidayTheme holiday) {
+    final (primary, container, ink) = switch (holiday) {
+      HolidayTheme.standard => (primaryPurpleGlow, const Color(0xFF423040), const Color(0xFFF1E2F7)),
+      HolidayTheme.newYear => (const Color(0xFFA8D5FF), const Color(0xFF183F67), const Color(0xFFDFEFFF)),
+      HolidayTheme.lunarNewYear => (const Color(0xFFFFB6A1), const Color(0xFF75232A), const Color(0xFFFFE8DC)),
+    };
+    final background = switch (holiday) {
+      HolidayTheme.standard => darkBg,
+      HolidayTheme.newYear => const Color(0xFF0D1728),
+      HolidayTheme.lunarNewYear => const Color(0xFF241519),
+    };
+    final variant = Color.lerp(darkSurfaceVariant, container, holiday == HolidayTheme.standard ? 0 : 0.55)!;
+    final colorScheme = ColorScheme.dark(
+      primary: primary,
+      onPrimary: const Color(0xFF170F1B),
+      primaryContainer: container,
+      onPrimaryContainer: ink,
       secondary: amberGold,
       onSecondary: Colors.black,
-      secondaryContainer: Color(0xFF452B00),
-      onSecondaryContainer: Color(0xFFFFDDB3),
+      secondaryContainer: const Color(0xFF452B00),
+      onSecondaryContainer: const Color(0xFFFFDDB3),
       tertiary: emeraldBright,
-      onTertiary: darkBg,
-      tertiaryContainer: Color(0xFF0B3A35),
-      onTertiaryContainer: Color(0xFFB8E8DD),
+      onTertiary: background,
+      tertiaryContainer: const Color(0xFF0B3A35),
+      onTertiaryContainer: const Color(0xFFB8E8DD),
       error: statusDangerDark,
-      onError: darkBg,
-      errorContainer: Color(0xFF5F141A),
-      onErrorContainer: Color(0xFFFEE2E2),
+      onError: background,
+      errorContainer: const Color(0xFF5F141A),
+      onErrorContainer: const Color(0xFFFEE2E2),
       surface: darkSurface,
       onSurface: darkTextPrimary,
       onSurfaceVariant: darkTextSecondary,
-      surfaceContainerHighest: darkSurfaceVariant,
+      surfaceContainerHighest: variant,
       outline: darkBorder,
-      outlineVariant: Color(0xFF483E4F),
+      outlineVariant: const Color(0xFF483E4F),
     );
 
     return ThemeData(
@@ -253,12 +276,12 @@ class AppTheme {
           TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
         },
       ),
-      scaffoldBackgroundColor: darkBg,
-      canvasColor: darkBg,
+      scaffoldBackgroundColor: background,
+      canvasColor: background,
       fontFamily: bodyFontFamily,
       textTheme: _buildTextTheme(darkTextPrimary, darkTextSecondary),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: darkBg,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
         foregroundColor: darkTextPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -268,6 +291,7 @@ class AppTheme {
         color: darkSurface,
         elevation: 0,
         shape: RoundedRectangleBorder(
+          side: BorderSide(color: primary.withValues(alpha: 0.10)),
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
       ),
@@ -276,13 +300,13 @@ class AppTheme {
         thickness: 1,
         space: 1,
       ),
-      tabBarTheme: const TabBarThemeData(
-        labelColor: primaryPurpleGlow,
+      tabBarTheme: TabBarThemeData(
+        labelColor: primary,
         unselectedLabelColor: darkTextSecondary,
-        indicatorColor: primaryPurpleGlow,
+        indicatorColor: primary,
         dividerColor: darkBorder,
-        labelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
-        unselectedLabelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
+        labelStyle: const TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: const TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
       ),
       chipTheme: const ChipThemeData(
         backgroundColor: darkSurfaceVariant,
@@ -315,13 +339,13 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
       ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: primaryPurpleGlow,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: primary,
         linearTrackColor: darkSurfaceVariant,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: darkSurfaceVariant,
+        fillColor: variant,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.lg),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
@@ -333,14 +357,14 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: const BorderSide(color: primaryPurpleGlow, width: 1.5),
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
         labelStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextSecondary),
         hintStyle: const TextStyle(fontFamily: bodyFontFamily, color: darkTextSecondary),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: primaryPurpleGlow,
+          backgroundColor: primary,
           foregroundColor: const Color(0xFF170F1B),
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
@@ -351,7 +375,7 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: primaryPurpleGlow,
+          backgroundColor: primary,
           foregroundColor: const Color(0xFF170F1B),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
@@ -361,8 +385,8 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: primaryPurpleGlow,
-          side: const BorderSide(color: primaryPurpleGlow),
+          foregroundColor: primary,
+          side: BorderSide(color: primary),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
@@ -370,7 +394,7 @@ class AppTheme {
         ),
       ),
       sliderTheme: SliderThemeData(
-        activeTrackColor: primaryPurpleGlow,
+        activeTrackColor: primary,
         inactiveTrackColor: darkBorder,
         thumbColor: amberGold,
         overlayColor: amberGold.withValues(alpha: 0.2),
@@ -380,28 +404,41 @@ class AppTheme {
     );
   }
 
-  static ThemeData get lightTheme {
-    const colorScheme = ColorScheme.light(
-      primary: primaryPurple,
+  static ThemeData get lightTheme => lightFor(HolidayTheme.standard);
+
+  static ThemeData lightFor(HolidayTheme holiday) {
+    final (primary, container, ink) = switch (holiday) {
+      HolidayTheme.standard => (primaryPurple, const Color(0xFFE9DDF6), const Color(0xFF3A1A45)),
+      HolidayTheme.newYear => (const Color(0xFF194D89), const Color(0xFFD9EAFF), const Color(0xFF08264B)),
+      HolidayTheme.lunarNewYear => (const Color(0xFFA32127), const Color(0xFFFFE1D8), const Color(0xFF611114)),
+    };
+    final background = switch (holiday) {
+      HolidayTheme.standard => lightBg,
+      HolidayTheme.newYear => const Color(0xFFF2F7FD),
+      HolidayTheme.lunarNewYear => const Color(0xFFFFF6EF),
+    };
+    final variant = Color.lerp(lightSurfaceVariant, container, holiday == HolidayTheme.standard ? 0 : 0.55)!;
+    final colorScheme = ColorScheme.light(
+      primary: primary,
       onPrimary: Colors.white,
-      primaryContainer: Color(0xFFEDE3E8),
-      onPrimaryContainer: Color(0xFF3A1A45),
-      secondary: Color(0xFFC89F2D),
-      onSecondary: Color(0xFF362700),
-      secondaryContainer: Color(0xFFFBF1D6),
-      onSecondaryContainer: Color(0xFF523C00),
+      primaryContainer: container,
+      onPrimaryContainer: ink,
+      secondary: const Color(0xFFC89F2D),
+      onSecondary: const Color(0xFF362700),
+      secondaryContainer: const Color(0xFFFBF1D6),
+      onSecondaryContainer: const Color(0xFF523C00),
       tertiary: emeraldGreen,
       onTertiary: Colors.white,
-      tertiaryContainer: Color(0xFFD6F2EA),
-      onTertiaryContainer: Color(0xFF0B3A35),
+      tertiaryContainer: const Color(0xFFD6F2EA),
+      onTertiaryContainer: const Color(0xFF0B3A35),
       error: statusDanger,
       onError: Colors.white,
       surface: lightSurface,
       onSurface: lightTextPrimary,
       onSurfaceVariant: lightTextSecondary,
-      surfaceContainerHighest: lightSurfaceVariant,
+      surfaceContainerHighest: variant,
       outline: lightBorder,
-      outlineVariant: Color(0xFFD2C7B7),
+      outlineVariant: const Color(0xFFD2C7B7),
     );
 
     return ThemeData(
@@ -418,12 +455,12 @@ class AppTheme {
           TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
         },
       ),
-      scaffoldBackgroundColor: lightBg,
-      canvasColor: lightBg,
+      scaffoldBackgroundColor: background,
+      canvasColor: background,
       fontFamily: bodyFontFamily,
       textTheme: _buildTextTheme(lightTextPrimary, lightTextSecondary),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: lightBg,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
         foregroundColor: lightTextPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -433,6 +470,7 @@ class AppTheme {
         color: lightSurface,
         elevation: 0,
         shape: RoundedRectangleBorder(
+          side: BorderSide(color: primary.withValues(alpha: 0.10)),
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
       ),
@@ -441,13 +479,13 @@ class AppTheme {
         thickness: 1,
         space: 1,
       ),
-      tabBarTheme: const TabBarThemeData(
-        labelColor: primaryPurple,
+      tabBarTheme: TabBarThemeData(
+        labelColor: primary,
         unselectedLabelColor: lightTextSecondary,
-        indicatorColor: primaryPurple,
+        indicatorColor: primary,
         dividerColor: lightBorder,
-        labelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
-        unselectedLabelStyle: TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
+        labelStyle: const TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: const TextStyle(fontFamily: bodyFontFamily, fontSize: AppFontSize.lg, fontWeight: FontWeight.w500),
       ),
       chipTheme: const ChipThemeData(
         backgroundColor: lightSurfaceVariant,
@@ -480,13 +518,13 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
       ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: primaryPurple,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: primary,
         linearTrackColor: lightSurfaceVariant,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: lightSurfaceVariant,
+        fillColor: variant,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.lg),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
@@ -498,14 +536,14 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-          borderSide: const BorderSide(color: primaryPurple, width: 1.5),
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
         labelStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextSecondary),
         hintStyle: const TextStyle(fontFamily: bodyFontFamily, color: lightTextSecondary),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: primaryPurple,
+          backgroundColor: primary,
           foregroundColor: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
@@ -516,7 +554,7 @@ class AppTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: primaryPurple,
+          backgroundColor: primary,
           foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
@@ -526,8 +564,8 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: primaryPurple,
-          side: const BorderSide(color: primaryPurple),
+          foregroundColor: primary,
+          side: BorderSide(color: primary),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.md)),
           minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.md),
@@ -535,10 +573,10 @@ class AppTheme {
         ),
       ),
       sliderTheme: SliderThemeData(
-        activeTrackColor: primaryPurple,
+        activeTrackColor: primary,
         inactiveTrackColor: lightBorder,
-        thumbColor: primaryPurple,
-        overlayColor: primaryPurple.withValues(alpha: 0.2),
+        thumbColor: primary,
+        overlayColor: primary.withValues(alpha: 0.2),
         trackHeight: 4,
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
       ),
@@ -547,6 +585,7 @@ class AppTheme {
 }
 
 class AppFontSize {
+  static const double hero = 38;
   static const double xs = 11;
   static const double sm = 12;
   static const double md = 13;

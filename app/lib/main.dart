@@ -30,6 +30,7 @@ import 'services/music_backend/music_generation_backend.dart';
 import 'services/server_config.dart';
 import 'services/session_media.dart';
 import 'services/theme_provider.dart';
+import 'services/visit_counter.dart';
 import 'services/video_resume.dart';
 
 Future<void> main() async {
@@ -104,6 +105,7 @@ Future<void> main() async {
     localBackend: localBackend,
   ));
   if (config.hasServer) {
+    unawaited(VisitCounter.record(config.api.dio));
     unawaited(featureFlags.refresh(config.api.dio, serverUrl: config.baseUrl));
     unawaited(aboutContent.refresh(config.api.dio, serverUrl: config.baseUrl, silent: true));
   }
@@ -180,10 +182,11 @@ class HueHeritageApp extends StatelessWidget {
       child: _LocalAiLifecycleObserver(
         child: Consumer3<ThemeProvider, LocaleProvider, AuthService>(
           builder: (context, themeProvider, localeProvider, authService, _) {
+            final holiday = context.select((FeatureFlagsProvider flags) => flags.holidayTheme);
             return MaterialApp(
               title: localeProvider.strings.appTitle,
-              theme: AppTheme.lightTheme,
-              darkTheme: AppTheme.darkTheme,
+              theme: AppTheme.lightFor(holiday),
+              darkTheme: AppTheme.darkFor(holiday),
               themeMode: themeProvider.mode,
               locale: localeProvider.currentLocale,
               supportedLocales: const [Locale('vi'), Locale('en')],
@@ -210,6 +213,8 @@ class _LocalAiLifecycleObserver extends StatefulWidget {
 
 class _LocalAiLifecycleObserverState extends State<_LocalAiLifecycleObserver>
     with WidgetsBindingObserver {
+  DateTime? _lastWebValidate;
+
   @override
   void initState() {
     super.initState();
@@ -224,7 +229,35 @@ class _LocalAiLifecycleObserverState extends State<_LocalAiLifecycleObserver>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (kIsWeb) return;
+    if (state == AppLifecycleState.resumed) {
+      final server = context.read<ServerConfig>();
+      if (server.hasServer) {
+        unawaited(VisitCounter.record(server.api.dio));
+        unawaited(context.read<FeatureFlagsProvider>().refresh(server.api.dio, serverUrl: server.baseUrl));
+      }
+    }
+    if (kIsWeb) {
+      if (state == AppLifecycleState.resumed) {
+        final now = DateTime.now();
+        if (_lastWebValidate != null && now.difference(_lastWebValidate!) < const Duration(minutes: 5)) {
+          return;
+        }
+        AuthService? auth;
+        ServerConfig? config;
+        try {
+          auth = Provider.of<AuthService>(context, listen: false);
+          config = Provider.of<ServerConfig>(context, listen: false);
+        } on ProviderNotFoundException {
+          auth = null;
+          config = null;
+        }
+        if (auth != null && config != null && auth.isLoggedIn && config.hasServer) {
+          _lastWebValidate = now;
+          unawaited(auth.validateSession(config.baseUrl));
+        }
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       LocalOnDeviceMusicBackend? backend;
       try {

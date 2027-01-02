@@ -699,3 +699,119 @@ def test_admin_vocal_preview_switch(tmp_path, monkeypatch):
         with SessionLocal() as db:
             db.query(SystemSetting).filter_by(key=key).delete()
             db.commit()
+
+
+def test_review_quarter_missing_bad_sha_invalid_and_valid_weights(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "models_dir", tmp_path, raising=False)
+    shifted_hz = _hz_curve([(f * (2.0 ** (2.5 / 12.0)), d) for f, d in _PHRASE])
+    assert vocal_preview_service.review_quarter(_REF_HZ, shifted_hz) is None
+
+    ref_arr = _broadband_phrase(_PHRASE, seed=1)
+    ok_arr = _broadband_phrase([(f * (2.0 ** (2.5 / 12.0)), d) for f, d in _PHRASE], seed=9)
+    ref_bytes = _wav_bytes(ref_arr)
+    state = {"i": 0}
+
+    def _pair_pitch(_samples):
+        val = _REF_HZ if state["i"] == 0 else shifted_hz
+        state["i"] += 1
+        return val
+
+    res_missing = vocal_preview_service.grade_audio(
+        ref_bytes, _wav_bytes(ok_arr), speed=1.0, pitch_fn=_pair_pitch
+    )
+    assert res_missing["metrics"]["score_valid"] is True
+    assert res_missing["metrics"]["review_quarter"] is None
+
+    bad_weights = tmp_path / "vocal-yin-73-e14.npz"
+    bad_weights.write_bytes(b"corrupted-weights")
+    assert vocal_preview_service.review_quarter(_REF_HZ, shifted_hz) is None
+
+    res_weak = vocal_preview_service.grade_audio(ref_bytes, _wav_bytes(np.zeros(8000, dtype=np.float32)))
+    assert res_weak["metrics"]["score_valid"] is False
+    assert res_weak["metrics"]["review_quarter"] is None
+
+    clipped = np.clip(_synth_phrase(_PHRASE, amp=2.0), -1.0, 1.0)
+    assert vocal_preview_service.grade_audio(ref_bytes, _wav_bytes(clipped))["metrics"]["review_quarter"] is None
+
+    bleed = np.concatenate([np.zeros(400, dtype=np.float32), ref_arr[:-400] * 0.9])
+    assert vocal_preview_service.grade_audio(ref_bytes, _wav_bytes(bleed))["metrics"]["review_quarter"] is None
+
+    state_flat = {"i": 0}
+
+    def _flat_pair(_samples):
+        val = _REF_HZ if state_flat["i"] == 0 else np.full(390, 220.0, dtype=np.float32)
+        state_flat["i"] += 1
+        return val
+
+    assert vocal_preview_service.grade_audio(ref_bytes, _wav_bytes(ok_arr), pitch_fn=_flat_pair)["metrics"]["review_quarter"] is None
+
+    asc_hz = _hz_curve([(220.0, 0.65), (246.94, 0.65), (277.18, 0.65), (329.63, 0.65), (392.0, 0.65)])
+    state_rev = {"i": 0}
+
+    def _rev_pair(_samples):
+        val = asc_hz if state_rev["i"] == 0 else asc_hz[::-1].copy()
+        state_rev["i"] += 1
+        return val
+
+    assert vocal_preview_service.grade_audio(ref_bytes, _wav_bytes(ok_arr), pitch_fn=_rev_pair)["metrics"]["review_quarter"] is None
+
+    raw_models = os.environ.get("HHM_MODELS_DIR", "").strip()
+    if raw_models and (Path(raw_models) / "vocal-yin-73-e14.npz").is_file():
+        monkeypatch.setattr(settings, "models_dir", Path(raw_models), raising=False)
+        part = vocal_preview_service.review_quarter(_REF_HZ, shifted_hz)
+        assert part in (0, 1, 2, 3)
+        assert vocal_preview_service.review_quarter(np.zeros(200, dtype=np.float32), _REF_HZ) is None
+
+
+def test_legacy_yin_v1_history_coexists_with_ai73_v1(tmp_path, monkeypatch):
+    lid, _sha, _mix = _create_lesson_files(tmp_path, with_vocal=True)
+    take_bytes = _wav_bytes(_broadband_phrase([(f * 1.12, d) for f, d in _PHRASE], seed=52))
+    shifted_hz = _hz_curve([(f * 1.12, d) for f, d in _PHRASE])
+    _configure_preview(tmp_path, monkeypatch, pitch_fn=lambda _s: shifted_hz)
+    monkeypatch.setattr(vocal_preview_service, "reference_pitch", lambda _b, _s: (_REF_HZ, "f" * 64))
+    client, _adm_h, _wid, _wh, _uid, _uh, beta_id, beta_h = _setup_users(monkeypatch)
+    take_id = f"take_{secrets.token_hex(12)}"
+
+    with SessionLocal() as db:
+        crud.create_practice_session(
+            db,
+            beta_id,
+            lid,
+            0,
+            88.0,
+            0.0,
+            0.0,
+            0.0,
+            "vocal",
+            metrics={
+                "take_id": take_id,
+                "engine": "ghm_vocal_v1_preview",
+                "engine_version": "ghm_vocal_v1_preview_yin_v1",
+                "scoring_version": "ghm_vocal_v1_preview_yin_v1",
+                "mode": "freestyle",
+                "score_valid": True,
+            },
+            take_id=take_id,
+            engine="ghm_vocal_v1_preview",
+            engine_version="ghm_vocal_v1_preview_yin_v1",
+            mode="freestyle",
+        )
+
+    r_new = client.post(
+        f"/api/lessons/{lid}/practice?section=0&take_id={take_id}&engine=ghm_vocal_v1_preview&mode=freestyle",
+        files={"file": ("take.wav", take_bytes, "audio/wav")},
+        headers=beta_h,
+    )
+    assert r_new.status_code == 200
+    assert r_new.json()["engine_version"] == "ghm_vocal_v1_preview_yin_ai73_v1"
+
+    rows = [
+        e for e in client.get(f"/api/lessons/my-progress?lesson_id={lid}", headers=beta_h).json()["items"]
+        if e["take_id"] == take_id
+    ]
+    assert len(rows) == 2
+    assert {e["engine"] for e in rows} == {"ghm_vocal_v1_preview"}
+    assert {e["engine_version"] for e in rows} == {
+        "ghm_vocal_v1_preview_yin_v1",
+        "ghm_vocal_v1_preview_yin_ai73_v1",
+    }

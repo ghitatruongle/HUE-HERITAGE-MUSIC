@@ -92,8 +92,24 @@ def _admin_password_ok(password: str) -> bool:
     return any(c.isalpha() for c in password) and any(c.isdigit() for c in password)
 
 
-def make_token_for(user) -> str:
-    expires = int(time.time()) + _token_ttl_for(user) * 3600
+def is_native_client(request: Optional[Request]) -> bool:
+    if request is None:
+        return False
+    has_browser_headers = bool(
+        request.headers.get("origin")
+        or request.headers.get("sec-fetch-mode")
+        or request.headers.get("sec-fetch-site")
+        or request.headers.get("sec-fetch-dest")
+        or request.headers.get("sec-fetch-user")
+    )
+    return (
+        request.headers.get("x-hue-client", "").strip().lower() == "native-app"
+        and not has_browser_headers
+    )
+
+
+def make_token_for(user, native: bool = False) -> str:
+    expires = 0 if native else int(time.time()) + _token_ttl_for(user) * 3600
     epoch = user.token_epoch or 0
     payload = f"{user.id}.{expires}.{epoch}"
     sig = hmac.new(settings.secret_key.encode(), payload.encode(), hashlib.sha256).hexdigest()
@@ -311,7 +327,7 @@ def parse_token(token: str) -> tuple:
     expected = hmac.new(settings.secret_key.encode(), payload.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig.encode("utf-8", "replace"), expected.encode("ascii")):
         raise HTTPException(status_code=401, detail="invalid token")
-    if expires < time.time():
+    if expires != 0 and expires < time.time():
         raise HTTPException(status_code=401, detail="token expired")
     return user_id, epoch
 
@@ -649,7 +665,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
         "role": _role_of(user),
         "is_beta": bool(getattr(user, "is_beta", 0)),
         "must_change_password": _must_change(user),
-        "token": make_token_for(user),
+        "token": make_token_for(user, native=is_native_client(request)),
     }
 
 
@@ -717,7 +733,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         "is_beta": bool(getattr(user, "is_beta", 0)),
         "must_change_password": _must_change(user),
         "avatar": _avatar_public_url(user),
-        "token": make_token_for(user),
+        "token": make_token_for(user, native=is_native_client(request)),
     }
 
 
@@ -737,7 +753,7 @@ def get_me(request: Request, db: Session = Depends(get_db)):
         "avatar": _avatar_public_url(user),
         "storage_used_bytes": crud.user_storage_bytes(db, user.id),
         "storage_quota_bytes": storage_quota_bytes,
-        "token": make_token_for(user),
+        "token": make_token_for(user, native=is_native_client(request)),
     }
 
 
@@ -1119,7 +1135,7 @@ def change_password(req: ChangePasswordRequest, request: Request, db: Session = 
     security_log.security_event("password_changed", user_id=user.id, username=user.username)
     db.refresh(user)
     user.token_epoch = new_epoch
-    return {"changed": True, "token": make_token_for(user)}
+    return {"changed": True, "token": make_token_for(user, native=is_native_client(request))}
 
 
 def _ensure_worker_capacity(db: Session) -> None:

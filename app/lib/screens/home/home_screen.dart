@@ -23,6 +23,8 @@ import '../../widgets/avatar_view.dart';
 import '../../widgets/empty_state.dart';
 import '../../services/video_resume.dart';
 import '../../widgets/heritage_motif.dart';
+import '../../widgets/holiday_banner.dart';
+import '../../core/theme/holiday_theme.dart';
 import '../../widgets/hue_icons.dart';
 import '../../widgets/server_onboarding_dialog.dart';
 import '../../widgets/staggered_entrance.dart';
@@ -154,11 +156,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _syncSessionBoundary(BuildContext context, AuthService auth, ServerConfig server) {
     if (server.hasServer && _flagsAttemptedServer != server.baseUrl) {
+      final switched = _flagsAttemptedServer != null;
       _flagsAttemptedServer = server.baseUrl;
       final flags = FeatureFlagsProvider.maybeOf(context, listen: false);
       if (flags != null) {
         Future.microtask(() {
           if (mounted) {
+            if (switched) flags.resetForServerSwitch(server.baseUrl);
             unawaited(flags.refresh(server.api.dio, serverUrl: server.baseUrl));
           }
         });
@@ -472,26 +476,22 @@ class _HomeContent extends StatelessWidget {
     final quickActions = [
       _QuickAction(
         icon: HueIcons.libraryMusic,
-        color: AppTheme.featureAccent(context, 0),
         label: strings.featHeritageTitle,
         tabKey: 'heritage',
       ),
       _QuickAction(
         icon: HueIcons.mic,
-        color: AppTheme.featureAccent(context, 2),
         label: strings.featLearningTitle,
         tabKey: 'learning',
       ),
       _QuickAction(
         icon: HueIcons.autoAwesome,
-        color: AppTheme.featureAccent(context, 5),
         label: strings.featCreationTitle,
         tabKey: 'creation',
         maintenance: creationMaintenance,
       ),
       _QuickAction(
         icon: HueIcons.healing,
-        color: AppTheme.featureAccent(context, 1),
         label: strings.navRestoration,
         tabKey: 'restoration',
       ),
@@ -505,14 +505,15 @@ class _HomeContent extends StatelessWidget {
       children: [
         Text(strings.quickAccessTitle, style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: AppSpacing.sm),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          children: [
+        LayoutBuilder(builder: (context, bounds) {
+          final scale = MediaQuery.textScalerOf(context).scale(AppFontSize.md) / AppFontSize.md;
+          final columns = bounds.maxWidth >= 840 * scale ? 4 : bounds.maxWidth >= 300 * scale ? 2 : 1;
+          final width = (bounds.maxWidth - (columns - 1) * AppSpacing.sm) / columns;
+          return Wrap(spacing: AppSpacing.sm, runSpacing: AppSpacing.sm, children: [
             for (final action in quickActions)
-              _QuickActionChip(action: action, onSelect: () => onSelectKey(action.tabKey)),
-          ],
-        ),
+              SizedBox(width: width, child: _QuickActionChip(action: action, onSelect: () => onSelectKey(action.tabKey))),
+          ]);
+        }),
       ],
     );
     final study = resume != null
@@ -542,6 +543,8 @@ class _HomeContent extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           _buildHeroHeader(context, strings, server),
           const SizedBox(height: AppSpacing.lg),
+          HolidayBanner(theme: flags?.holidayTheme ?? HolidayTheme.standard, strings: strings),
+          const SizedBox(height: AppSpacing.xl),
           quick,
           const SizedBox(height: AppSpacing.lg),
           if (featured.isNotEmpty)
@@ -629,9 +632,20 @@ class _HomeContent extends StatelessWidget {
               ),
             ]),
           );
+          if (item.youtubeId.isEmpty) {
+            final diameter = wide ? 184.0 : 110.0;
+            return Stack(alignment: Alignment.centerRight, children: [
+              Positioned(right: wide ? AppSpacing.xxxl : -AppSpacing.lg,
+                child: Transform.rotate(angle: -0.38, child: DanNguyetDisc(size: diameter))),
+              Padding(padding: EdgeInsets.only(right: diameter), child: Align(alignment: Alignment.centerLeft, child: info)),
+            ]);
+          }
           return wide
               ? Row(children: [Expanded(flex: 4, child: info), Expanded(flex: 5, child: cover)])
-              : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [cover, info]);
+              : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  cover,
+                  info,
+                ]);
         }),
       ),
     );
@@ -720,11 +734,9 @@ class _HomeContent extends StatelessWidget {
   Widget _buildHeroHeader(BuildContext context, dynamic strings, ServerConfig server) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final dotColor = !server.hasServer
-        ? AppTheme.statusDangerDark
-        : (healthOk == false
-            ? AppTheme.statusDangerDark
-            : (healthSlow ? AppTheme.statusWarning : AppTheme.emeraldBright));
+    final dotColor = !server.hasServer || healthOk == false
+        ? scheme.error
+        : healthSlow ? AppTheme.statusReadable(context, AppStatusKind.warning) : AppTheme.emeraldReadable(context);
     final statusText = !server.hasServer
         ? strings.serverOffline
         : (checkingHealth
@@ -738,10 +750,10 @@ class _HomeContent extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
         decoration: BoxDecoration(
-          color: AppTheme.darkBg.withValues(alpha: 0.82),
+          color: Color.alphaBlend(dotColor.withValues(alpha: 0.08), theme.scaffoldBackgroundColor),
           borderRadius: BorderRadius.circular(AppRadius.xl),
           border: Border.all(
-            color: dotColor.withValues(alpha: 0.75),
+            color: dotColor.withValues(alpha: 0.18),
             width: 0.9,
           ),
         ),
@@ -778,7 +790,10 @@ class _HomeContent extends StatelessWidget {
     return LayoutBuilder(builder: (context, bounds) {
       final wide = bounds.maxWidth >= 650;
       final actions = Wrap(
-        spacing: AppSpacing.sm, crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: wide ? WrapAlignment.end : WrapAlignment.spaceBetween,
+        spacing: AppSpacing.md,
+        runSpacing: AppSpacing.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           statusPill,
           if (!auth.isLoggedIn)
@@ -794,7 +809,7 @@ class _HomeContent extends StatelessWidget {
             const SizedBox(width: AppSpacing.sm),
           ],
           Expanded(child: Text(wide ? strings.navHome : strings.appTitle, style: theme.textTheme.headlineMedium)),
-          if (wide) Flexible(child: actions),
+          if (wide) Expanded(flex: 2, child: actions),
           IconButton(
             tooltip: auth.isLoggedIn ? (auth.username ?? strings.authTooltipLoggedIn) : strings.authTooltipGuest,
             onPressed: account,
@@ -803,7 +818,7 @@ class _HomeContent extends StatelessWidget {
                 : HueIcon(HueIcons.accountCircle, size: 28, color: scheme.primary),
           ),
         ]),
-        if (!wide) actions,
+        if (!wide) SizedBox(width: double.infinity, child: actions),
       ]);
     });
   }
@@ -811,14 +826,12 @@ class _HomeContent extends StatelessWidget {
 
 class _QuickAction {
   final IconData icon;
-  final Color color;
   final String label;
   final String tabKey;
   final bool maintenance;
 
   const _QuickAction({
     required this.icon,
-    required this.color,
     required this.label,
     required this.tabKey,
     this.maintenance = false,
@@ -843,63 +856,27 @@ class _QuickActionChip extends StatelessWidget {
         color: scheme.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
-
+          side: BorderSide(color: scheme.primary.withValues(alpha: 0.1)),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(AppRadius.md),
           onTap: onSelect,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.md),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                  ),
-                  child: HueIcon(action.icon, size: 19, color: scheme.primary, decorative: true),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Flexible(
-                  child: Text(
-                    action.label,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                ),
-                if (action.maintenance) ...[
-                  const SizedBox(width: AppSpacing.xs),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                    decoration: BoxDecoration(
-                      color: warnColor.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(AppRadius.sm),
-                      border: Border.all(color: warnColor.withValues(alpha: 0.45), width: 0.8),
-                    ),
-                    child: Text(
-                      strings.featureBadgeMaintenance,
-                      style: TextStyle(
-                        fontSize: AppFontSize.xs,
-                        fontWeight: FontWeight.w700,
-                        color: warnColor,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(width: AppSpacing.xs),
-                HueIcon(
-                  HueIcons.arrowForwardIos,
-                  size: 11,
-                  color: scheme.onSurfaceVariant,
-                  decorative: true,
-                ),
-              ],
-            ),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 76),
+            padding: const EdgeInsets.all(AppSpacing.md),
+            child: Row(children: [
+              CircleAvatar(
+                radius: AppSpacing.lg,
+                backgroundColor: scheme.primaryContainer,
+                child: HueIcon(action.icon, size: 19, color: scheme.primary, decorative: true),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(action.label, style: Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: AppFontSize.md)),
+                if (action.maintenance)
+                  Text(strings.featureBadgeMaintenance, style: TextStyle(fontSize: AppFontSize.xs, color: warnColor)),
+              ])),
+            ]),
           ),
         ),
       ),
@@ -1047,7 +1024,7 @@ class _ResumeTile extends StatelessWidget {
       button: true,
       label: '${strings.homeResumeCta}: $title',
       child: Material(
-        color: AppTheme.primaryPurple.withValues(alpha: AppAlpha.selected),
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: AppAlpha.selected),
         borderRadius: BorderRadius.circular(AppRadius.lg),
         child: InkWell(
           borderRadius: BorderRadius.circular(AppRadius.lg),

@@ -82,7 +82,7 @@ def test_beta3_security_headers_allow_youtube_csp_and_scoped_referrer(monkeypatc
 
     r_health = client.get("/health")
     assert r_health.status_code == 200
-    assert r_health.json()["version"] == "0.0.10-alpha"
+    assert r_health.json()["version"] == "0.0.10-beta"
     assert r_health.headers.get("referrer-policy") == "no-referrer"
     csp = r_health.headers.get("content-security-policy", "")
     assert "https://www.youtube.com" in csp
@@ -177,6 +177,94 @@ def test_beta3_youtube_heritage_crud_and_permissions(monkeypatch):
     assert row["youtube_id"] == "abcdefghijk"
 
 
+def test_staff_visit_counter(monkeypatch):
+    from datetime import date, timedelta
+    from app import rate_limit
+    from app.services import visits
+    from app.database.models import DailyVisits
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32))
+    _reset_users_and_settings()
+    ah, wh, uh, _, client = _setup_roles(TestClient(create_app()))
+    day_one = date(2027, 1, 2)
+    day_two = date(2027, 1, 3)
+    monkeypatch.setattr(visits, "today", lambda: day_one)
+    with SessionLocal() as db:
+        db.query(DailyVisits).delete()
+        db.add_all([DailyVisits(day=day_one - timedelta(days=n), count=n) for n in (6, 7)])
+        db.commit()
+    try:
+        for _ in range(2):
+            assert client.post("/api/system/visit").status_code == 204
+        for headers in (ah, wh):
+            assert client.get("/api/admin/stats", headers=headers).json()["visits"] == {
+                "today": 2, "last_7_days": 8, "total": 15,
+            }
+        monkeypatch.setattr(visits, "today", lambda: day_two)
+        assert client.post("/api/system/visit").status_code == 204
+        assert client.get("/api/admin/stats", headers=ah).json()["visits"] == {
+            "today": 1, "last_7_days": 3, "total": 16,
+        }
+        assert client.get("/api/admin/stats", headers=uh).status_code == 403
+        assert client.get("/api/admin/stats").status_code == 401
+        assert "visits" not in client.get("/api/system/features").json()
+        rate_limit.reset()
+        statuses = [client.post("/api/system/visit").status_code for _ in range(61)]
+        assert statuses[:60] == [204] * 60
+        assert statuses[60] == 429
+        limited = client.post("/api/system/visit")
+        assert limited.status_code == 429
+        assert limited.json()["detail"] == rate_limit.RATE_LIMIT_DETAIL
+        assert "Retry-After" in limited.headers
+    finally:
+        rate_limit.reset()
+        with SessionLocal() as db:
+            db.query(DailyVisits).delete()
+            db.commit()
+
+
+def test_admin_holiday_theme(monkeypatch):
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32))
+    _reset_users_and_settings()
+    ah, wh, uh, _, client = _setup_roles(TestClient(create_app()))
+    path = "/api/admin/holiday-theme"
+    assert client.patch(path, json={"holiday_theme": "new_year"}).status_code == 401
+    for headers in (wh, uh):
+        assert client.patch(path, headers=headers, json={"holiday_theme": "new_year"}).status_code == 403
+    initial = client.get("/api/system/features").json()
+    assert initial["holiday_theme"] == "default"
+    for theme in ("new_year", "lunar_new_year", "default"):
+        data = {"holiday_theme": theme}
+        assert client.patch(path, headers=ah, json=data).json() == data
+        assert client.patch(path, headers=ah, json={"holiday_theme": "other"}).status_code == 422
+        assert client.get("/api/system/features").json() == {**initial, **data}
+    assert client.patch(path, headers=ah, json={"holiday_theme": "new_year"}).status_code == 200
+    assert client.patch(
+        "/api/admin/features",
+        headers=ah,
+        json={"creation_enabled": False, "transcription_enabled": False, "heritage_audio_public": False},
+    ).status_code == 200
+    assert client.get("/api/system/features").json()["holiday_theme"] == "new_year"
+    assert client.patch(path, headers=ah, json={"holiday_theme": "lunar_new_year"}).status_code == 200
+    after = client.get("/api/system/features").json()
+    assert after == {
+        "holiday_theme": "lunar_new_year",
+        "creation_enabled": False,
+        "transcription_enabled": False,
+        "heritage_audio_public": False,
+    }
+    auth_mod._admin_unlocks.clear()
+    denied = client.patch(path, headers=ah, json={"holiday_theme": "default"})
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "admin reauth required"
+    assert client.get("/api/system/features").json()["holiday_theme"] == "lunar_new_year"
+    assert client.post("/api/auth/admin-unlock", json={"password": "AdminBeta3#2026"}, headers=ah).status_code == 200
+    assert client.patch(path, headers=ah, json={"holiday_theme": "default"}).status_code == 200
+    assert client.get("/api/system/features").json()["holiday_theme"] == "default"
+
+
 def test_beta3_feature_maintenance_toggles_and_admin_bypass(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True, raising=False)
     monkeypatch.setattr(settings, "secret_key", secrets.token_hex(32), raising=False)
@@ -185,6 +273,7 @@ def test_beta3_feature_maintenance_toggles_and_admin_bypass(monkeypatch):
     ah, wh, uh, _, client = _setup_roles(client)
 
     assert client.get("/api/system/features").json() == {
+        "holiday_theme": "default",
         "creation_enabled": True,
         "transcription_enabled": True,
         "heritage_audio_public": True,
@@ -201,6 +290,7 @@ def test_beta3_feature_maintenance_toggles_and_admin_bypass(monkeypatch):
     assert toggled.status_code == 200
     assert toggled.json() == {"creation_enabled": False, "transcription_enabled": False, "heritage_audio_public": False}
     assert client.get("/api/system/features").json() == {
+        "holiday_theme": "default",
         "creation_enabled": False,
         "transcription_enabled": False,
         "heritage_audio_public": False,

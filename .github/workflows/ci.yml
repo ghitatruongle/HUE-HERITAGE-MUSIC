@@ -329,4 +329,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           name: Hue Heritage Music ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: release-files/*

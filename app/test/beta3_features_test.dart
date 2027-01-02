@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -18,6 +19,8 @@ import 'package:hue_heritage_music/screens/home/home_screen.dart';
 import 'package:hue_heritage_music/screens/transcription/transcription_screen.dart';
 import 'package:hue_heritage_music/services/auth_service.dart';
 import 'package:hue_heritage_music/services/video_resume.dart';
+import 'package:hue_heritage_music/services/visit_counter.dart';
+import 'package:hue_heritage_music/core/theme/holiday_theme.dart';
 import 'package:hue_heritage_music/services/feature_flags_provider.dart';
 import 'package:hue_heritage_music/services/history_service.dart';
 import 'package:hue_heritage_music/services/locale_provider.dart';
@@ -25,6 +28,7 @@ import 'package:hue_heritage_music/services/server_config.dart';
 import 'package:hue_heritage_music/services/session_media.dart';
 import 'package:hue_heritage_music/services/theme_provider.dart';
 import 'package:hue_heritage_music/widgets/hue_icons.dart';
+import 'package:hue_heritage_music/widgets/holiday_banner.dart';
 import 'package:hue_heritage_music/widgets/maintenance_banner.dart';
 import 'package:hue_heritage_music/widgets/heritage_motif.dart';
 import 'package:hue_heritage_music/widgets/youtube_embed_player.dart';
@@ -79,8 +83,44 @@ void main() {
     );
   });
 
+  test('Visit counter skips repeated opens and counts a later visit', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.org'));
+    var calls = 0;
+    dio.httpClientAdapter = _Beta3StubAdapter((options) async {
+      calls++;
+      return ResponseBody.fromString('', 204);
+    });
+    await Future.wait([VisitCounter.record(dio), VisitCounter.record(dio)]);
+    await VisitCounter.record(dio);
+    expect(calls, 1);
+    final prefs = await SharedPreferences.getInstance();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await prefs.setInt('visit_at_https://example.org', now - const Duration(minutes: 10).inMilliseconds);
+    await VisitCounter.record(dio);
+    expect(calls, 1);
+    await prefs.setInt('visit_at_https://example.org', now - const Duration(minutes: 31).inMilliseconds);
+    await VisitCounter.record(dio);
+    expect(calls, 2);
+
+    final dioB = Dio(BaseOptions(baseUrl: 'https://b.example'));
+    var callsB = 0;
+    var failB = true;
+    dioB.httpClientAdapter = _Beta3StubAdapter((options) async {
+      callsB++;
+      if (failB) return ResponseBody.fromString('error', 500);
+      return ResponseBody.fromString('', 204);
+    });
+    await VisitCounter.record(dioB);
+    expect(callsB, 1);
+    expect(prefs.getInt('visit_at_https://b.example'), isNull);
+    failB = false;
+    await VisitCounter.record(dioB);
+    expect(callsB, 2);
+    expect(prefs.getInt('visit_at_https://b.example'), isNotNull);
+  });
+
   test('Beta3 version bump and YouTube URL extraction', () {
-    expect(AppConstants.appVersion, '0.0.10-alpha');
+    expect(AppConstants.appVersion, '0.0.10-beta');
     expect(
       YoutubeEmbedPlayer.extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s'),
       'dQw4w9WgXcQ',
@@ -136,6 +176,8 @@ void main() {
 
   test('Web index.html enlarges loading logo +10% and uses crisp splash image', () {
     final html = File('web/index.html').readAsStringSync();
+    expect(html, isNot(contains('open-on-phone.png')));
+    expect(html, isNot(contains('Open on phone')));
     expect(html, contains('width: 97px'));
     expect(html, contains('height: 97px'));
     expect(html, contains('splash/img/dark-4x.png'));
@@ -349,6 +391,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<void> settleScreen(WidgetTester tester) async {
+    if (!kIsWeb) {
+      await tester.pumpAndSettle();
+      return;
+    }
+    for (var i = 0; i < 12; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+  }
+
   testWidgets('HomeScreen displays featured showcase cards and maintenance badge when creation disabled', (tester) async {
     const s = AppStrings('vi');
     tester.view.devicePixelRatio = 1.0;
@@ -359,7 +412,7 @@ void main() {
     await server.load();
     server.api.dio.httpClientAdapter = _Beta3StubAdapter((options) async {
       if (options.path.contains('/api/system/features')) {
-        return _jsonBody('{"creation_enabled":false,"transcription_enabled":true,"heritage_audio_public":false}');
+        return _jsonBody('{"creation_enabled":false,"transcription_enabled":true,"heritage_audio_public":false,"holiday_theme":"new_year"}');
       }
       if (options.path.contains('/api/heritage')) {
         return _jsonBody('''{
@@ -414,9 +467,19 @@ void main() {
         child: MaterialApp(theme: AppTheme.lightTheme, home: const HomeScreen()),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleScreen(tester);
 
     expect(find.text(s.featureBadgeMaintenance), findsOneWidget);
+    expect(find.text(s.holidayGreeting), findsOneWidget);
+    expect(tester.getTopRight(find.byTooltip(s.authTooltipGuest)).dx,
+        closeTo(tester.getTopRight(find.byType(HolidayBanner)).dx, AppSpacing.xs));
+    flags.applyHoliday(HolidayTheme.lunarNewYear);
+    await settleScreen(tester);
+    expect(find.text(s.lunarGreeting), findsOneWidget);
+    flags.applyHoliday(HolidayTheme.standard);
+    await settleScreen(tester);
+    expect(find.text(s.lunarGreeting), findsNothing);
+    expect(find.text(s.holidayGreeting), findsNothing);
     expect(find.text(s.homeFeaturedTitle), findsOneWidget);
     expect(find.text('Lưu Thủy Kim Tiền'), findsOneWidget);
     expect(find.text('Nam Bình'), findsOneWidget);
@@ -426,21 +489,13 @@ void main() {
 
   testWidgets('Admin dashboard exposes maintenance switches and storage YouTube CTA for admin', (tester) async {
     const s = AppStrings('vi');
-    Future<void> settleDashboard() async {
-      if (!kIsWeb) {
-        await tester.pumpAndSettle();
-        return;
-      }
-      for (var i = 0; i < 12; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-        await tester.pump(const Duration(milliseconds: 60));
-      }
-    }
-
     var vocalEnabled = false;
     final server = ServerConfig();
     await server.load();
     server.api.dio.httpClientAdapter = _Beta3StubAdapter((options) async {
+      if (options.path == '/api/admin/holiday-theme' && options.method == 'PATCH') {
+        return _jsonBody(jsonEncode(options.data));
+      }
       if (options.path == '/api/admin/vocal-preview') {
         if (options.method == 'PATCH') vocalEnabled = options.data['enabled'] as bool;
         return _jsonBody('{"enabled":$vocalEnabled,"ready":$vocalEnabled}');
@@ -448,6 +503,7 @@ void main() {
       if (options.path.contains('/api/admin/stats')) {
         return _jsonBody('''{
           "users":{"total":2,"active":2,"workers":1},
+          "visits":{"today":17,"last_7_days":123,"total":9876},
           "invites":{"total":1,"unused":1},
           "storage":{"items_total":1,"items_bytes":0,"derived_files":0,"derived_bytes":0,"generated_bytes":0},
           "tasks":{"by_status":{},"by_kind":{}},
@@ -486,30 +542,175 @@ void main() {
         child: MaterialApp(theme: AppTheme.lightTheme, home: const AdminScreen()),
       ),
     );
-    await settleDashboard();
+    await settleScreen(tester);
 
+    expect(find.text(s.visitTitle), findsOneWidget);
+    expect(find.text('9876'), findsOneWidget);
+    for (final (label, theme) in [
+      (s.holidayNewYear, HolidayTheme.newYear),
+      (s.holidayLunar, HolidayTheme.lunarNewYear),
+      (s.holidayDefault, HolidayTheme.standard),
+    ]) {
+      final choice = find.widgetWithText(ChoiceChip, label);
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await settleScreen(tester);
+      expect(flags.holidayTheme, theme);
+      expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
+    }
     expect(find.text(s.featureToggleTitle), findsOneWidget);
     expect(find.text(s.featureToggleCreationLabel), findsOneWidget);
     expect(find.text(s.featureToggleTranscriptionLabel), findsOneWidget);
     expect(find.text(s.featureTogglePublicAudioLabel), findsOneWidget);
     final vocal = find.text(s.vocalPreviewAdminTitle);
     await tester.ensureVisible(vocal);
-    await settleDashboard();
+    await settleScreen(tester);
     expect(find.text(s.vocalPreviewOff), findsOneWidget);
     await tester.tap(vocal);
-    await settleDashboard();
+    await settleScreen(tester);
     expect(vocalEnabled, isTrue);
     expect(find.text(s.vocalPreviewOn), findsOneWidget);
     await tester.tap(vocal);
-    await settleDashboard();
+    await settleScreen(tester);
     expect(vocalEnabled, isFalse);
 
     await tester.tap(find.text(s.adminTabStorage));
-    await settleDashboard();
+    await settleScreen(tester);
     expect(find.text(s.youtubeAddTitle), findsOneWidget);
     expect(find.text(s.libraryFilterMissingYoutube), findsOneWidget);
     expect(find.text(s.libraryAttachYoutubeBtn), findsOneWidget);
     expect(find.byIcon(HueIcons.edit), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Admin holiday theme handles reauth cancel, save errors, switch independence, and worker access', (tester) async {
+    const s = AppStrings('vi');
+    var mode = 'reauth';
+    var creation = true;
+    var transcription = true;
+    var publicAudio = true;
+    var vocalEnabled = false;
+    final server = ServerConfig();
+    await server.load();
+    server.api.dio.httpClientAdapter = _Beta3StubAdapter((options) async {
+      if (options.path == '/api/admin/holiday-theme' && options.method == 'PATCH') {
+        if (mode == 'reauth') {
+          return ResponseBody.fromString(
+            '{"detail":"admin reauth required"}',
+            403,
+            headers: {Headers.contentTypeHeader: ['application/json']},
+          );
+        }
+        if (mode == 'error') {
+          throw DioException.connectionError(requestOptions: options, reason: 'offline');
+        }
+        return _jsonBody(jsonEncode(options.data));
+      }
+      if (options.path == '/api/admin/features' && options.method == 'PATCH') {
+        final body = Map<String, dynamic>.from(options.data as Map);
+        if (body.containsKey('creation_enabled')) creation = body['creation_enabled'] as bool;
+        if (body.containsKey('transcription_enabled')) transcription = body['transcription_enabled'] as bool;
+        if (body.containsKey('heritage_audio_public')) publicAudio = body['heritage_audio_public'] as bool;
+        return _jsonBody(jsonEncode({
+          'creation_enabled': creation,
+          'transcription_enabled': transcription,
+          'heritage_audio_public': publicAudio,
+        }));
+      }
+      if (options.path == '/api/admin/vocal-preview') {
+        if (options.method == 'PATCH') vocalEnabled = options.data['enabled'] as bool;
+        return _jsonBody('{"enabled":$vocalEnabled,"ready":$vocalEnabled}');
+      }
+      if (options.path.contains('/api/admin/stats')) {
+        return _jsonBody('''{
+          "users":{"total":2,"active":2,"workers":1},
+          "visits":{"today":17,"last_7_days":123,"total":9876},
+          "invites":{"total":1,"unused":1},
+          "storage":{"items_total":1,"items_bytes":0,"derived_files":0,"derived_bytes":0,"generated_bytes":0},
+          "tasks":{"by_status":{},"by_kind":{}},
+          "engine_online":false
+        }''');
+      }
+      if (options.path.contains('/api/system/features')) {
+        return _jsonBody(jsonEncode({
+          'holiday_theme': 'default',
+          'creation_enabled': creation,
+          'transcription_enabled': transcription,
+          'heritage_audio_public': publicAudio,
+        }));
+      }
+      return _jsonBody('{}');
+    });
+
+    final adminAuth = AuthService();
+    await adminAuth.save(token: 'a-tok', username: 'ghitatruongle', role: 'admin');
+    final flags = FeatureFlagsProvider();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ServerConfig>.value(value: server),
+          ChangeNotifierProvider<AuthService>.value(value: adminAuth),
+          ChangeNotifierProvider<FeatureFlagsProvider>.value(value: flags),
+          ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
+        ],
+        child: MaterialApp(theme: AppTheme.lightTheme, home: const AdminScreen()),
+      ),
+    );
+    await settleScreen(tester);
+
+    final newYearChip = find.widgetWithText(ChoiceChip, s.holidayNewYear);
+    await tester.ensureVisible(newYearChip);
+    await tester.tap(newYearChip);
+    await settleScreen(tester);
+    expect(find.text(s.adminCancel), findsOneWidget);
+    await tester.tap(find.text(s.adminCancel));
+    await settleScreen(tester);
+    expect(flags.holidayTheme, HolidayTheme.standard);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, s.holidayDefault)).selected, isTrue);
+
+    mode = 'error';
+    await tester.tap(newYearChip);
+    await settleScreen(tester);
+    expect(flags.holidayTheme, HolidayTheme.standard);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, s.holidayDefault)).selected, isTrue);
+
+    mode = 'ok';
+    await tester.tap(newYearChip);
+    await settleScreen(tester);
+    expect(flags.holidayTheme, HolidayTheme.newYear);
+    expect(flags.creationEnabled, isTrue);
+    expect(flags.transcriptionEnabled, isTrue);
+    expect(flags.heritageAudioPublic, isTrue);
+    expect(vocalEnabled, isFalse);
+
+    final creationSwitch = find.text(s.featureToggleCreationLabel);
+    await tester.ensureVisible(creationSwitch);
+    await tester.tap(creationSwitch);
+    await settleScreen(tester);
+    expect(flags.creationEnabled, isFalse);
+    expect(flags.holidayTheme, HolidayTheme.newYear);
+
+    final workerAuth = AuthService();
+    await workerAuth.save(token: 'w-tok', username: 'worker1', role: 'worker');
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ServerConfig>.value(value: server),
+          ChangeNotifierProvider<AuthService>.value(value: workerAuth),
+          ChangeNotifierProvider<FeatureFlagsProvider>.value(value: flags),
+          ChangeNotifierProvider<LocaleProvider>.value(value: LocaleProvider()..setLocale('vi')),
+        ],
+        child: MaterialApp(theme: AppTheme.lightTheme, home: const AdminScreen()),
+      ),
+    );
+    await settleScreen(tester);
+    expect(find.text(s.visitTitle), findsOneWidget);
+    expect(find.text('17'), findsOneWidget);
+    expect(find.text('123'), findsOneWidget);
+    expect(find.text('9876'), findsOneWidget);
+    expect(find.text(s.holidayTitle), findsNothing);
+    expect(find.text(s.featureToggleTitle), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

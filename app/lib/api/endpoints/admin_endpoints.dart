@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import '../api_client.dart';
 
 class AdminStats {
+  final Map<String, int> visits;
   final int usersTotal;
   final int usersActive;
   final int workersActive;
@@ -18,6 +19,7 @@ class AdminStats {
   final bool engineOnline;
 
   AdminStats({
+    this.visits = const {},
     required this.usersTotal,
     required this.usersActive,
     required this.workersActive,
@@ -56,6 +58,7 @@ class AdminStats {
     }
 
     return AdminStats(
+      visits: toIntMap(j['visits']),
       usersTotal: users(usersMap, 'total'),
       usersActive: users(usersMap, 'active'),
       workersActive: users(usersMap, 'workers'),
@@ -444,6 +447,12 @@ class AdminEndpoints {
       return (raw['deleted'] as num).toInt();
     }
     return 0;
+  }
+
+  Future<void> updateHolidayTheme(String theme) async {
+    final res = await dio.patch('/api/admin/holiday-theme', data: {'holiday_theme': theme});
+    final raw = ApiClient.requireMap(res.data, res.requestOptions);
+    if (raw['holiday_theme'] != theme) throw const FormatException();
   }
 
   Future<Map<String, bool>> updateFeatures({

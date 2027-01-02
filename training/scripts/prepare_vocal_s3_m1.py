@@ -5,69 +5,12 @@ import os
 import sys
 from pathlib import Path
 
-import librosa
 import numpy as np
 import torch
 from scipy.signal import resample_poly
 
 from extract_vocal_s3_m0 import load_encoder, pitch_service
-from app.audio_dsp import dtw_aligner
-
-RATE = 24000
-FRAMES = 24
-
-
-def melody(f0):
-    result = []
-    for chunk in np.array_split(np.asarray(f0), FRAMES):
-        voiced = chunk[chunk > 0]
-        if len(voiced) and len(voiced) >= len(chunk) / 4:
-            result.append(1200 * np.log2(np.median(voiced) / 440))
-        else:
-            result.append(np.nan)
-    return np.asarray(result, dtype=np.float32)
-
-
-def alignment(reference, take):
-    def relative_hz(cents):
-        return np.nan_to_num(220 * 2 ** ((cents - np.nanmedian(cents)) / 1200))
-
-    path, _ = dtw_aligner.dtw(relative_hz(reference), relative_hz(take))
-    centers = np.arange(FRAMES, dtype=np.float32)
-    for j in range(FRAMES):
-        matches = [i for i, k in path if k == j]
-        if matches:
-            centers[j] = np.mean(matches)
-    return centers
-
-
-def variants(x, pitch, rng, rate):
-    coverage = np.isfinite(pitch).reshape(4, -1).sum(1)
-    choices = np.flatnonzero(coverage >= 3)
-    if not len(choices):
-        raise ValueError("Too few voiced frames")
-    position = int(rng.choice(choices))
-    shift = int(rng.choice([-3, -2, 2, 3]))
-    delta = int(rng.choice([-2, -1, 1, 2]))
-    tempo = librosa.effects.time_stretch(x, rate=rate) if rate != 1 else x
-    base = librosa.effects.pitch_shift(tempo, sr=RATE, n_steps=shift)
-    padded = np.pad(tempo, (640, 640), mode="reflect")
-    left = len(base) * position // 4
-    right = len(base) * (position + 1) // 4
-    fade = int(0.04 * RATE)
-    mask = np.ones(right - left, dtype=np.float32)
-    mask[:fade] = np.sin(np.linspace(0, np.pi / 2, fade)) ** 2
-    mask[-fade:] = mask[:fade][::-1]
-    takes = []
-    for steps in (shift, shift + delta):
-        patch = librosa.effects.pitch_shift(padded, sr=RATE, n_steps=steps)[640:640+len(base)]
-        changed = base.copy()
-        changed[left:right] += mask * (patch[left:right] - base[left:right])
-        takes.append(changed)
-    assert np.array_equal(takes[0][:left], takes[1][:left])
-    assert np.array_equal(takes[0][right:], takes[1][right:])
-    assert np.max(np.abs(takes[0] - takes[1])) > 1e-5
-    return takes, position, shift, delta
+from vocal_s3_variants import FRAMES, RATE, alignment, melody, variants
 
 
 def encode(model, audio, device):

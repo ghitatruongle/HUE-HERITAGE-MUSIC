@@ -2,7 +2,35 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../core/theme/holiday_theme.dart';
+
 class FeatureFlagsProvider extends ChangeNotifier {
+  HolidayTheme _holidayTheme = HolidayTheme.standard;
+  HolidayTheme get holidayTheme => _holidayTheme;
+  int _holidayRevision = 0;
+  int _requestSeq = 0;
+  String? _activeServer;
+
+  void applyHoliday(HolidayTheme theme) {
+    _holidayRevision++;
+    _holidayTheme = theme;
+    notifyListeners();
+  }
+
+  void resetForServerSwitch([String? nextServer]) {
+    _requestSeq++;
+    _holidayRevision++;
+    _holidayTheme = HolidayTheme.standard;
+    _creationEnabled = true;
+    _transcriptionEnabled = true;
+    _heritageAudioPublic = true;
+    _loading = false;
+    _loaded = false;
+    _loadedServer = null;
+    _activeServer = (nextServer != null && nextServer.isNotEmpty) ? nextServer : null;
+    notifyListeners();
+  }
+
   bool _creationEnabled = true;
   bool _transcriptionEnabled = true;
   bool _heritageAudioPublic = true;
@@ -25,13 +53,34 @@ class FeatureFlagsProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh(Dio dio, {String? serverUrl}) async {
-    if (_loading) return;
+  Future<void> refresh(Dio dio, {String? serverUrl, bool force = false}) async {
+    final target = (serverUrl != null && serverUrl.isNotEmpty)
+        ? serverUrl
+        : (dio.options.baseUrl.isNotEmpty ? dio.options.baseUrl : null);
+    if (target != null && _activeServer != null && target != _activeServer) {
+      _requestSeq++;
+      _holidayRevision++;
+      _holidayTheme = HolidayTheme.standard;
+      _creationEnabled = true;
+      _transcriptionEnabled = true;
+      _heritageAudioPublic = true;
+      _loading = false;
+      _loaded = false;
+      _loadedServer = null;
+    }
+    if (_loading && !force && (target == null || target == _activeServer)) return;
+    _activeServer = target ?? _activeServer;
+    final seq = ++_requestSeq;
     _loading = true;
+    final revision = _holidayRevision;
     try {
       final res = await dio.get('/api/system/features');
+      if (seq != _requestSeq) return;
       final data = res.data;
       if (data is Map) {
+        if (revision == _holidayRevision) {
+          _holidayTheme = HolidayTheme.parse(data['holiday_theme']);
+        }
         final creation = data['creation_enabled'];
         final transcription = data['transcription_enabled'];
         final publicAudio = data['heritage_audio_public'];
@@ -39,12 +88,14 @@ class FeatureFlagsProvider extends ChangeNotifier {
         if (transcription is bool) _transcriptionEnabled = transcription;
         if (publicAudio is bool) _heritageAudioPublic = publicAudio;
         _loaded = true;
-        if (serverUrl != null) _loadedServer = serverUrl;
+        if (target != null) _loadedServer = target;
       }
     } catch (_) {
     } finally {
-      _loading = false;
-      notifyListeners();
+      if (seq == _requestSeq) {
+        _loading = false;
+        notifyListeners();
+      }
     }
   }
 

@@ -189,7 +189,10 @@ class AuthService extends ChangeNotifier {
       final res = await client.get(
         '$serverUrl/api/auth/me',
         options: Options(
-          headers: {'Authorization': 'Bearer $token'},
+          headers: {
+            'Authorization': 'Bearer $token',
+            if (!kIsWeb) 'X-Hue-Client': 'native-app',
+          },
           extra: const {'__retry': 99},
           validateStatus: (code) => code != null && code < 500,
         ),

@@ -131,7 +131,7 @@ def test_me_re_mint_sliding_token_killed_by_epoch(client):
     assert slid, "/me phải re-mint token sliding"
     parts = slid.split(".")
     ttl_h = (int(parts[1]) - time.time()) / 3600.0
-    assert 23.9 < ttl_h < 24.1, f"slid token TTL phải tính lại từ bây giờ: {ttl_h:.2f}h"
+    assert 47.9 < ttl_h < 48.1, f"slid token TTL phải tính lại từ bây giờ: {ttl_h:.2f}h"
     r_use = client.get("/api/auth/me", headers={"Authorization": f"Bearer {slid}"})
     assert r_use.status_code == 200
 
